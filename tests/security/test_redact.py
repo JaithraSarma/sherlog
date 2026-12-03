@@ -78,7 +78,7 @@ LAST_APPLIED = "kubectl.kubernetes.io/last-applied-configuration"
 PATTERN_CASES = [
     ("authorization", f"Authorization: Bearer {fake('', 32)}"),
     ("authorization", f"proxy-authorization: Basic {fake('', 24)}=="),
-    ("authorization", f'{{"Authorization": "Digest {fake("", 24)}"}}'),
+    ("authorization", f'headers={{"Authorization": "Digest {fake("", 24)}"}}'),
     ("bearer", f"retrying with bearer {fake('', 40, ALNUM + '._-')}"),
     ("basic_auth", f"basic {fake('', 20)}== rejected"),
     ("cookie", f"Set-Cookie: sid={fake('', 26)}; HttpOnly"),
@@ -136,7 +136,7 @@ def test_url_password_containing_at_sign_is_fully_redacted():
 
 
 def test_key_value_keeps_key_and_quotes():
-    assert redact('{"password": "hunter2xx"}') == '{"password": "[REDACTED:secret_field]"}'
+    assert redact('body {"password": "hunter2xx"}') == 'body {"password": "[REDACTED:secret_field]"}'
     assert redact("password=hunter2xx user=bob") == "password=[REDACTED:secret_field] user=bob"
 
 
@@ -163,7 +163,7 @@ def test_string_data_is_redacted_even_without_kind():
 
 
 def test_secret_json_data_map_is_redacted():
-    text = '{"apiVersion":"v1","data":{"ca.crt":"LS0t","user":"YWRt"},"kind":"Secret"}'
+    text = 'applied {"apiVersion":"v1","data":{"ca.crt":"LS0t","user":"YWRt"},"kind":"Secret"}'
     out = redact(text)
     assert "LS0t" not in out and "YWRt" not in out
     assert '"data":{[REDACTED:k8s_secret_data]}' in out
@@ -366,6 +366,13 @@ ADVERSARIAL = {
     "flags": "--password " * 4_000,
     "mysql": "mysql " * 6_000,
     "auths": '"auths":{"auth":"' * 2_000,
+    "json-brace-values": '{"name":"a","value":"}"' * 1_600,
+    "unclosed-objects": '{"a":"b",' * 4_000,
+    "backslashes-in-object": "{" + chr(92) * 40_000,
+    "escaped-quotes-in-object": "{" + (chr(92) + '"') * 20_000,
+    "quoted-mysql-flags": "mysql" + " '-p" * 10_000,
+    "encoded-value-backslashes": "password=" + chr(92) + '"' + chr(92) * 40_000,
+    "encoded-env-backslashes": '{"name":"a","value":' + chr(92) + '"' + chr(92) * 40_000 + "}",
 }
 
 
@@ -593,7 +600,7 @@ def test_value_that_looks_like_a_key_is_still_redacted(text, secret):
 
 
 def test_env_value_in_json_text_is_redacted():
-    text = '{"env":[{"name":"DSN","value":"postgres://app:pw@db/x"},{"name":"MODE","value":"fast"}]}'
+    text = 'spec {"env":[{"name":"DSN","value":"postgres://app:pw@db/x"},{"name":"MODE","value":"fast"}]}'
     out = redact(text)
     assert "postgres://" not in out and "fast" not in out
     assert '"name":"DSN"' in out and '"value":"[REDACTED:env_value]"' in out
@@ -749,7 +756,8 @@ def test_docker_registry_auth_is_redacted_in_text_and_dicts():
 
 def test_auth_outside_registry_config_is_kept():
     assert redact({"auth": "enabled", "auths": "none"}) == {"auth": "enabled", "auths": "none"}
-    assert redact('{"auth": "enabled"}') == '{"auth": "enabled"}'
+    assert redact('cfg {"auth": "enabled"}') == 'cfg {"auth": "enabled"}'
+    assert redact('{"auth": "enabled"}') == '{"auth":"enabled"}'
 
 
 def test_bytes_are_decoded_and_redacted():
@@ -792,8 +800,8 @@ def test_header_value_does_not_stop_at_a_stray_quote(text, secret):
 
 
 def test_quoted_header_value_keeps_following_fields():
-    assert redact('{"Authorization": "Bearer abc", "x": "keep"}') == (
-        '{"Authorization": "[REDACTED:authorization]", "x": "keep"}'
+    assert redact('req {"Authorization": "Bearer abc", "x": "keep"}') == (
+        'req {"Authorization": "[REDACTED:authorization]", "x": "keep"}'
     )
 
 
@@ -821,3 +829,112 @@ def test_marker_prefix_does_not_shield_a_secret(text, secret):
 )
 def test_length_boundaries(text, redacted):
     assert (redact(text) != text) is redacted
+
+
+# --- Fix round 2 ---
+
+
+@pytest.mark.parametrize("value", ["p}assw0rd123", "a{bc0rrectHorse", "x}}{{y"])
+def test_json_document_with_braces_in_values_is_redacted_structurally(value):
+    out = redact(json.dumps({"env": [{"name": "DB", "value": value}]}))
+    assert value not in out
+    assert json.loads(out) == {"env": [{"name": "DB", "value": "[REDACTED]"}]}
+
+
+@pytest.mark.parametrize("value", ["p}assw0rd123", "a{bc0rrectHorse"])
+def test_embedded_json_object_with_braces_in_values_is_redacted(value):
+    plain = "spec " + json.dumps({"name": "DB", "value": value})
+    encoded = "annotation=" + json.dumps(json.dumps({"name": "DB", "value": value}))
+    assert value not in redact(plain)
+    assert value not in redact(encoded)
+
+
+def test_json_nested_in_json_strings_is_redacted_to_the_nesting_limit():
+    document = {"password": "hunter2pw"}
+    for _ in range(6):
+        document = {"wrapped": json.dumps(document)}
+    out = redact(json.dumps(document))
+    assert "hunter2pw" not in out
+    assert redact(out) == out
+
+
+def test_json_that_cannot_be_reserialised_falls_back_to_text_rules(monkeypatch):
+    def too_deep(*args, **kwargs):
+        raise RecursionError
+
+    monkeypatch.setattr(json, "dumps", too_deep)
+    assert redact('{"a": "password=hunter2pw x"}') == '{"a": "password=[REDACTED:secret_field] x"}'
+
+
+def test_text_that_becomes_json_after_redaction_is_stable():
+    # Raw newlines make this invalid JSON until the PEM rule replaces the key; the result is then parsed.
+    nl = chr(10)
+    once = redact(
+        '{"key": "' + PEM_BEGIN + nl + "MIIEvQIBADANBg" + nl + PEM_END + '", "password": "hunter2pw"}'
+    )
+    assert once == '{"key":"[REDACTED:private_key]","password":"[REDACTED]"}'
+    assert redact(once) == once
+    unfixable = redact('{"a": "x", "password": hunter2pw}')
+    assert "hunter2pw" not in unfixable
+    assert redact(unfixable) == unfixable
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["- {name: TOKEN, value: plainFlowTok3n}", "{name: DB_URL, value: postgres://u:plainFlowTok3n@db/x}"],
+)
+def test_yaml_flow_style_env_value_is_redacted_whole(text):
+    out = redact(text)
+    assert "plainFlowTok3n" not in out and "postgres" not in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "mysql -uroot -p'Hunter2quoted' shop",
+        'mysql -uroot -p"Hunter2quoted" shop',
+        "+ mysql -uroot '-pHunter2quoted' shop",
+        "mariadb -uroot -pHunter2quoted shop",
+        "/usr/bin/mysqldump -pHunter2quoted shop",
+        "redis-cli -a 'Hunter2quoted' ping",
+        'redis-cli -h cache "-aHunter2quoted" ping',
+    ],
+)
+def test_quoted_cli_passwords_are_redacted(text):
+    out = redact(text)
+    assert "Hunter2quoted" not in out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "docker run --name mysql -p3306:3306 img",
+        "kubectl logs mysql-0 -pod-running",
+        "mysql -h db -p shop",
+        "mysqlx -pnotmysql",
+    ],
+)
+def test_cli_lookalikes_are_kept(text):
+    assert redact(text) == text
+
+
+def test_bearer_after_nbsp_is_redacted():
+    assert redact("bearer" + chr(0xA0) + "abcdef1234567890") == "bearer" + chr(0xA0) + "[REDACTED:bearer]"
+
+
+def test_bare_value_runs_to_whitespace():
+    assert redact("password=abc,def;ghi next") == "password=[REDACTED:secret_field] next"
+
+
+@fuzz
+@given(json_values)
+def test_json_documents_as_text_are_stable(value):
+    once = redact(json.dumps(value))
+    assert redact(once) == once
+
+
+def test_env_object_closing_brace_is_not_swallowed():
+    # Found by hypothesis: an unterminated encoded value ate the object's closing brace on each pass.
+    once = redact(json.dumps('{"name:"""value":"}}'))
+    assert redact(once) == once

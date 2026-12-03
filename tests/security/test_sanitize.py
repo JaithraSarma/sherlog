@@ -1,4 +1,5 @@
 import re
+import time
 import unicodedata
 from pathlib import Path
 
@@ -453,3 +454,64 @@ def test_slack_output_has_no_markup_or_foreign_links(text):
     assert not re.search(r"!?\[[^\]]*\]\([^)]*\)", out)
     for url in find_urls(out):
         assert _url_host(url) in ALLOWED, url
+
+
+# --- Fix round 2 ---
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "msg:evil.example/x?d=S",
+        "path/evil.example/x?d=S",
+        "user@evil.example/x?d=S",
+        "evil.example./x",
+        "evil.xn--p1ai/x?d=S",
+        "evil." + chr(0x440) + chr(0x444) + "/x?d=S",
+        "//evil.example/x",
+        "_evil.example/x",
+    ],
+)
+def test_slack_removes_bare_host_bypasses(text):
+    out = safe_for_slack(f"go {text} now", ALLOWED)
+    assert "evil" not in out and "[link removed]" in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["app.kubernetes.io/name: shop", "helm.sh/chart=shop-1.2", "batch.k8s.io/job-name", "kubernetes.io/os"],
+)
+def test_slack_keeps_kubernetes_label_keys(text):
+    assert safe_for_slack(text, ALLOWED) == text
+
+
+def test_label_domains_do_not_allow_scheme_urls():
+    assert safe_for_slack("https://app.kubernetes.io/x", ALLOWED) == "[link removed]"
+
+
+def test_allowed_url_path_is_not_rescanned_as_a_bare_host():
+    text = "https://github.com/acme/evil.example/x"
+    assert safe_for_slack(text, ALLOWED) == text
+
+
+def test_slack_drops_brackets_of_absurdly_nested_links():
+    text = "[" * 20 + "a" + "](https://evil.example)" * 20
+    out = safe_for_slack(text, ALLOWED)
+    assert "](" not in out and "evil" not in out
+
+
+SLACK_ADVERSARIAL = {
+    "open-brackets": "[" * 40_000,
+    "unclosed-links": "[a](" * 10_000,
+    "nested-links": "[" * 5_000 + "a" + "](b)" * 5_000,
+    "host-dots": "a." * 20_000,
+    "host-underscores": "_a.a" * 10_000,
+    "scheme-chars": "a+" * 20_000,
+}
+
+
+@pytest.mark.parametrize("payload", SLACK_ADVERSARIAL.values(), ids=SLACK_ADVERSARIAL.keys())
+def test_slack_is_linear_time(payload):
+    start = time.perf_counter()
+    safe_for_slack(payload, ALLOWED)
+    assert time.perf_counter() - start < 1

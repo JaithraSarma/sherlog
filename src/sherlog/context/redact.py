@@ -44,7 +44,6 @@ _SECRET_KIND = re.compile(r"""\bkind\\*["']?\s*[:=]\s*\\*["']?Secret\b""", re.IG
 _K8S_SECRET_TYPES = ("kubernetes.io/", "bootstrap.kubernetes.io/", "helm.sh/")
 _ENV_ENTRY_KEYS = frozenset({"name", "value", "valueFrom"})
 _REGISTRY_SECRET_KEYS = frozenset({"auth", "identitytoken", "registrytoken"})
-_LAST_APPLIED = "kubectl.kubernetes.io/last-applied-configuration"
 
 Rule = tuple[re.Pattern[str], Callable[[re.Match[str]], str]]
 
@@ -123,13 +122,22 @@ def _base64_blob(m: re.Match[str]) -> str:
 _YAML_DATA_ENTRY = re.compile(r"""(?m)^([ \t]+["']?[-._A-Za-z0-9]+["']?:[ \t]*)(\S[^\n]*)$""")
 
 
+# Content of a JSON-encoded string (\"...\"): stops at the next backslash run that is followed by a quote.
+# Backslash runs are consumed whole and possessively; checking each backslash separately would rescan the run
+# and go quadratic on a long one.
+_ENCODED_CONTENT = r"""(?:[^"\\\n]++|\\++(?!"))*+"""
+# Body of an innermost {...} in text, string-aware so a '{' or '}' inside a value ("p}assw0rd") neither ends
+# nor nests the object. Atomic and possessive, so a failed match cannot backtrack into a quadratic search.
+_OBJECT_BODY = rf"""(?>[^{{}}"\\]++|"(?:[^"\\\n]|\\.)*+"|\\++(?:"{_ENCODED_CONTENT}\\++")?)*+"""
+
+
 def _secret_data_rules(fields: str) -> list[Rule]:
     yaml_block = re.compile(
         rf"(?m)(?P<head>^(?P<indent>[ \t]*)(?:{fields}):[ \t]*\r?\n)"
         r"(?P<body>(?:(?P=indent)[ \t]+[^\n]*(?:\n|\Z))+)"
     )
     # Also matches JSON that was itself JSON-encoded (\"data\"), as in last-applied-configuration annotations.
-    json_map = re.compile(rf"""(?P<head>\\*"(?:{fields})\\*"\s*:\s*\{{)[^{{}}]*\}}""")
+    json_map = re.compile(rf"""(?P<head>(?<!\\)\\*"(?:{fields})\\*"\s*:\s*\{{){_OBJECT_BODY}\}}""")
     return [
         (yaml_block, lambda m: m["head"] + _YAML_DATA_ENTRY.sub(_value_group("k8s_secret_data"), m["body"])),
         (json_map, lambda m: m["head"] + _marker("k8s_secret_data") + "}"),
@@ -144,19 +152,43 @@ _PRIVATE_KEY = re.compile(
     r"-----BEGIN[A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END[A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|\Z)"
 )
 # A JSON string value, either plain or itself JSON-encoded (\"...\") inside another string.
-_JSON_STRING = r"""(?:"(?:[^"\\\n]|\\.)*"|\\+"(?:[^"\\\n]|\\(?!\\*"))*)"""
-_AUTHS = re.compile(r"""\\*"auths\\*"\s*:""")
-_REGISTRY_AUTH = re.compile(rf"""(\\*"(?:auth|identitytoken|registrytoken)\\*"\s*:\s*)({_JSON_STRING})""")
-_JSON_OBJECT = re.compile(r"\{[^{}]*\}")
-_JSON_ENV_NAME = re.compile(r"""\\*"name\\*"\s*:""")
-_JSON_ENV_VALUE = re.compile(rf"""(\\*"value\\*"\s*:\s*)({_JSON_STRING})""")
+_JSON_STRING = rf"""(?:"(?:[^"\\\n]|\\.)*"|\\++"{_ENCODED_CONTENT})"""
+# Patterns starting with an optional backslash run are anchored with (?<!\\) so each run is tried once, not
+# once per backslash (quadratic on a long run).
+_AUTHS = re.compile(r"""(?<!\\)\\*"auths\\*"\s*:""")
+_REGISTRY_AUTH = re.compile(
+    rf"""((?<!\\)\\*"(?:auth|identitytoken|registrytoken)\\*"\s*:\s*)({_JSON_STRING})"""
+)
+_JSON_OBJECT = re.compile(rf"\{{{_OBJECT_BODY}\}}")
+# Also YAML flow style (`{name: TOKEN, value: x}`), where keys and values are unquoted.
+_JSON_ENV_NAME = re.compile(r"""(?<![\w\\-])\\*"?name\\*"?\s*:""")
+_JSON_ENV_VALUE = re.compile(
+    rf"""((?<![\w\\-])\\*"?value\\*"?\s*:\s*)({_JSON_STRING}|'[^'\n]*'|[^,}}\s][^,}}\n]*)"""
+)
+
+
+_CLI_VALUE = r"""'[^'\n]*'|"[^"\n]*"|[^\s'"]+"""
+# `-p3306:3306` is a port mapping (`docker run ... mysql -p3306:3306`), not a password.
+_PORT_LIKE = re.compile(r"[0-9]+(?::[0-9]+)*(?:/[a-z]+)?")
+
+
+def _cli_password(m: re.Match[str]) -> str:
+    group = "value" if m["value"] is not None else "quoted"
+    content = m[group].strip("'\"")
+    if not content or _PORT_LIKE.fullmatch(content) or _MARKER.fullmatch(content):
+        return m.group()
+    replacement = _quoted_marker(m[group], "cli_password") if group == "value" else _marker("cli_password")
+    return m.string[m.start() : m.start(group)] + replacement + m.string[m.end(group) : m.end()]
 
 
 def _json_env_object(m: re.Match[str]) -> str:
     # `{"name": ..., "value": ...}` is a container env entry or probe header; the value is the secret part.
     if not _JSON_ENV_NAME.search(m.group()):
         return m.group()
-    return _JSON_ENV_VALUE.sub(lambda v: v.group(1) + _quoted_marker(v.group(2), "env_value"), m.group())
+    # The closing brace is kept out of reach: an unterminated encoded value must not swallow it, or the next
+    # pass sees a different object and redaction is no longer idempotent (found by hypothesis).
+    body = _JSON_ENV_VALUE.sub(lambda v: v.group(1) + _quoted_marker(v.group(2), "env_value"), m.group()[:-1])
+    return body + "}"
 
 
 _RULES: list[Rule] = [
@@ -181,20 +213,28 @@ _RULES: list[Rule] = [
         ),
         _header,
     ),
+    # Anchored to the client command itself (not `mysql-0` or a container named mysql), with the value either
+    # glued to -p (`-pX`, `-p'X'`) or, as `set -x` prints it, the whole flag quoted (`'-pX'`).
     (
-        re.compile(r"(?<![A-Za-z0-9_\-])(mysql[A-Za-z_]*\b[^\n]{0,200}?[ \t]-p)([^\s'\"]+)"),
-        _value_group("cli_password"),
+        re.compile(
+            r"(?<![\w.\-])(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)(?![\w\-])[^\n]{0,200}?[ \t]"
+            rf"(?:-p(?P<value>{_CLI_VALUE})|(?P<quote>['\"])-p(?P<quoted>[^'\"\n]+)(?P=quote))"
+        ),
+        _cli_password,
     ),
     (
-        re.compile(r"(?<![A-Za-z0-9_\-])(redis-cli\b[^\n]{0,200}?[ \t]-a[ \t]+)([^\s'\"]+)"),
-        _value_group("cli_password"),
+        re.compile(
+            r"(?<![\w.\-])redis-cli(?![\w\-])[^\n]{0,200}?[ \t]"
+            rf"(?:-a[ \t]+(?P<value>{_CLI_VALUE})|(?P<quote>['\"])-a(?P<quoted>[^'\"\n]+)(?P=quote))"
+        ),
+        _cli_password,
     ),
     (
         re.compile(r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{5,}"),
         _whole("jwt"),
     ),
-    (re.compile(r"(?i)\b(bearer[ \t]+)([A-Za-z0-9._~+/=\-]{8,})"), _token_like("bearer")),
-    (re.compile(r"(?i)\b(basic[ \t]+)([A-Za-z0-9+/=]{8,})"), _token_like("basic_auth")),
+    (re.compile(r"(?i)\b(bearer[^\S\r\n]+)([A-Za-z0-9._~+/=\-]{8,})"), _token_like("bearer")),
+    (re.compile(r"(?i)\b(basic[^\S\r\n]+)([A-Za-z0-9+/=]{8,})"), _token_like("basic_auth")),
     (
         re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA|ABIA|ACCA|A3T[A-Z0-9])[A-Z0-9]{16}(?![A-Za-z0-9])"),
         _whole("aws_access_key"),
@@ -229,9 +269,9 @@ _VALUE = re.compile(
     r"""(?x)
         "(?:[^"\\\n]|\\.)*"            # JSON / double-quoted string, escapes included
       | '[^'\n]*'                      # single-quoted
-      | \\+"(?:[^"\\\n]|\\(?!\\*"))*   # value inside JSON that was itself JSON-encoded
+      | \\++"(?:[^"\\\n]++|\\++(?!"))*+  # value inside JSON that was itself JSON-encoded
       | ["'][^\n]*                     # unterminated quote: to end of line
-      | [^\s"',;]+                     # bare value
+      | \S+                            # bare value: to whitespace; `,`/`;` may be part of a password
     """
 )
 # YAML `name:` with nothing (or only a block-scalar indicator) after it: the value is on the following lines.
@@ -349,23 +389,49 @@ def _redact_text(text: str) -> str:
     return _BASE64.sub(_base64_blob, text)
 
 
-def _scrub(value: object) -> object:
+# JSON inside a JSON string inside ... (e.g. a last-applied annotation in a kubectl JSON dump) is parsed this
+# many levels deep; beyond that the text rules still apply.
+_MAX_JSON_NESTING = 4
+
+
+def _parse_json_document(text: str) -> Any:
+    """The parsed object/array if `text` is one whole JSON document, else None."""
+    if text.lstrip()[:1] not in ("{", "["):
+        return None
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+
+
+def _redact_string(text: str, nesting: int) -> str:
+    # A string that is a JSON document is redacted as data, not text: the dict rules (secret keys, env
+    # entries, Secret data, registry auth) cannot be fooled by braces or quotes inside values the way
+    # regexes over the serialised text can. Output is compact JSON.
+    if nesting >= _MAX_JSON_NESTING:
+        return _redact_text(text)
+    parsed = _parse_json_document(text)
+    if parsed is None:
+        # Text redaction can turn almost-JSON into JSON; parsing its output too means a second pass takes
+        # the same branch as this one, which keeps redaction idempotent.
+        text = _redact_text(text)
+        parsed = _parse_json_document(text)
+        if parsed is None:
+            return text
+    try:
+        return json.dumps(_redact(parsed, nesting + 1), separators=(",", ":"), ensure_ascii=False)
+    except (ValueError, RecursionError):
+        # Only for documents nested close to the interpreter's limit: loads managed, dumps did not.
+        return _redact_text(text)
+
+
+def _scrub(value: object, nesting: int) -> object:
     if isinstance(value, str):
-        return _redact_text(value)
+        return _redact_string(value, nesting)
     if isinstance(value, bytes | bytearray):
         # errors="replace" cannot raise, and the decoded text gets the same rules as any string.
-        return _redact_text(bytes(value).decode("utf-8", errors="replace"))
+        return _redact_string(bytes(value).decode("utf-8", errors="replace"), nesting)
     return value
-
-
-def _redact_json_text(value: str) -> str:
-    text = _redact_text(value)
-    # Re-parse so the dict rules (env values, Secret data, secret-looking keys) apply to the embedded object.
-    # Parsing the already-redacted text keeps this idempotent: a second pass sees the same input.
-    try:
-        return json.dumps(redact(json.loads(text)), separators=(",", ":"), ensure_ascii=False)
-    except (ValueError, RecursionError):
-        return text
 
 
 def _is_k8s_secret(node: dict[Any, Any]) -> bool:
@@ -376,9 +442,9 @@ def _is_k8s_secret(node: dict[Any, Any]) -> bool:
     )
 
 
-def _blank_map(value: object) -> object:
+def _blank_map(value: object, nesting: int) -> object:
     if isinstance(value, dict):
-        return {_scrub(k): BLANKED for k in value}
+        return {_scrub(k, nesting): BLANKED for k in value}
     return BLANKED
 
 
@@ -402,12 +468,12 @@ def _is_credential_flag(value: object) -> bool:
 _CONTAINERS = (dict, list, tuple)
 
 
-def _rebuild(node: Any, copies: dict[int, object]) -> object:
+def _rebuild(node: Any, copies: dict[int, object], nesting: int) -> object:
     def child(value: object) -> object:
         if isinstance(value, _CONTAINERS):
             # Absent only when `value` is an ancestor still being built, i.e. a reference cycle.
             return copies.get(id(value), _marker("cycle"))
-        return _scrub(value)
+        return _scrub(value, nesting)
 
     if not isinstance(node, dict):
         # argv lists: the element after `--password` is the password.
@@ -420,19 +486,17 @@ def _rebuild(node: Any, copies: dict[int, object]) -> object:
     is_env_entry = "value" in node and node.keys() <= _ENV_ENTRY_KEYS
     out: dict[object, object] = {}
     for key, value in node.items():
-        new_key = _scrub(key)
+        new_key = _scrub(key, nesting)
         # Checked after decoding so a bytes key (b"token") is recognised too.
         if _is_secret_key(new_key):
             out[new_key] = BLANKED
         elif key == "stringData" or (key == "data" and is_secret):
-            out[new_key] = _blank_map(value)
+            out[new_key] = _blank_map(value, nesting)
         elif key == "value" and is_env_entry:
             # Container env (and probe header) values: names are evidence, values are where credentials live.
             out[new_key] = BLANKED
         elif key == "auths":
             out[new_key] = _blank_registry_auth(child(value))
-        elif key == _LAST_APPLIED and isinstance(value, str):
-            out[new_key] = _redact_json_text(value)
         else:
             out[new_key] = child(value)
     return out
@@ -441,20 +505,25 @@ def _rebuild(node: Any, copies: dict[int, object]) -> object:
 def redact(value: Any) -> Any:
     """Redacted copy of tool data, error text or anything about to be persisted, logged or prompted.
 
-    Strings are scrubbed; bytes are decoded (invalid UTF-8 replaced) and scrubbed into a str; dicts, lists and
+    Strings are scrubbed (a string that is a whole JSON object/array is parsed, redacted as data and returned
+    as compact JSON); bytes are decoded (invalid UTF-8 replaced) and scrubbed into a str; dicts, lists and
     tuples are copied with every string (keys included) scrubbed; other types are returned unchanged. Never
     raises: traversal is iterative, so depth is not bounded by the recursion limit, and shared references and
     cycles are handled.
     """
+    return _redact(value, 0)
+
+
+def _redact(value: Any, nesting: int) -> Any:
     if not isinstance(value, _CONTAINERS):
-        return _scrub(value)
+        return _scrub(value, nesting)
     copies: dict[int, object] = {}
     in_progress: set[int] = set()
     stack: list[tuple[Any, bool]] = [(value, False)]
     while stack:
         node, children_done = stack.pop()
         if children_done:
-            copies[id(node)] = _rebuild(node, copies)
+            copies[id(node)] = _rebuild(node, copies, nesting)
             in_progress.discard(id(node))
             continue
         if id(node) in copies or id(node) in in_progress:
