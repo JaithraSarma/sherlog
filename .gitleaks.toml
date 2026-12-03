@@ -1,0 +1,11 @@
+title = "sherlog"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test fixtures that deliberately contain fake secrets (e.g. redaction corpora)"
+paths = [
+  '''^tests/fixtures/''',
+  '''^evals/fixtures/''',
+]
