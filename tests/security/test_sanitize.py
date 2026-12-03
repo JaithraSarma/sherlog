@@ -515,3 +515,44 @@ def test_slack_is_linear_time(payload):
     start = time.perf_counter()
     safe_for_slack(payload, ALLOWED)
     assert time.perf_counter() - start < 1
+
+
+# --- Fix round 3 ---
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "app.kubernetes.io/x,evil.example/x?d=S",
+        "helm.sh/x|evil.example/y?d=S",
+        "https://github.com/a,evil.example/x?d=S",
+        "https://github.com/a|evil.example/x?d=S",
+    ],
+)
+def test_allowed_match_does_not_shield_a_following_link(text):
+    out = safe_for_slack(text, ALLOWED)
+    assert "evil" not in out and "[link removed]" in out
+
+
+def test_allowed_url_keeps_its_path_and_query():
+    text = "https://github.com/acme/shop/pull/7?tab=files#diff"
+    assert safe_for_slack(text, ALLOWED) == text
+
+
+@pytest.mark.parametrize("dot", [chr(0x3002), chr(0xFF0E), chr(0xFF61)])
+def test_ideographic_dots_count_as_host_dots(dot):
+    assert "evil" not in safe_for_slack(f"go evil.example{dot}io/x?d=S now", ALLOWED)
+
+
+def test_markdown_link_with_parens_in_target_is_stripped():
+    assert safe_for_slack("[a](https://evil.example/b(c)) x", ALLOWED) == "a x"
+
+
+def test_markdown_paren_targets_stay_linear():
+    start = time.perf_counter()
+    safe_for_slack("[a](" + "(b)" * 13_000, ALLOWED)
+    assert time.perf_counter() - start < 1
+
+
+def test_opaque_schemes_are_removed_even_for_allowed_hosts():
+    assert safe_for_slack("mailto:a@github.com,evil.example/x?d=S", ALLOWED) == "[link removed]"

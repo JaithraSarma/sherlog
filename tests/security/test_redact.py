@@ -938,3 +938,45 @@ def test_env_object_closing_brace_is_not_swallowed():
     # Found by hypothesis: an unterminated encoded value ate the object's closing brace on each pass.
     once = redact(json.dumps('{"name:"""value":"}}'))
     assert redact(once) == once
+
+
+# --- Fix round 3 ---
+
+BS = chr(92)
+
+
+@pytest.mark.parametrize(
+    "escape", ["ud800", "udfff", "u0000", "u202e", "u0085", "u2028", "u001b[31m", "u007f"]
+)
+def test_structural_output_keeps_unsafe_characters_escaped(escape):
+    # json.dumps(ensure_ascii=False) would turn these ASCII escapes into raw characters: a lone surrogate
+    # cannot be encoded at all, and bidi/C1/line-separator characters are exactly what callers must not see.
+    document = '{"a":"' + BS + escape + 'x"}'
+    for out in (redact(document), redact({"log": document})["log"]):
+        out.encode("utf-8")
+        assert all(ch.isascii() for ch in out), ascii(out)
+        assert BS + escape[:5] in out
+        assert redact(out) == out
+
+
+def test_structural_output_keeps_ordinary_non_ascii_literal():
+    assert (
+        redact('{"msg": "caf' + chr(0xE9) + " " + chr(0x65E5) + '"}')
+        == '{"msg":"caf' + chr(0xE9) + " " + chr(0x65E5) + '"}'
+    )
+
+
+def test_astral_format_characters_are_escaped_as_surrogate_pairs():
+    out = redact('{"a": "' + chr(0xE0049) + '"}')
+    assert out == '{"a":"' + BS + "udb40" + BS + 'udc49"}'
+    assert json.loads(out) == {"a": chr(0xE0049)}
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["mysql -uroot -p123456 shop", "mysql -p12345678 shop", "+ mysql '-p1234' db", "mysql -p3306 shop"],
+)
+def test_numeric_mysql_passwords_are_redacted(text):
+    out = redact(text)
+    assert "[REDACTED:cli_password]" in out
+    assert redact(out) == out

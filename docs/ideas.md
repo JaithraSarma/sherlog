@@ -19,3 +19,8 @@ These gaps in the text rules are known and accepted for now:
   first matching quote; unquoted header values already run to the end of the line.
 - **Hex-only secrets with no key** (see above).
 - **Prose with no separator** (`SECRET hunter2`). Only `name=`/`name:`/`--flag value` forms are recognised.
+- **Bare hosts with no path in Slack output** (`secret.evil.com`) are not removed. Slack would link them, but
+  without a path or query they carry no data out; matching every dotted word would also strip file names and
+  service DNS names from summaries.
+- **Duplicate JSON keys** collapse to the last value after structural redaction, as `json.loads` does. The
+  redacted copy can therefore differ from what a lenient reader of the original would have seen.

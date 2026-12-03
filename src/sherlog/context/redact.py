@@ -9,6 +9,7 @@ Hex-only strings with no credential-looking key are kept on purpose: they are co
 import json
 import logging
 import re
+import unicodedata
 from collections.abc import Callable, Iterable
 from typing import Any
 
@@ -169,7 +170,8 @@ _JSON_ENV_VALUE = re.compile(
 
 _CLI_VALUE = r"""'[^'\n]*'|"[^"\n]*"|[^\s'"]+"""
 # `-p3306:3306` is a port mapping (`docker run ... mysql -p3306:3306`), not a password.
-_PORT_LIKE = re.compile(r"[0-9]+(?::[0-9]+)*(?:/[a-z]+)?")
+# The colon is required: for the mysql client `-p123456` is always a password, and a numeric one at that.
+_PORT_LIKE = re.compile(r"[0-9]+:[0-9]+(?::[0-9]+)?(?:/[a-z]+)?")
 
 
 def _cli_password(m: re.Match[str]) -> str:
@@ -404,6 +406,24 @@ def _parse_json_document(text: str) -> Any:
         return None
 
 
+# Parsing decodes `\ud800`-style escapes that were plain ASCII in the input. ensure_ascii=False would then
+# emit them raw: a lone surrogate cannot be UTF-8 encoded (log and DB writes fail) and bidi, C1 and line
+# separator characters are exactly what downstream readers must not get. Those stay escaped; other
+# non-ASCII text stays literal so the output remains readable.
+_NON_ASCII = re.compile(r"[^\x00-\x7e]")
+_UNSAFE_CATEGORIES = frozenset({"Cs", "Cc", "Cf", "Zl", "Zp"})
+
+
+def _escape_unsafe(m: re.Match[str]) -> str:
+    ch = m.group()
+    if unicodedata.category(ch) not in _UNSAFE_CATEGORIES:
+        return ch
+    # JSON escapes are UTF-16 code units, so astral characters become a surrogate pair.
+    units = ch.encode("utf-16-be", errors="surrogatepass")
+    codes = (int.from_bytes(units[i : i + 2], "big") for i in range(0, len(units), 2))
+    return "".join(chr(92) + f"u{code:04x}" for code in codes)
+
+
 def _redact_string(text: str, nesting: int) -> str:
     # A string that is a JSON document is redacted as data, not text: the dict rules (secret keys, env
     # entries, Secret data, registry auth) cannot be fooled by braces or quotes inside values the way
@@ -419,7 +439,8 @@ def _redact_string(text: str, nesting: int) -> str:
         if parsed is None:
             return text
     try:
-        return json.dumps(_redact(parsed, nesting + 1), separators=(",", ":"), ensure_ascii=False)
+        dumped = json.dumps(_redact(parsed, nesting + 1), separators=(",", ":"), ensure_ascii=False)
+        return _NON_ASCII.sub(_escape_unsafe, dumped)
     except (ValueError, RecursionError):
         # Only for documents nested close to the interpreter's limit: loads managed, dumps did not.
         return _redact_text(text)

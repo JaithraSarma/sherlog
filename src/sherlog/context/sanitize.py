@@ -50,22 +50,31 @@ _URL = re.compile(
 # read as a bare host: any `scheme://` or opaque scheme or `www.` URL, then scheme-less `host.tld/path` (or
 # `?query`, `#frag`, `:port/`). Slack links the latter too, so `evil.com/x?d=<secret>` is as much an
 # exfiltration channel as a full URL; a bare `main.py:42` has no path and is left alone. Hosts are \w so
-# IDN labels (`evil.<cyrillic>`) count.
+# IDN labels (`evil.<cyrillic>`) count, and the ideographic full stop counts as a dot (NFKC has already
+# folded the fullwidth and halfwidth forms into '.' and it). Bodies stop at ',' and '|' so a kept match
+# cannot carry a second link through (`github.com/a,evil.com/x`): the rest is scanned on its own.
+# Kubernetes label prefixes (`app.kubernetes.io/name`) are a separate branch that keeps only a label-key path.
+_SLACK_BODY = r"[^\s<>\"'`,|]+"
+_DOT = r"[.\N{IDEOGRAPHIC FULL STOP}]"
 _SLACK_LINK_TARGET = re.compile(
     rf"""(?ix)
-      (?P<url>(?<![a-z0-9+.\-])(?:[a-z][a-z0-9+.\-]*://|(?:mailto|javascript|data|vbscript):|www\.){_URL_BODY})
-    | (?P<bare>(?<![\w.\-])(?P<host>[\w\-]+(?:\.[\w\-]+)+\.?)(?=(?::[0-9]{{1,5}})?[/?\#]){_URL_BODY})
+      (?P<opaque>(?<![a-z0-9+.\-])(?:mailto|javascript|data|vbscript):{_URL_BODY})
+    | (?P<url>(?<![a-z0-9+.\-])(?:[a-z][a-z0-9+.\-]*://|www\.){_SLACK_BODY})
+    | (?P<label>(?<![\w.\-\N{{IDEOGRAPHIC FULL STOP}}])(?:[\w\-]+\.)*(?:kubernetes\.io|k8s\.io|helm\.sh)
+        (?=[/?\#:])[\w./\-]*)
+    | (?P<bare>(?<![\w.\-\N{{IDEOGRAPHIC FULL STOP}}])(?P<host>[\w\-]+(?:{_DOT}[\w\-]+)+{_DOT}?)
+        (?=(?::[0-9]{{1,5}})?[/?\#]){_SLACK_BODY})
     """
 )
-# Scheme-less hosts that are Kubernetes label/annotation prefixes (`app.kubernetes.io/name`), not links.
-_LABEL_DOMAINS = ("kubernetes.io", "k8s.io", "helm.sh")
 _URL_TRAILING = ".,;:!?)]}'\""
 # Userinfo runs to the last '@' before the path, as browsers parse it; '\' ends the authority as in browsers.
 _URL_HOST = re.compile(
     r"(?i)^(?:[a-z][a-z0-9+.\-]*://)?(?:[^/\\?#\s]*@)?(\[[^\]/\\?#\s]*\]?|[^:/\\?#\s@\[]*)"
 )
 # Innermost links only, so each pass is linear; nesting peels one level per pass.
-_MARKDOWN_LINK = re.compile(r"(!?)\[([^\[\]]*)\]\(([^()]*)\)")
+# The target may hold one level of parentheses (`(b(c))`); brackets end it, which bounds every scan.
+_MARKDOWN_LINK = re.compile(r"(!?)\[([^\[\]]*)\]\(((?:[^()\[\]]++|\([^()\[\]]*+\))*+)\)")
+_IDEOGRAPHIC_DOT = "\N{IDEOGRAPHIC FULL STOP}"
 _MAX_LINK_NESTING = 8
 _SLACK_LINK = re.compile(r"<([^<>|]*)\|([^<>]*)>")
 _SLACK_SPECIAL = re.compile(r"<[!@#][^<>]*>")
@@ -174,14 +183,17 @@ def safe_for_slack(text: str, allowed_hosts: Iterable[str]) -> str:
 
 
 def _keep_if_allowed(m: re.Match[str], hosts: set[str]) -> str:
+    # Opaque schemes run code, embed content or open mail: never fit for Slack, whatever the host.
+    if m["opaque"] is not None:
+        return "[link removed]"
     if m["url"] is not None:
         url = m.group().rstrip(_URL_TRAILING)
         tail = m.group()[len(url) :]
         return (url if _url_host(url) in hosts else "[link removed]") + tail
-    host = m["host"].lower().rstrip(".")
-    # A TLD with no letters is not a link to Slack: `10.0.0.1/24` and `v1.2/x` are evidence, not hosts.
-    if not any(c.isalpha() for c in host.rsplit(".", 1)[1]):
+    if m["label"] is not None:
         return m.group()
-    if host in hosts or any(host == d or host.endswith("." + d) for d in _LABEL_DOMAINS):
+    host = m["host"].lower().replace(_IDEOGRAPHIC_DOT, ".").rstrip(".")
+    # A TLD with no letters is not a link to Slack: `10.0.0.1/24` and `v1.2/x` are evidence, not hosts.
+    if not any(c.isalpha() for c in host.rsplit(".", 1)[1]) or host in hosts:
         return m.group()
     return "[link removed]"
