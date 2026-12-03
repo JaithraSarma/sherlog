@@ -111,3 +111,17 @@ def test_alert_digest_marks_missing_labels_and_is_capped():
     assert "namespace: -" in digest
     assert len(digest) <= 1500
     assert digest == alert_digest(alert)
+
+
+def test_alert_digest_redacts_secrets_in_labels_and_annotations():
+    alert = make_alert(
+        {"alertname": "DBDown", "namespace": "shop", "severity": "password=hunter2-very-secret"},
+        {
+            "description": "connect failed password=hunter2-very-secret url postgres://app:s3cretpw@db:5432/x",
+            "token=hunter2-very-secret": "key smuggled into an annotation name",
+        },
+    )
+    digest = alert_digest(alert)
+    assert "hunter2" not in digest
+    assert "s3cretpw" not in digest
+    assert "connect failed" in digest

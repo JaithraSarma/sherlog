@@ -72,6 +72,8 @@ def test_cassette_miss_is_a_not_recorded_error_result():
     assert entry.is_error
     assert entry.response == {"error": 'no recorded response for kube_describe {"name":"y"}'}
     assert cassette.wildcard_hits == 0
+    # Counted so the eval harness can report how much of a replay ran on missing data.
+    assert cassette.misses == 1
 
 
 def test_cassette_rejects_ambiguous_entries():
@@ -93,3 +95,24 @@ def test_cassette_loads_from_a_json_file(tmp_path):
         json.dumps([{"tool": "kube_events", "args": "*", "response": {"n": 2}}]), encoding="utf-8"
     )
     assert Cassette.load(path).replay("kube_events", {}).response == {"n": 2}
+
+
+async def test_memory_recorder_can_keep_only_the_newest_records():
+    recorder = MemoryRecorder(max_records=2)
+    for step in (1, 2, 3):
+        await recorder.record(
+            ToolCallRecord(
+                investigation_id="inv",
+                attempt=1,
+                step=step,
+                tool="t",
+                args={},
+                response={},
+                is_error=False,
+                duration_ms=0,
+                truncated=False,
+                created_at=datetime(2026, 12, 1, tzinfo=UTC),
+            )
+        )
+    assert [r.step for r in recorder.records] == [2, 3]
+    assert recorder.max_records == 2

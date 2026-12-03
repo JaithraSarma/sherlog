@@ -115,19 +115,25 @@ def event(
     )
 
 
+# Every method requires `_request_timeout`: a call without a timeout could hang an investigation forever.
 @dataclass
 class FakeCore:
     events: list[CoreV1Event] = field(default_factory=list)
     pods: list[V1Pod] = field(default_factory=list)
-    error: ApiException | None = None
+    error: Exception | None = None
     selectors: list[str | None] = field(default_factory=list)
+    timeouts: list[Any] = field(default_factory=list)
 
-    def list_namespaced_event(self, namespace: str) -> Items:
+    def list_namespaced_event(self, namespace: str, *, _request_timeout: Any) -> Items:
+        self.timeouts.append(_request_timeout)
         if self.error is not None:
             raise self.error
         return Items(self.events)
 
-    def list_namespaced_pod(self, namespace: str, label_selector: str | None = None) -> Items:
+    def list_namespaced_pod(
+        self, namespace: str, label_selector: str | None = None, *, _request_timeout: Any
+    ) -> Items:
+        self.timeouts.append(_request_timeout)
         self.selectors.append(label_selector)
         return Items(self.pods)
 
@@ -136,23 +142,30 @@ class FakeCore:
 class FakeApps:
     objects: dict[tuple[str, str], Any] = field(default_factory=dict)
     replicasets: list[V1ReplicaSet] = field(default_factory=list)
-    error: ApiException | None = None
+    error: Exception | None = None
+    timeouts: list[Any] = field(default_factory=list)
 
-    def _read(self, kind: str, name: str) -> Any:
+    def _read(self, kind: str, name: str, timeout: Any) -> Any:
+        self.timeouts.append(timeout)
         if self.error is not None:
             raise self.error
         if (kind, name) not in self.objects:
             raise ApiException(status=404, reason="Not Found")
         return self.objects[(kind, name)]
 
-    def read_namespaced_deployment(self, name: str, namespace: str) -> V1Deployment:
-        return self._read("Deployment", name)
+    def read_namespaced_deployment(self, name: str, namespace: str, *, _request_timeout: Any) -> V1Deployment:
+        return self._read("Deployment", name, _request_timeout)
 
-    def read_namespaced_stateful_set(self, name: str, namespace: str) -> V1StatefulSet:
-        return self._read("StatefulSet", name)
+    def read_namespaced_stateful_set(
+        self, name: str, namespace: str, *, _request_timeout: Any
+    ) -> V1StatefulSet:
+        return self._read("StatefulSet", name, _request_timeout)
 
-    def read_namespaced_daemon_set(self, name: str, namespace: str) -> V1DaemonSet:
-        return self._read("DaemonSet", name)
+    def read_namespaced_daemon_set(self, name: str, namespace: str, *, _request_timeout: Any) -> V1DaemonSet:
+        return self._read("DaemonSet", name, _request_timeout)
 
-    def list_namespaced_replica_set(self, namespace: str, label_selector: str | None = None) -> Items:
+    def list_namespaced_replica_set(
+        self, namespace: str, label_selector: str | None = None, *, _request_timeout: Any
+    ) -> Items:
+        self.timeouts.append(_request_timeout)
         return Items(self.replicasets)

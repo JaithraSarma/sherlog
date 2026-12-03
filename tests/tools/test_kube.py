@@ -1,8 +1,12 @@
+import traceback
+
 import pytest
+import urllib3
 from fake_kube import FakeApps, FakeCore, daemonset, deployment, pod, replicaset, statefulset
 from kubernetes.client.exceptions import ApiException
 from pydantic import TypeAdapter, ValidationError
 
+from sherlog.config import Settings
 from sherlog.errors import FrameworkError, ToolError
 from sherlog.tools import kube
 from sherlog.tools.kube import Kube, Namespace, ObjectName, Workload
@@ -14,7 +18,7 @@ def make_kube(objects=(), replicasets=(), pods=()) -> tuple[Kube, FakeCore, Fake
         objects={(type(o).__name__.removeprefix("V1"), o.metadata.name): o for o in objects},
         replicasets=list(replicasets),
     )
-    return Kube(core, apps), core, apps
+    return Kube(core, apps, timeout=(5.0, 20.0)), core, apps
 
 
 async def test_resolves_a_deployment_to_its_replicasets_and_pods():
@@ -131,7 +135,9 @@ def test_from_environment_prefers_in_cluster_config(monkeypatch):
     calls = []
     monkeypatch.setattr(kube.config, "load_incluster_config", lambda: calls.append("incluster"))
     monkeypatch.setattr(kube.config, "load_kube_config", lambda: calls.append("kubeconfig"))
-    assert isinstance(Kube.from_environment(), Kube)
+    k = Kube.from_environment(Settings(_env_file=None, k8s_connect_timeout_s=2, k8s_read_timeout_s=9))
+    assert isinstance(k, Kube)
+    assert k.timeout == (2, 9)
     assert calls == ["incluster"]
 
 
@@ -143,7 +149,8 @@ def test_from_environment_falls_back_to_kubeconfig(monkeypatch):
 
     monkeypatch.setattr(kube.config, "load_incluster_config", not_in_cluster)
     monkeypatch.setattr(kube.config, "load_kube_config", lambda: calls.append("kubeconfig"))
-    Kube.from_environment()
+    k = Kube.from_environment(Settings(_env_file=None))
+    assert k.timeout == (5, 20)
     assert calls == ["kubeconfig"]
 
 
@@ -167,3 +174,42 @@ def test_object_name_accepts_dns_subdomains(value):
 def test_object_name_rejects_everything_else(value):
     with pytest.raises(ValidationError):
         TypeAdapter(ObjectName).validate_python(value)
+
+
+async def test_every_api_call_carries_the_timeout():
+    k, core, apps = make_kube(
+        objects=[deployment("cart")], replicasets=[replicaset("cart-5d4f7b8c9", "cart")]
+    )
+    await k.list_events("shop")
+    await k.resolve_workload("shop", "cart")
+    assert core.timeouts and apps.timeouts
+    assert set(core.timeouts + apps.timeouts) == {(5.0, 20.0)}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        urllib3.exceptions.ReadTimeoutError(None, "https://10.0.0.1:6443/api/v1/x", "read timed out"),
+        urllib3.exceptions.MaxRetryError(None, "https://10.0.0.1:6443/api/v1/x"),
+        ConnectionRefusedError("connection refused"),
+        # The client wraps TLS failures as status 0 with the URL in `reason`.
+        ApiException(status=0, reason="SSLError https://10.0.0.1:6443/api/v1/x"),
+    ],
+)
+async def test_transport_failures_are_framework_errors_without_urls(error):
+    k, core, _ = make_kube()
+    core.error = error
+    with pytest.raises(FrameworkError, match="list_namespaced_event") as raised:
+        await k.list_events("shop")
+    assert "10.0.0.1" not in "".join(traceback.format_exception(raised.value))
+
+
+@pytest.mark.parametrize(("status", "expected"), [(403, ToolError), (500, FrameworkError)])
+async def test_wrapped_errors_do_not_chain_the_response_body(status, expected):
+    k, core, _ = make_kube()
+    core.error = ApiException(status=status, reason="Nope", body='{"message":"BODY-SECRET"}')
+    with pytest.raises(expected) as raised:
+        await k.list_events("shop")
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
+    assert "BODY-SECRET" not in "".join(traceback.format_exception(raised.value))

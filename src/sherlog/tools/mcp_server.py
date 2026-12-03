@@ -69,10 +69,13 @@ def build_server(gateway: ToolGateway, tools: Mapping[str, Tool]) -> Server:
 
 def default_gateway(settings: Settings) -> tuple[ToolGateway, dict[str, Tool]]:
     """A live gateway over every registered tool, recording in memory, with no triage model."""
-    # TODO(Task 5): record to Postgres when a database is configured, once the Postgres recorder exists.
+    # TODO(Task 5): record to Postgres when a database is configured, once the Postgres recorder exists. Until
+    # then the newest 1,000 calls are kept, so a long-lived server cannot grow without bound.
     tools = build_registry(settings)
-    ctx = ToolContext(settings=settings, kube=Kube.from_environment())
-    gateway = ToolGateway(tools, list(tools), MemoryRecorder(), f"mcp-{uuid.uuid4().hex}", ctx=ctx)
+    ctx = ToolContext(settings=settings, kube=Kube.from_environment(settings))
+    gateway = ToolGateway(
+        tools, list(tools), MemoryRecorder(max_records=1000), f"mcp-{uuid.uuid4().hex}", ctx=ctx
+    )
     return gateway, tools
 
 

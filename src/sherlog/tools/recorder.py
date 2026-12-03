@@ -6,6 +6,7 @@ Records and cassette entries share one shape for responses: the tool's data, or 
 """
 
 import json
+from collections import deque
 from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
@@ -43,13 +44,21 @@ class Recorder(Protocol):
 
 
 class MemoryRecorder:
-    """Keeps records in a list; for tests, evals and the MCP server when no database is configured."""
+    """Keeps records in memory; for tests, evals and the MCP server when no database is configured.
 
-    def __init__(self) -> None:
-        self.records: list[ToolCallRecord] = []
+    `max_records` keeps only the newest records, so a long-lived process cannot grow without bound.
+    """
+
+    def __init__(self, max_records: int | None = None) -> None:
+        self.max_records = max_records
+        self._records: deque[ToolCallRecord] = deque(maxlen=max_records)
+
+    @property
+    def records(self) -> list[ToolCallRecord]:
+        return list(self._records)
 
     async def record(self, rec: ToolCallRecord) -> None:
-        self.records.append(rec)
+        self._records.append(rec)
 
 
 class CassetteEntry(BaseModel):
@@ -74,7 +83,9 @@ class Cassette:
     not-recorded error result (missing data the model can see, not a framework failure)."""
 
     def __init__(self, entries: Iterable[CassetteEntry | dict[str, Any]]) -> None:
+        # Both are reported per eval run: answers that were not recorded for these exact args.
         self.wildcard_hits = 0
+        self.misses = 0
         self._exact: dict[tuple[str, str], CassetteEntry] = {}
         self._wildcard: dict[str, CassetteEntry] = {}
         for raw in entries:
@@ -104,6 +115,7 @@ class Cassette:
         if wildcard is not None:
             self.wildcard_hits += 1
             return wildcard
+        self.misses += 1
         return CassetteEntry(
             tool=tool,
             args=args,

@@ -28,7 +28,7 @@ def setup():
     settings = Settings(_env_file=None)
     tools = build_registry(settings)
     core = FakeCore(events=[event("Pod", "cart-0", "OOMKilling", NOW, message="Memory cgroup out of memory")])
-    ctx = ToolContext(settings=settings, kube=Kube(core, FakeApps()), clock=lambda: NOW)
+    ctx = ToolContext(settings=settings, kube=Kube(core, FakeApps(), timeout=(5.0, 20.0)), clock=lambda: NOW)
     recorder = MemoryRecorder()
     gateway = ToolGateway(tools, list(tools), recorder, "mcp-test", ctx=ctx, clock=lambda: NOW)
     return build_server(gateway, tools), recorder, core
@@ -130,9 +130,12 @@ async def test_missing_arguments_are_validated_not_crashed(setup):
 
 def test_default_gateway_records_in_memory_with_every_registered_tool(monkeypatch):
     monkeypatch.setattr(
-        mcp_server.Kube, "from_environment", classmethod(lambda cls: cls(FakeCore(), FakeApps()))
+        mcp_server.Kube,
+        "from_environment",
+        classmethod(lambda cls, settings: cls(FakeCore(), FakeApps(), timeout=(5.0, 20.0))),
     )
     gateway, tools = mcp_server.default_gateway(Settings(_env_file=None))
     assert set(tools) == {"kube_events"}
     assert isinstance(gateway.recorder, MemoryRecorder)
+    assert gateway.recorder.max_records == 1000
     assert gateway.investigation_id.startswith("mcp-")

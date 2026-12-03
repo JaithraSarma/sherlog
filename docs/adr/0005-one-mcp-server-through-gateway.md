@@ -20,4 +20,7 @@ Tools stay separate modules with their own argument models, digests and tests, l
 call, and the MCP surface cannot drift from what the agent sees. The cost is that tools cannot be deployed or
 versioned independently, which a single-image project (ADR 0002) does not need. The gateway's own pydantic validation
 replaces the SDK's JSON Schema input validation, so the published schema and the enforced one come from the same
-model. Until the Postgres recorder lands (Task 5), the MCP server records to memory only.
+model. Until the Postgres recorder lands (Task 5), the MCP server keeps only its newest 1,000 calls in memory.
+With SDK 2.3.0 the server also negotiates the stateless 2026-07-28 revision for clients that ask for it; the
+pinned revision is what the contract tests exercise. Wiring `serve()`/`main()` into `sherlog mcp` lands with the CLI
+in Task 5.

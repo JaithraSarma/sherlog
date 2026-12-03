@@ -143,6 +143,10 @@ class Settings(BaseSettings):
     api_read_token_file: Path | None = None
     cors_origins: list[str] = []
 
+    # Every Kubernetes API call is bounded: a hung apiserver must fail the call, not stall the investigation.
+    k8s_connect_timeout_s: float = Field(default=5, gt=0)
+    k8s_read_timeout_s: float = Field(default=20, gt=0)
+
     prometheus_url: str | None = None
     loki_url: str | None = None
 

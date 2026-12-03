@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from sherlog.context.digest import join_capped
+from sherlog.context.redact import redact
 from sherlog.context.sanitize import whitelist_text
 from sherlog.tools.kube import OBJECT_NAME, POD_SUFFIX, TEMPLATE_HASH
 
@@ -68,13 +69,19 @@ def workload_of(alert: Alert) -> str | None:
     return None
 
 
+def _clean(text: str, max_chars: int) -> str:
+    # Redact first: whitelisting drops and cuts characters, which can break up a secret the redactor would
+    # otherwise match.
+    return whitelist_text(redact(text), max_chars)
+
+
 def alert_digest(alert: Alert) -> str:
     """The alert as the privileged loop sees it: fixed fields, then annotations, all whitelisted."""
     labels = alert.labels
 
     def label(name: str) -> str:
         value = labels.get(name)
-        return whitelist_text(value, VALUE_MAX_CHARS) if value else "-"
+        return _clean(value, VALUE_MAX_CHARS) if value else "-"
 
     lines = [
         f"alertname: {label('alertname')}",
@@ -84,7 +91,7 @@ def alert_digest(alert: Alert) -> str:
         f"startsAt: {alert.starts_at.isoformat()}",
     ]
     lines.extend(
-        f"{whitelist_text(key, _KEY_MAX_CHARS)}: {whitelist_text(value, VALUE_MAX_CHARS)}"
+        f"{_clean(key, _KEY_MAX_CHARS)}: {_clean(value, VALUE_MAX_CHARS)}"
         for key, value in sorted(alert.annotations.items())
     )
     return join_capped(lines)

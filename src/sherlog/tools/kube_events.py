@@ -1,5 +1,6 @@
 """`kube_events`: recent Kubernetes events in a namespace, optionally narrowed to one workload."""
 
+import re
 from collections import Counter
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -10,7 +11,7 @@ from sherlog.context.digest import join_capped
 from sherlog.context.redact import redact
 from sherlog.context.sanitize import whitelist_text
 from sherlog.errors import FrameworkError
-from sherlog.tools.kube import Namespace, ObjectName
+from sherlog.tools.kube import OBJECT_NAME, Namespace, ObjectName
 
 if TYPE_CHECKING:
     from sherlog.tools.registry import ToolContext
@@ -22,6 +23,10 @@ DESCRIPTION = (
 )
 MAX_EVENTS = 50
 MESSAGE_MAX_CHARS = 160
+_FIELD_MAX_CHARS = 64
+_EVENT_TYPES = frozenset({"Normal", "Warning"})
+# Controllers set reasons as CamelCase identifiers; anyone allowed to create events can set anything else.
+_REASON = re.compile(r"[A-Z][A-Za-z0-9]{0,63}")
 _DIGEST_EVENTS = 10
 _DIGEST_REASONS = 10
 
@@ -44,15 +49,24 @@ def _last_seen(ev: Any) -> datetime | None:
     return ev.last_timestamp or series_last or ev.event_time or created
 
 
+def _reason(reason: str) -> str:
+    return reason if _REASON.fullmatch(reason) else whitelist_text(reason, _FIELD_MAX_CHARS)
+
+
+def _object(kind: str, name: str) -> str:
+    safe_name = name if OBJECT_NAME.fullmatch(name) and len(name) <= 253 else whitelist_text(name, 160)
+    return f"{whitelist_text(kind, _FIELD_MAX_CHARS)}/{safe_name}"
+
+
 def _row(ev: Any, last: datetime) -> dict[str, Any]:
     ref = ev.involved_object
     first = ev.first_timestamp or ev.event_time or last
     count = ev.count or (ev.series.count if ev.series else None) or 1
     return {
-        "type": ev.type or "",
-        # Reasons are CamelCase code identifiers set by controllers, kept verbatim as evidence.
-        "reason": ev.reason or "",
-        "object": f"{ref.kind}/{ref.name}",
+        # Every event field is writable by whoever may create events, so each is held to its expected shape.
+        "type": ev.type if ev.type in _EVENT_TYPES else "Other",
+        "reason": _reason(ev.reason or ""),
+        "object": _object(ref.kind or "", ref.name or ""),
         # Event messages can carry attacker-chosen text (image names, probe output): redact, then whitelist.
         "message": whitelist_text(redact(ev.message or ""), MESSAGE_MAX_CHARS),
         "count": count,
@@ -99,9 +113,10 @@ async def handle(args: KubeEventsArgs, ctx: "ToolContext") -> dict[str, Any]:
 def digest(data: dict[str, Any]) -> str:
     """Header, occurrence counts by reason, then the first 10 events."""
     events = data["events"]
+    occurrences = sum(data["by_reason"].values())
     header = (
         f"kube_events namespace={data['namespace']} workload={data['workload'] or '-'} "
-        f"last {data['since_minutes']}m: {data['total']} events"
+        f"last {data['since_minutes']}m: {data['total']} events, {occurrences} occurrences"
     )
     if data["total"] > len(events):
         header += f" (showing {len(events)})"

@@ -3,6 +3,7 @@
 allowlist -> validate -> redact args -> cache -> handler | cassette -> redact -> truncate -> digest -> record
 """
 
+import hashlib
 from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -11,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 
 from sherlog.context.digest import cap_digest
 from sherlog.context.redact import redact
+from sherlog.context.sanitize import whitelist_text
 from sherlog.errors import FrameworkError, ToolError
 from sherlog.tools.recorder import Cassette, Recorder, ToolCallRecord, canonical_json
 from sherlog.tools.registry import Clock, Tool, ToolContext, utc_now
@@ -29,6 +31,29 @@ class ToolResult(BaseModel):
     truncated: bool
     duration_ms: int
     ref: str
+
+
+_NAME_MAX_CHARS = 64
+_VALUE_MAX_CHARS = 160
+_REJECTED_ARGS_MAX_CHARS = 2000
+
+
+def _clean(text: str, max_chars: int) -> str:
+    return whitelist_text(redact(text), max_chars)
+
+
+def _rejected_args(raw: object) -> dict[str, str]:
+    """Rejected input as it is recorded and returned: redacted, whitelisted and capped, because it is whatever
+    the model (or an attacker steering it) sent, and it is shown to the model again."""
+    items = raw.items() if isinstance(raw, dict) else [("args", raw)]
+    kept: dict[str, str] = {}
+    for key, value in items:
+        text = value if isinstance(value, str) else canonical_json(value)
+        candidate = {**kept, _clean(str(key), _NAME_MAX_CHARS): _clean(text, _VALUE_MAX_CHARS)}
+        if len(canonical_json(candidate)) > _REJECTED_ARGS_MAX_CHARS:
+            break
+        kept = candidate
+    return kept
 
 
 def _describe(error: ValidationError) -> str:
@@ -109,16 +134,20 @@ class ToolGateway:
 
         tool = self.tools[name] if name in self.allowlist else None
         if tool is None:
+            safe_name = _clean(name, _NAME_MAX_CHARS)
             return await self._error(
-                step, redact(name), redact(raw_args), started, f"tool {name} is not allowed"
+                step, safe_name, _rejected_args(raw_args), started, f"tool {safe_name} is not allowed"
             )
         try:
             parsed = tool.args_model.model_validate(raw_args)
         except ValidationError as e:
-            return await self._error(step, name, redact(raw_args), started, _describe(e))
-        args = redact(parsed.model_dump(mode="json"))
+            return await self._error(step, name, _rejected_args(raw_args), started, _describe(e))
+        valid_args = parsed.model_dump(mode="json")
+        args = redact(valid_args)
 
-        key = f"{name} {canonical_json(args)}"
+        # Keyed on the real args, hashed so they are never stored: distinct secrets that redact alike must not
+        # share an entry.
+        key = hashlib.sha256(f"{name} {canonical_json(valid_args)}".encode()).hexdigest()
         cached = self._cache.get(key)
         if cached is not None and started < cached[0]:
             data = cached[1]
@@ -134,6 +163,9 @@ class ToolGateway:
                 self._cache[key] = (started + timedelta(seconds=tool.cacheable_s), data)
 
         shown, truncated = _truncate(data, self.max_response_chars)
+        if truncated and "truncated" in shown:
+            # A tool's own flag only covers its own cap; after the gateway cut, the payload is incomplete too.
+            shown["truncated"] = True
         result = ToolResult(
             step=step,
             tool=name,

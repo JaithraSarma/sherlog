@@ -1,5 +1,9 @@
 class FrameworkError(Exception):
-    """Infrastructure, provider or cassette failure; excluded from capability scoring."""
+    """Infrastructure or provider failure, or an LLM cassette miss/drift; excluded from capability scoring.
+
+    A tool-cassette miss is not one: it replays as an `is_error` result (data absent), counted by the
+    cassette.
+    """
 
 
 class ToolError(Exception):

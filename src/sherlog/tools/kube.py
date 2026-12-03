@@ -10,10 +10,12 @@ from dataclasses import dataclass
 from typing import Annotated, Any, Self
 
 import anyio.to_thread
+import urllib3
 from kubernetes import client, config
 from kubernetes.client.exceptions import ApiException
 from pydantic import StringConstraints
 
+from sherlog.config import Settings
 from sherlog.errors import FrameworkError, ToolError
 
 _DNS_LABEL = r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?"
@@ -72,32 +74,45 @@ def _label_selector(selector: Any) -> str | None:
 class Kube:
     """Read-only access to one cluster through a CoreV1Api and an AppsV1Api (or fakes of them)."""
 
-    def __init__(self, core: Any, apps: Any) -> None:
+    def __init__(self, core: Any, apps: Any, *, timeout: tuple[float, float]) -> None:
         self._core = core
         self._apps = apps
+        # (connect, read) seconds, passed as `_request_timeout` on every call.
+        self.timeout = timeout
 
     @classmethod
-    def from_environment(cls) -> Self:
+    def from_environment(cls, settings: Settings) -> Self:
         """In-cluster service-account config when running in a pod, else the local kubeconfig."""
         # Not `config.load_config()`: it prints to stdout, which is the MCP server's protocol channel.
         try:
             config.load_incluster_config()
         except config.ConfigException:
             config.load_kube_config()
-        return cls(client.CoreV1Api(), client.AppsV1Api())
+        timeout = (settings.k8s_connect_timeout_s, settings.k8s_read_timeout_s)
+        return cls(client.CoreV1Api(), client.AppsV1Api(), timeout=timeout)
 
     async def _call(self, fn: Callable[..., Any], *args: Any, missing_ok: bool = False, **kwargs: Any) -> Any:
+        call = functools.partial(fn, *args, _request_timeout=self.timeout, **kwargs)
         try:
-            return await anyio.to_thread.run_sync(functools.partial(fn, *args, **kwargs))
+            # A cancelled investigation stops waiting at once; the request timeout is what bounds the thread.
+            return await anyio.to_thread.run_sync(call, abandon_on_cancel=True)
         except ApiException as e:
-            if missing_ok and e.status == 404:
-                return None
-            # RBAC refusing a namespace is something the model can work around; anything else is
-            # infrastructure. Only status and reason are used: response bodies can echo request content.
-            message = f"kubernetes API {fn.__name__} failed: {e.status} {e.reason}"
-            if e.status == 403:
-                raise ToolError(message) from e
-            raise FrameworkError(message) from e
+            # Status 0 is the client's wrapping of a TLS failure, with the URL in `reason`.
+            status, reason = e.status, e.reason if e.status else "connection error"
+        except (urllib3.exceptions.HTTPError, OSError) as e:
+            # Timeouts, refused connections, retries exhausted. The class name says which; the message holds
+            # the URL.
+            status, reason = 0, type(e).__name__
+        # Raised outside the except blocks, so neither __cause__ nor __context__ links the vendor exception:
+        # its body, reason and URL can echo request content and cluster addresses into tracebacks and logs.
+        if missing_ok and status == 404:
+            return None
+        if status == 403:
+            # RBAC refusing a namespace is something the model can work around.
+            raise ToolError(f"kubernetes API {fn.__name__} failed: 403 {reason}")
+        if not status:
+            raise FrameworkError(f"kubernetes API {fn.__name__} failed: {reason}")
+        raise FrameworkError(f"kubernetes API {fn.__name__} failed: {status} {reason}")
 
     async def list_events(self, namespace: str) -> list[Any]:
         """Core v1 events in `namespace` (the API keeps about an hour of them)."""
