@@ -1,0 +1,169 @@
+import pytest
+from fake_kube import FakeApps, FakeCore, daemonset, deployment, pod, replicaset, statefulset
+from kubernetes.client.exceptions import ApiException
+from pydantic import TypeAdapter, ValidationError
+
+from sherlog.errors import FrameworkError, ToolError
+from sherlog.tools import kube
+from sherlog.tools.kube import Kube, Namespace, ObjectName, Workload
+
+
+def make_kube(objects=(), replicasets=(), pods=()) -> tuple[Kube, FakeCore, FakeApps]:
+    core = FakeCore(pods=list(pods))
+    apps = FakeApps(
+        objects={(type(o).__name__.removeprefix("V1"), o.metadata.name): o for o in objects},
+        replicasets=list(replicasets),
+    )
+    return Kube(core, apps), core, apps
+
+
+async def test_resolves_a_deployment_to_its_replicasets_and_pods():
+    k, core, _ = make_kube(
+        objects=[deployment("cart")],
+        replicasets=[
+            replicaset("cart-5d4f7b8c9", "cart"),
+            replicaset("cart-6b8d9f7c4", "cart"),
+            # Same labels, different owner: selectors overlap, ownership decides.
+            replicaset("cart-canary-7c9f8b6d5", "cart-canary", app="cart"),
+        ],
+        pods=[
+            pod("cart-5d4f7b8c9-x2kqz", "ReplicaSet", "cart-5d4f7b8c9", "cart"),
+            pod("cart-canary-7c9f8b6d5-b4n7w", "ReplicaSet", "cart-canary-7c9f8b6d5", "cart"),
+        ],
+    )
+    workload = await k.resolve_workload("shop", "cart")
+    assert workload == Workload(
+        kind="Deployment",
+        name="cart",
+        replicasets=frozenset({"cart-5d4f7b8c9", "cart-6b8d9f7c4"}),
+        pods=frozenset({"cart-5d4f7b8c9-x2kqz"}),
+    )
+    assert core.selectors == ["app=cart"]
+
+
+async def test_resolves_statefulsets_and_daemonsets_to_their_pods():
+    k, _, _ = make_kube(
+        objects=[statefulset("redis"), daemonset("agent")],
+        pods=[
+            pod("redis-0", "StatefulSet", "redis", "redis"),
+            pod("agent-b4n7w", "DaemonSet", "agent", "agent"),
+        ],
+    )
+    redis = await k.resolve_workload("shop", "redis")
+    agent = await k.resolve_workload("shop", "agent")
+    assert (redis.kind, redis.pods) == ("StatefulSet", frozenset({"redis-0"}))
+    assert (agent.kind, agent.pods) == ("DaemonSet", frozenset({"agent-b4n7w"}))
+
+
+async def test_unknown_workload_is_a_tool_error():
+    k, _, _ = make_kube()
+    with pytest.raises(
+        ToolError, match="no Deployment, StatefulSet or DaemonSet named ghost in namespace shop"
+    ):
+        await k.resolve_workload("shop", "ghost")
+
+
+async def test_selector_without_match_labels_lists_everything_and_relies_on_ownership():
+    d = deployment("cart")
+    d.spec.selector.match_labels = None
+    k, core, _ = make_kube(objects=[d], replicasets=[replicaset("cart-5d4f7b8c9", "cart")])
+    await k.resolve_workload("shop", "cart")
+    assert core.selectors == [None]
+
+
+@pytest.mark.parametrize(
+    ("kind", "name", "covered"),
+    [
+        ("Deployment", "cart", True),
+        ("Deployment", "cart-canary", False),
+        ("ReplicaSet", "cart-5d4f7b8c9", True),
+        ("ReplicaSet", "cart-canary-7c9f8b6d5", False),
+        ("Pod", "cart-5d4f7b8c9-x2kqz", True),
+        # Pods deleted since (replaced after crashing, failed rollouts) still carry the incident's events.
+        ("Pod", "cart-5d4f7b8c9-zzzzz", True),
+        ("Pod", "cart-5d4f7b8c9-aaaaa", False),
+        ("Pod", "cart-canary-7c9f8b6d5-b4n7w", False),
+        ("Service", "cart", False),
+    ],
+)
+def test_deployment_coverage(kind, name, covered):
+    workload = Workload(
+        "Deployment", "cart", frozenset({"cart-5d4f7b8c9"}), frozenset({"cart-5d4f7b8c9-x2kqz"})
+    )
+    assert workload.covers(kind, name) is covered
+
+
+@pytest.mark.parametrize(
+    ("workload", "name", "covered"),
+    [
+        (Workload("StatefulSet", "redis", frozenset(), frozenset()), "redis-3", True),
+        (Workload("StatefulSet", "redis", frozenset(), frozenset()), "redis-x", False),
+        (Workload("StatefulSet", "redis", frozenset(), frozenset()), "redis-cart-0", False),
+        (Workload("DaemonSet", "agent", frozenset(), frozenset()), "agent-b4n7w", True),
+        (Workload("DaemonSet", "agent", frozenset(), frozenset()), "agent-0", False),
+    ],
+)
+def test_statefulset_and_daemonset_pod_names(workload, name, covered):
+    assert workload.covers("Pod", name) is covered
+
+
+async def test_lists_events():
+    k, core, _ = make_kube()
+    core.events = ["e1"]
+    assert await k.list_events("shop") == ["e1"]
+
+
+async def test_forbidden_is_a_tool_error_the_model_can_see():
+    k, core, _ = make_kube()
+    core.error = ApiException(status=403, reason="Forbidden")
+    with pytest.raises(ToolError, match="403 Forbidden"):
+        await k.list_events("shop")
+
+
+async def test_other_api_failures_are_framework_errors():
+    k, _, apps = make_kube()
+    apps.error = ApiException(status=500, reason="Internal Server Error")
+    with pytest.raises(FrameworkError, match="500 Internal Server Error"):
+        await k.resolve_workload("shop", "cart")
+
+
+def test_from_environment_prefers_in_cluster_config(monkeypatch):
+    calls = []
+    monkeypatch.setattr(kube.config, "load_incluster_config", lambda: calls.append("incluster"))
+    monkeypatch.setattr(kube.config, "load_kube_config", lambda: calls.append("kubeconfig"))
+    assert isinstance(Kube.from_environment(), Kube)
+    assert calls == ["incluster"]
+
+
+def test_from_environment_falls_back_to_kubeconfig(monkeypatch):
+    calls = []
+
+    def not_in_cluster():
+        raise kube.config.ConfigException("not in a pod")
+
+    monkeypatch.setattr(kube.config, "load_incluster_config", not_in_cluster)
+    monkeypatch.setattr(kube.config, "load_kube_config", lambda: calls.append("kubeconfig"))
+    Kube.from_environment()
+    assert calls == ["kubeconfig"]
+
+
+@pytest.mark.parametrize("value", ["shop", "a", "kube-system", "a1-b2"])
+def test_namespace_accepts_dns_labels(value):
+    assert TypeAdapter(Namespace).validate_python(value) == value
+
+
+@pytest.mark.parametrize("value", ["", "Shop", "-shop", "shop-", "a.b", "a" * 64, "shop\n", "../etc"])
+def test_namespace_rejects_everything_else(value):
+    with pytest.raises(ValidationError):
+        TypeAdapter(Namespace).validate_python(value)
+
+
+@pytest.mark.parametrize("value", ["cart", "cart.v2", "a" * 253])
+def test_object_name_accepts_dns_subdomains(value):
+    assert TypeAdapter(ObjectName).validate_python(value) == value
+
+
+@pytest.mark.parametrize("value", ["", "Cart", "cart..v2", ".cart", "a" * 254, "cart/x", "cart service"])
+def test_object_name_rejects_everything_else(value):
+    with pytest.raises(ValidationError):
+        TypeAdapter(ObjectName).validate_python(value)

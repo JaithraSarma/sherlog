@@ -1,0 +1,56 @@
+{
+  "estimated_tokens": 326,
+  "spec_revision": "2025-11-25",
+  "tools": [
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Recent Kubernetes events (Warning first, then newest) in a namespace. With `workload`, only events about that Deployment/StatefulSet/DaemonSet, its ReplicaSets and its pods. Reasons such as OOMKilling, BackOff, FailedScheduling, Unhealthy and Failed point at the failure mode.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "namespace": {
+            "description": "Namespace to read events from.",
+            "maxLength": 63,
+            "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$",
+            "title": "Namespace",
+            "type": "string"
+          },
+          "since_minutes": {
+            "default": 60,
+            "description": "Only events seen in the last N minutes.",
+            "maximum": 360,
+            "minimum": 1,
+            "title": "Since Minutes",
+            "type": "integer"
+          },
+          "workload": {
+            "anyOf": [
+              {
+                "maxLength": 253,
+                "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Deployment, StatefulSet or DaemonSet name; omit for the whole namespace.",
+            "title": "Workload"
+          }
+        },
+        "required": [
+          "namespace"
+        ],
+        "title": "KubeEventsArgs",
+        "type": "object"
+      },
+      "name": "kube_events"
+    }
+  ]
+}

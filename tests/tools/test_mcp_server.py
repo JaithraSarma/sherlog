@@ -1,0 +1,138 @@
+"""MCP contract tests (blueprint §26): an in-process client over the real JSON-RPC stream loop."""
+
+import json
+import os
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from fake_kube import FakeApps, FakeCore, event
+from jsonschema import Draft202012Validator
+from kubernetes.client.exceptions import ApiException
+from mcp import Client
+
+from sherlog.config import Settings
+from sherlog.tools import mcp_server
+from sherlog.tools.gateway import ToolGateway
+from sherlog.tools.kube import Kube
+from sherlog.tools.mcp_server import MCP_SPEC_REVISION, build_server, estimated_tokens, tool_definitions
+from sherlog.tools.recorder import MemoryRecorder
+from sherlog.tools.registry import ToolContext, build_registry
+
+SNAPSHOT = Path(__file__).parent.parent / "snapshots" / "tools_list.json"
+NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def setup():
+    settings = Settings(_env_file=None)
+    tools = build_registry(settings)
+    core = FakeCore(events=[event("Pod", "cart-0", "OOMKilling", NOW, message="Memory cgroup out of memory")])
+    ctx = ToolContext(settings=settings, kube=Kube(core, FakeApps()), clock=lambda: NOW)
+    recorder = MemoryRecorder()
+    gateway = ToolGateway(tools, list(tools), recorder, "mcp-test", ctx=ctx, clock=lambda: NOW)
+    return build_server(gateway, tools), recorder, core
+
+
+def snapshot_document(tools) -> dict:
+    definitions = [
+        t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in tool_definitions(tools)
+    ]
+    return {
+        "spec_revision": MCP_SPEC_REVISION,
+        "estimated_tokens": estimated_tokens(definitions),
+        "tools": definitions,
+    }
+
+
+def test_tools_list_matches_snapshot():
+    document = snapshot_document(build_registry(Settings(_env_file=None)))
+    rendered = json.dumps(document, indent=2, sort_keys=True) + "\n"
+    if os.environ.get("UPDATE_SNAPSHOTS") == "1":
+        SNAPSHOT.parent.mkdir(exist_ok=True)
+        SNAPSHOT.write_text(rendered, encoding="utf-8", newline="\n")
+    # Any diff here is a reviewed change to what every MCP client (and the agent) is told.
+    assert SNAPSHOT.read_text(encoding="utf-8") == rendered, (
+        "tools/list changed: rerun with UPDATE_SNAPSHOTS=1"
+    )
+
+
+def test_every_input_schema_is_valid_json_schema():
+    for definition in tool_definitions(build_registry(Settings(_env_file=None))):
+        Draft202012Validator.check_schema(definition.input_schema)
+        assert definition.input_schema["type"] == "object"
+        assert definition.annotations.read_only_hint is True
+
+
+def test_estimated_tokens_uses_chars_over_three_and_a_half():
+    assert estimated_tokens([{"a": "b"}]) == 4  # '[{"a":"b"}]' is 11 chars; 11 / 3.5 rounds up to 4
+
+
+async def test_negotiates_the_pinned_spec_revision(setup):
+    server, _, _ = setup
+    async with Client(server, mode="legacy") as client:
+        assert client.protocol_version == MCP_SPEC_REVISION
+
+
+async def test_lists_tools(setup):
+    server, _, _ = setup
+    async with Client(server, mode="legacy") as client:
+        listed = await client.list_tools()
+    assert [t.name for t in listed.tools] == ["kube_events"]
+    assert listed.tools[0].input_schema["required"] == ["namespace"]
+
+
+async def test_valid_call_goes_through_the_gateway(setup):
+    server, recorder, _ = setup
+    async with Client(server, mode="legacy") as client:
+        result = await client.call_tool("kube_events", {"namespace": "shop"})
+    assert result.is_error is False
+    data = json.loads(result.content[0].text)
+    assert data["events"][0]["reason"] == "OOMKilling"
+    assert result.structured_content == data
+    [record] = recorder.records
+    assert (record.investigation_id, record.step, record.tool) == ("mcp-test", 1, "kube_events")
+
+
+async def test_invalid_args_come_back_as_an_error_result(setup):
+    server, recorder, _ = setup
+    async with Client(server, mode="legacy") as client:
+        result = await client.call_tool("kube_events", {"namespace": "Not A Namespace"})
+    assert result.is_error is True
+    assert result.content[0].text.startswith("invalid arguments: namespace:")
+    assert recorder.records[0].is_error
+
+
+async def test_unknown_tool_is_an_error_result_not_a_protocol_error(setup):
+    server, _, _ = setup
+    async with Client(server, mode="legacy") as client:
+        result = await client.call_tool("kubectl_delete", {"namespace": "shop"})
+    assert result.is_error is True
+    assert result.content[0].text == "tool kubectl_delete is not allowed"
+
+
+async def test_tool_errors_use_the_error_channel(setup):
+    server, _, core = setup
+    core.error = ApiException(status=403, reason="Forbidden")
+    async with Client(server, mode="legacy") as client:
+        result = await client.call_tool("kube_events", {"namespace": "shop"})
+    assert result.is_error is True
+    assert "403 Forbidden" in result.content[0].text
+
+
+async def test_missing_arguments_are_validated_not_crashed(setup):
+    server, _, _ = setup
+    async with Client(server, mode="legacy") as client:
+        result = await client.call_tool("kube_events")
+    assert result.is_error is True
+    assert result.content[0].text == "invalid arguments: namespace: Field required"
+
+
+def test_default_gateway_records_in_memory_with_every_registered_tool(monkeypatch):
+    monkeypatch.setattr(
+        mcp_server.Kube, "from_environment", classmethod(lambda cls: cls(FakeCore(), FakeApps()))
+    )
+    gateway, tools = mcp_server.default_gateway(Settings(_env_file=None))
+    assert set(tools) == {"kube_events"}
+    assert isinstance(gateway.recorder, MemoryRecorder)
+    assert gateway.investigation_id.startswith("mcp-")
