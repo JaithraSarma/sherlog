@@ -575,11 +575,20 @@ class RedactingFilter(logging.Filter):
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
-        record.msg = _loggable(record.msg)
-        if isinstance(record.args, dict):
-            record.args = {k: _loggable(v) for k, v in record.args.items()}
-        elif record.args:
-            record.args = tuple(_loggable(a) for a in record.args)
+        try:
+            # Render, then redact the whole line: a secret split between format string and args
+            # ("password=%s", "hunter2") is only recognisable once joined, and redacting the format string on
+            # its own would turn "%s" into a marker and break formatting.
+            record.msg = redact(record.getMessage())
+            record.args = None
+        except (TypeError, ValueError, KeyError):
+            # A malformed call (args that do not fit the format): scrub the parts, so logging's own error
+            # report, which prints them, carries no secret.
+            record.msg = _loggable(record.msg)
+            if isinstance(record.args, dict):
+                record.args = {k: _loggable(v) for k, v in record.args.items()}
+            else:
+                record.args = tuple(_loggable(a) for a in record.args or ())
         if record.exc_info and not record.exc_text:
             # Formatters reuse a cached exc_text, so the raw traceback is never rendered.
             record.exc_text = logging.Formatter().formatException(record.exc_info)

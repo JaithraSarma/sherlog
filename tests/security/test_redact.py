@@ -429,6 +429,23 @@ def test_filter_redacts_positional_args(capture):
     assert stream.getvalue() == "dsn=postgres://u:[REDACTED:url_password]@db/x attempt=3\n"
 
 
+def test_filter_redacts_secrets_split_between_format_and_args(capture):
+    logger, stream = capture
+    logger.info("login password=%s user=%s", "hunter2-not-a-token", "bob")
+    assert stream.getvalue() == "login password=[REDACTED:secret_field] user=bob\n"
+
+
+def test_filter_scrubs_the_parts_of_a_malformed_call():
+    record = logging.LogRecord(
+        "x", logging.INFO, __file__, 1, "a=%s b=%s c=%s", (f"key {GITHUB}", ValueError(GITHUB)), None
+    )
+    assert RedactingFilter().filter(record) is True
+    assert record.args == ("key [REDACTED:github_token]", "[REDACTED:github_token]")
+    mapping = logging.LogRecord("x", logging.INFO, __file__, 1, "%(missing)s", ({"k": GITHUB},), None)
+    assert RedactingFilter().filter(mapping) is True
+    assert mapping.args == {"k": "[REDACTED:github_token]"}
+
+
 def test_filter_redacts_mapping_args(capture):
     logger, stream = capture
     logger.info("headers: %(auth)s", {"auth": f"Bearer {fake('', 30)}"})
