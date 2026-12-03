@@ -6,6 +6,7 @@ never a 500. They raise only for operator misconfiguration (an empty expected se
 
 import hashlib
 import hmac
+import math
 import re
 
 SLACK_MAX_SKEW_S = 300
@@ -32,6 +33,9 @@ def verify_slack_signature(
     if not secret:
         raise ValueError("Slack signing secret is empty; refusing to verify against it")
     if timestamp is None or signature is None or not _TIMESTAMP.fullmatch(timestamp):
+        return False
+    # A NaN clock would make every skew comparison False, i.e. accept any timestamp; fail closed instead.
+    if not math.isfinite(now):
         return False
     # Both directions: a far-future timestamp would otherwise stay replayable for longer than the window.
     if abs(now - int(timestamp)) > SLACK_MAX_SKEW_S:

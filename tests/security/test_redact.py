@@ -1,6 +1,8 @@
+import base64
 import io
 import json
 import logging
+import random
 import re
 import string
 import time
@@ -71,6 +73,7 @@ GITHUB = fake("ghp_", 36)
 # Split so secret scanners see no PEM block in this file.
 PEM_BEGIN = "-----BEGIN " + "PRIVATE KEY-----"
 PEM_END = "-----END " + "PRIVATE KEY-----"
+LAST_APPLIED = "kubectl.kubernetes.io/last-applied-configuration"
 
 PATTERN_CASES = [
     ("authorization", f"Authorization: Bearer {fake('', 32)}"),
@@ -188,8 +191,9 @@ def test_diagnostic_text_survives(text):
 
 def test_header_value_ending_in_backslash_is_idempotent():
     # Found by hypothesis: the header and key=value rules once gave this value two different extents.
+    # An unquoted header value now runs to the end of the line, so the tail is redacted too.
     once = redact(f"Authorization: Bearer {JWT}\\GET /x")
-    assert once == "Authorization: [REDACTED:authorization]\\GET /x"
+    assert once == "Authorization: [REDACTED:authorization]"
     assert redact(once) == once
 
 
@@ -260,7 +264,7 @@ def test_string_keys_are_redacted_too():
     assert redact({GITHUB: 1}) == {"[REDACTED:github_token]": 1}
 
 
-@pytest.mark.parametrize("value", [None, 1, 2.5, True, b"bytes", 10**30])
+@pytest.mark.parametrize("value", [None, 1, 2.5, True, 10**30])
 def test_non_text_scalars_pass_through(value):
     assert redact(value) == value
     assert redact([value]) == [value]
@@ -347,21 +351,31 @@ def test_deep_nesting_does_not_hit_the_recursion_limit():
     assert out == ["Bearer [REDACTED:bearer]"]
 
 
-def test_large_adversarial_inputs_are_linear_time():
-    # Patterns are anchored by lookbehinds; without them these inputs take minutes (quadratic backtracking).
-    payloads = [
-        "a" * 400_000,
-        "eyJ" * 130_000,
-        "x" * 400_000 + "://",
-        "password" * 50_000,
-        "-----BEGIN " * 40_000,
-        "A1b2" * 100_000,
-        "kind: Secret\ndata:\n" + "  k: v\n" * 50_000,
-    ]
+ADVERSARIAL = {
+    "letters": "a" * 40_000,
+    "jwt-prefixes": "eyJ" * 13_000,
+    "scheme-without-slashes": "x" * 40_000 + "://",
+    "scheme-chain": "a://:" * 8_000,
+    "credential-words": "password" * 5_000,
+    "credential-words-with-separators": "password_" * 4_500,
+    "credential-names-without-values": "password:\n" * 4_000,
+    "begin-markers": "-----BEGIN " * 4_000,
+    "mixed-blob": "A1b2" * 10_000,
+    "secret-data-block": "kind: Secret\ndata:\n" + "  k: v\n" * 5_000,
+    "json-objects": '{"name":"a","value":"b"}' * 1_500,
+    "flags": "--password " * 4_000,
+    "mysql": "mysql " * 6_000,
+    "auths": '"auths":{"auth":"' * 2_000,
+}
+
+
+@pytest.mark.parametrize("payload", ADVERSARIAL.values(), ids=ADVERSARIAL.keys())
+def test_adversarial_input_is_linear_time(payload):
+    # ~40k characters each: linear work is milliseconds, quadratic backtracking is many seconds, so a
+    # regression fails here instead of hanging the suite on a megabyte input.
     start = time.perf_counter()
-    for payload in payloads:
-        redact(payload)
-    assert time.perf_counter() - start < 20
+    redact(payload)
+    assert time.perf_counter() - start < 2
 
 
 # --- env_names ---
@@ -474,7 +488,11 @@ json_values = st.recursive(
     lambda children: (
         st.lists(children, max_size=5)
         | st.dictionaries(
-            st.text(max_size=12) | st.sampled_from(["password", "kind", "data", "env"]), children
+            st.text(max_size=12)
+            | st.sampled_from(
+                ["password", "kind", "data", "env", "name", "value", "auths", "auth", LAST_APPLIED]
+            ),
+            children,
         )
     ),
     max_leaves=25,
@@ -512,3 +530,294 @@ def test_yaml_secret_entry_with_marker_is_idempotent():
     # Found by hypothesis: the YAML entry parser split on the ':' inside an existing marker.
     once = redact('KIND:SECRET\ndata:\n TOKEN=0"')
     assert redact(once) == once
+
+
+def secret_for(shape: int, seed: int) -> tuple[str, str]:
+    """A known-shape credential (as it appears in text) and the part of it that must not survive."""
+    rng = random.Random(seed)  # noqa: S311 -- reproducible test data, not cryptography
+
+    def chars(n: int, alphabet: str = ALNUM) -> str:
+        return "".join(rng.choice(alphabet) for _ in range(n))
+
+    shapes = [
+        lambda: ("ghp_" + chars(36),) * 2,
+        lambda: ("xoxb-" + chars(30, ALNUM + "-"),) * 2,
+        lambda: ("sk-" + chars(40, ALNUM + "_-"),) * 2,
+        lambda: ("AKIA" + chars(16, string.ascii_uppercase + string.digits),) * 2,
+        lambda: ("eyJ" + chars(20) + ".eyJ" + chars(30) + "." + chars(43, ALNUM + "-_"),) * 2,
+        lambda: (lambda v: (f"password={v}", v))(chars(14)),
+        lambda: (lambda v: (f'"api_key": "{v}"', v))(chars(24)),
+    ]
+    return shapes[shape % len(shapes)]()
+
+
+@fuzz
+@given(tricky_text, st.integers(min_value=0, max_value=6), st.integers(), tricky_text)
+def test_known_shape_secrets_never_survive_in_hostile_context(left, shape, seed, right):
+    text, secret = secret_for(shape, seed)
+    out = redact(f"{left} {text} {right}")
+    assert leaked_fragments(out, secret) == [], out
+
+
+# --- Fix round 1: leaks found in review (each case leaked before the fix) ---
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'password= "api_key": "hunter2pw"',
+        "password: token: hunter2pw",
+        "password=token=hunter2pw",
+        'password="" secret: hunter2pw',
+    ],
+)
+def test_empty_credential_followed_by_another_credential_key(text):
+    # Found by hypothesis: the first key's "value" was the second key, which was then never examined.
+    out = redact(text)
+    assert "hunter2pw" not in out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        (f"privateKey=xprv9s21ZrQH143K3QTDLxSLACK_USER_TOKEN={fake('xoxp-', 40, ALNUM + '-')}", "xprv9s21"),
+        ("APIKEY:" + "0" * 34 + "ApIKEY:", "0" * 34),
+    ],
+)
+def test_value_that_looks_like_a_key_is_still_redacted(text, secret):
+    # Found by hypothesis: skipping such values (an earlier fix attempt) leaked them.
+    out = redact(text)
+    assert secret not in out
+    assert redact(out) == out
+
+
+def test_env_value_in_json_text_is_redacted():
+    text = '{"env":[{"name":"DSN","value":"postgres://app:pw@db/x"},{"name":"MODE","value":"fast"}]}'
+    out = redact(text)
+    assert "postgres://" not in out and "fast" not in out
+    assert '"name":"DSN"' in out and '"value":"[REDACTED:env_value]"' in out
+
+
+def test_env_value_in_json_encoded_annotation_text_is_redacted():
+    applied = json.dumps({"spec": {"env": [{"name": "STRIPE", "value": "rk_" + "live_abcdef123"}]}})
+    out = redact(json.dumps({"annotation": applied}))
+    assert "abcdef123" not in out
+
+
+def test_env_value_in_yaml_text_is_fully_redacted():
+    text = "env:\n- name: DB_URL\n  value: postgres://app:pw@db/shop\n- value: flipped9\n  name: X\n"
+    out = redact(text)
+    assert "postgres" not in out and "flipped9" not in out
+    assert "- name: DB_URL\n  value: [REDACTED:env_value]" in out
+
+
+def test_yaml_value_without_env_name_is_kept():
+    text = "metrics:\n- value: 42\n  unit: ms\nthreshold:\n  value: 3\n"
+    assert redact(text) == text
+
+
+def test_last_applied_annotation_is_parsed_and_redacted_as_an_object():
+    deployment = {"spec": {"containers": [{"env": [{"name": "STRIPE", "value": "rk_" + "live_abcdef123"}]}]}}
+    out = redact({"metadata": {"annotations": {LAST_APPLIED: json.dumps(deployment, indent=2)}}})
+    applied = out["metadata"]["annotations"][LAST_APPLIED]
+    assert json.loads(applied) == {
+        "spec": {"containers": [{"env": [{"name": "STRIPE", "value": "[REDACTED]"}]}]}
+    }
+
+
+def test_unparseable_last_applied_annotation_falls_back_to_text_rules():
+    out = redact({LAST_APPLIED: '{"password": "hunter2pw", truncated'})
+    assert out == {LAST_APPLIED: '{"password": "[REDACTED:secret_field]", truncated'}
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['{"password"=>"hunter2pw"}', "password => 'hunter2pw'", '$cfg["db_password"] => "hunter2pw";'],
+)
+def test_fat_arrow_assignments_are_redacted(text):
+    assert "hunter2pw" not in redact(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "--password hunter2pw",
+        "--password=hunter2pw",
+        "app --token hunter2pw --verbose",
+        "argv=['--password', 'hunter2pw']",
+        '["--api-key","hunter2pw"]',
+        "mysql -uroot -phunter2pw shop",
+        "mysqldump -h db -phunter2pw shop",
+        "redis-cli -h cache -a hunter2pw ping",
+    ],
+)
+def test_cli_credentials_are_redacted(text):
+    assert "hunter2pw" not in redact(text)
+
+
+def test_cli_flag_followed_by_flag_or_prompt_is_kept():
+    text = "app --password --verbose; mysql -p shop"
+    assert redact(text) == text
+
+
+def test_argv_list_value_after_credential_flag_is_blanked():
+    assert redact(["app", "--password", "hunter2pw", "--port", "8080"]) == [
+        "app",
+        "--password",
+        "[REDACTED]",
+        "--port",
+        "8080",
+    ]
+    assert redact(("--token", "x")) == ("--token", "[REDACTED]")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "pass: hunter2pw",
+        "DB_PASS=hunter2pw",
+        "pwd=hunter2pw",
+        "Server=db;Uid=app;Pwd=hunter2pw;",
+        "SECRET_KEY_BASE=hunter2pw",
+        "password_hash: hunter2pw",
+        "password\u00a0=hunter2pw",
+    ],
+)
+def test_credential_name_variants_are_redacted(text):
+    assert "hunter2pw" not in redact(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "compass: north",
+        "bypass=true",
+        "password_file: /run/secrets/db",
+        "secret_name: db-creds",
+        "token_type: Bearer",
+        "access_key_id: AKIA-placeholder",
+    ],
+)
+def test_credential_metadata_is_kept(text):
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    "key", ["pass", "DB_PASS", "pwd", "SECRET_KEY_BASE", "password_hash", "AccountKey", "client-key-data"]
+)
+def test_credential_name_variants_as_dict_keys(key):
+    assert redact({key: "v"}) == {key: "[REDACTED]"}
+
+
+@pytest.mark.parametrize(
+    "key", ["password_file", "secret_name", "compass", "api_key_id", "x" * 200 + "password"]
+)
+def test_credential_metadata_dict_keys_are_kept(key):
+    assert redact({key: "v"}) == {key: "v"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "auth:\n  password:\n    hunter2pw\n  user: app\n",
+        "tls:\n  passphrase: >-\n    hunter2pw\n    second\nport: 443\n",
+        "tls:\n  passphrase: |\n\n    hunter2pw\n\nport: 443\n",
+    ],
+)
+def test_yaml_value_on_following_lines_is_redacted(text):
+    out = redact(text)
+    assert "hunter2pw" not in out and "second" not in out
+    assert out.endswith(("user: app\n", "port: 443\n"))
+    assert redact(out) == out
+
+
+def test_yaml_credential_name_with_unindented_next_line_is_kept():
+    text = "password:\nuser: app\n"
+    assert redact(text) == text
+
+
+def test_docker_registry_auth_is_redacted_in_text_and_dicts():
+    # Encoded at runtime so secret scanners don't flag this file.
+    auth = base64.b64encode(b"admin:pass").decode()
+    config = {"auths": {"ghcr.io": {"auth": auth, "email": "ops@x"}, "bad": "not-a-map"}}
+    assert redact(config) == {
+        "auths": {"ghcr.io": {"auth": "[REDACTED]", "email": "ops@x"}, "bad": "not-a-map"}
+    }
+    assert auth.rstrip("=") not in redact(json.dumps(config))
+
+
+def test_auth_outside_registry_config_is_kept():
+    assert redact({"auth": "enabled", "auths": "none"}) == {"auth": "enabled", "auths": "none"}
+    assert redact('{"auth": "enabled"}') == '{"auth": "enabled"}'
+
+
+def test_bytes_are_decoded_and_redacted():
+    assert redact(b"password=hunter2pw") == "password=[REDACTED:secret_field]"
+    assert redact([bytearray(b"Bearer " + b"abcdefgh12345")]) == ["Bearer [REDACTED:bearer]"]
+    assert redact({b"token": b"\xff\xfe"}) == {"token": "[REDACTED]"}
+    assert redact(b"\xffok") == "\ufffdok"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://0123456789abcdef0123456789abcdef01234567@github.com/acme/shop.git",
+        "https://AbCdEfGhIj1234567890@github.com/x",
+    ],
+)
+def test_token_used_as_url_user_is_redacted(url):
+    assert redact(url).startswith("https://[REDACTED:url_userinfo]@github.com/")
+
+
+@pytest.mark.parametrize(
+    "text", ["git@github.com:acme/shop.git", "ssh://git@github.com/acme/shop", "https://bob@host/x"]
+)
+def test_short_url_users_are_kept(text):
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ('Authorization: Bearer abc"def123456', "def123456"),
+        ("Authorization: Bearer abc'def123456", "def123456"),
+        ('{"Authorization": "Bearer abc", "x": "keep"}', "abc"),
+    ],
+)
+def test_header_value_does_not_stop_at_a_stray_quote(text, secret):
+    out = redact(text)
+    assert secret not in out
+    assert redact(out) == out
+
+
+def test_quoted_header_value_keeps_following_fields():
+    assert redact('{"Authorization": "Bearer abc", "x": "keep"}') == (
+        '{"Authorization": "[REDACTED:authorization]", "x": "keep"}'
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("postgres://u:[REDACTED]hunter22@db/x", "hunter22"),
+        ("Authorization: Bearer [REDACTED]hunter22secret", "hunter22secret"),
+        ("kind: Secret\ndata:\n  k: [REDACTED]hunter22x\n", "hunter22x"),
+    ],
+)
+def test_marker_prefix_does_not_shield_a_secret(text, secret):
+    assert secret not in redact(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "redacted"),
+    [
+        ("Bearer " + "a" * 20, True),
+        ("Bearer " + "a" * 19, False),
+        ("x " + ("Gz1" * 14)[:40] + " y", True),
+        ("x " + ("Gz1" * 14)[:39] + " y", False),
+    ],
+    ids=["bearer-20", "bearer-19", "blob-40", "blob-39"],
+)
+def test_length_boundaries(text, redacted):
+    assert (redact(text) != text) is redacted

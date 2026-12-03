@@ -1,10 +1,12 @@
 """Secret redaction: the one function every piece of tool data, error text and log record passes through.
 
 Patterns lean towards over-redaction: a lost hostname costs a little diagnosis, a leaked token costs an
-incident. Every pattern that starts with a repeatable character class is anchored by a lookbehind, so the
-regex engine only tries it at run boundaries and stays linear on hostile multi-megabyte log lines.
+incident. Every pattern that starts with a repeatable character class is anchored by a lookbehind (or is
+possessive), so the regex engine only tries it at run boundaries and stays linear on hostile log lines.
+Hex-only strings with no credential-looking key are kept on purpose: they are commit SHAs and image digests.
 """
 
+import json
 import logging
 import re
 from collections.abc import Callable, Iterable
@@ -12,20 +14,37 @@ from typing import Any
 
 BLANKED = "[REDACTED]"
 _MARKER = re.compile(r"\[REDACTED(?::[a-z0-9_]+)?\]")
+# Longer names are not credentials anyone wrote; the cap also bounds the cost of matching hostile names.
+_MAX_NAME = 128
 
-# Key names whose value is a credential. "tokens" (LLM usage counts) and "secretName"/"secretKeyRef" (which
-# Secret is missing, the whole point of a missing-secret diagnosis) deliberately do not match.
-_CREDENTIAL_NAMES = (
+_CREDENTIAL_WORDS = (
     r"password|passwd|passphrase|secret|token|api[_-]?key|credentials?|private[_-]?key|secret[_-]?key"
-    r"|access[_-]?key"
+    r"|access[_-]?key|account[_-]?key|key[_-]?data"
 )
-# In text, header names have their own rule; letting the key=value rule claim them too gives two different
+# Metadata about a credential, not the credential: `secret_name` is which Secret is missing (the point of a
+# missing-secret diagnosis), `token_type` is "Bearer", `password_file` is a path. `secretName` and
+# `secretKeyRef` have no separator after the word and never match.
+_METADATA_SUFFIXES = (
+    r"names?|refs?|type|count|ids?|file|path|url|uri|endpoint|length|ttl|expiry|expires|version|kind"
+)
+_CREDENTIAL_NAME = re.compile(
+    rf"""(?ix)
+    -*
+    (?: [a-z0-9_./\-]*?(?:{_CREDENTIAL_WORDS})
+      | (?:[a-z0-9_./\-]*?[_./\-])?(?:pass|pwd)    # too common inside words to match unless a whole part
+    )
+    (?:[_.\-](?!(?:{_METADATA_SUFFIXES})(?:[_.\-]|$))[a-z0-9_.\-]*)?
+    """
+)
+# In text, header names have their own rule; letting the name=value scanner claim them too gives two different
 # value extents for one secret, and redaction stops being idempotent.
 _HEADER_NAMES = r"(?:proxy-)?authorization|set-cookie|cookie"
-_SECRET_KEY = re.compile(rf"[A-Za-z0-9_./-]*(?:{_CREDENTIAL_NAMES}|{_HEADER_NAMES})", re.IGNORECASE)
+_HEADER_KEY = re.compile(rf"[A-Za-z0-9_./\-]*(?:{_HEADER_NAMES})", re.IGNORECASE)
 _SECRET_KIND = re.compile(r"""\bkind\\*["']?\s*[:=]\s*\\*["']?Secret\b""", re.IGNORECASE)
 _K8S_SECRET_TYPES = ("kubernetes.io/", "bootstrap.kubernetes.io/", "helm.sh/")
 _ENV_ENTRY_KEYS = frozenset({"name", "value", "valueFrom"})
+_REGISTRY_SECRET_KEYS = frozenset({"auth", "identitytoken", "registrytoken"})
+_LAST_APPLIED = "kubectl.kubernetes.io/last-applied-configuration"
 
 Rule = tuple[re.Pattern[str], Callable[[re.Match[str]], str]]
 
@@ -34,11 +53,21 @@ def _marker(kind: str) -> str:
     return f"[REDACTED:{kind}]"
 
 
+def _is_credential_name(name: str) -> bool:
+    return len(name) <= _MAX_NAME and _CREDENTIAL_NAME.fullmatch(name) is not None
+
+
+def _is_secret_key(key: object) -> bool:
+    return isinstance(key, str) and (
+        _is_credential_name(key) or (len(key) <= _MAX_NAME and _HEADER_KEY.fullmatch(key) is not None)
+    )
+
+
 def _whole(kind: str) -> Callable[[re.Match[str]], str]:
     return lambda m: _marker(kind)
 
 
-def _value_group(kind: str, group: int = 2) -> Callable[[re.Match[str]], str]:
+def _value_group(kind: str, group: int | str = 2) -> Callable[[re.Match[str]], str]:
     # Keeps the text around the secret (header name, URL host, YAML key): it is evidence, the value is not.
     def replace(m: re.Match[str]) -> str:
         if _MARKER.fullmatch(m.group(group)):
@@ -48,13 +77,8 @@ def _value_group(kind: str, group: int = 2) -> Callable[[re.Match[str]], str]:
     return replace
 
 
-def _header(m: re.Match[str]) -> str:
-    kind = "cookie" if "cookie" in m.group(1).lower() else "authorization"
-    return _value_group(kind, 3)(m)
-
-
-def _assignment(m: re.Match[str]) -> str:
-    value = m.group("value")
+def _quoted_marker(value: str, kind: str) -> str:
+    """`value` with its content replaced by a marker, keeping (possibly backslash-escaped) quotes."""
     unescaped = value.lstrip("\\")
     opening = value[: len(value) - len(unescaped) + 1] if unescaped[:1] in ("'", '"') else ""
     content = value[len(opening) :]
@@ -63,8 +87,14 @@ def _assignment(m: re.Match[str]) -> str:
         content, closing = content[:-1], value[-1]
     # Only an exact marker is skipped (idempotence); "[REDACTED]hunter2" must not smuggle a value through.
     if not content or _MARKER.fullmatch(content):
-        return m.group(0)
-    return m.group("key") + opening + _marker("secret_field") + closing
+        return value
+    return opening + _marker(kind) + closing
+
+
+def _header(m: re.Match[str]) -> str:
+    kind = "cookie" if "cookie" in m["name"].lower() else "authorization"
+    group = next(g for g in ("dq_value", "sq_value", "bare_value") if m[g] is not None)
+    return _value_group(kind, group)(m)
 
 
 def _token_like(kind: str) -> Callable[[re.Match[str]], str]:
@@ -113,19 +143,51 @@ _STRING_DATA = _secret_data_rules("stringData")
 _PRIVATE_KEY = re.compile(
     r"-----BEGIN[A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END[A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|\Z)"
 )
+# A JSON string value, either plain or itself JSON-encoded (\"...\") inside another string.
+_JSON_STRING = r"""(?:"(?:[^"\\\n]|\\.)*"|\\+"(?:[^"\\\n]|\\(?!\\*"))*)"""
+_AUTHS = re.compile(r"""\\*"auths\\*"\s*:""")
+_REGISTRY_AUTH = re.compile(rf"""(\\*"(?:auth|identitytoken|registrytoken)\\*"\s*:\s*)({_JSON_STRING})""")
+_JSON_OBJECT = re.compile(r"\{[^{}]*\}")
+_JSON_ENV_NAME = re.compile(r"""\\*"name\\*"\s*:""")
+_JSON_ENV_VALUE = re.compile(rf"""(\\*"value\\*"\s*:\s*)({_JSON_STRING})""")
+
+
+def _json_env_object(m: re.Match[str]) -> str:
+    # `{"name": ..., "value": ...}` is a container env entry or probe header; the value is the secret part.
+    if not _JSON_ENV_NAME.search(m.group()):
+        return m.group()
+    return _JSON_ENV_VALUE.sub(lambda v: v.group(1) + _quoted_marker(v.group(2), "env_value"), m.group())
+
 
 _RULES: list[Rule] = [
-    # Password runs to the last '@' of the authority, so `p@ss@host` cannot leave `ss@` behind.
+    (_JSON_OBJECT, _json_env_object),
+    # Password runs to the last '@' of the authority, so `p@ss@host` cannot leave `ss@` behind. The user part
+    # excludes '[' so an existing marker is never mistaken for a user name.
     (
-        re.compile(r"(?<![A-Za-z0-9+.\-])([A-Za-z][A-Za-z0-9+.\-]*://[^:/?#\s@]*:)([^/\s]+)@"),
+        re.compile(r"(?<![A-Za-z0-9+.\-])([A-Za-z][A-Za-z0-9+.\-]*://[^:/?#\s@\[\]]*:)([^/\s]+)@"),
         _value_group("url_password"),
     ),
+    # A long user name with no password is a token used as the user (`https://<token>@github.com`).
+    (
+        re.compile(r"(?<![A-Za-z0-9+.\-])([A-Za-z][A-Za-z0-9+.\-]*://)([^:/?#\s@\[\]]{16,})@"),
+        _value_group("url_userinfo"),
+    ),
+    # A quoted value ends at its quote; an unquoted one runs to the end of the line, so a stray quote inside
+    # the credential cannot end redaction early.
     (
         re.compile(
-            rf"(?i)\b({_HEADER_NAMES})"
-            r"""(\\*["']?[ \t]*[:=][ \t]*\\*["']?)([^\r\n"'\\]+)"""
+            rf"(?i)\b(?P<name>{_HEADER_NAMES})(?P<sep>\\*[\"']?[ \t]*[:=][ \t]*)"
+            r"""(?:\\*"(?P<dq_value>[^\r\n"\\]+)|\\*'(?P<sq_value>[^\r\n'\\]+)|(?P<bare_value>[^\r\n]+))"""
         ),
         _header,
+    ),
+    (
+        re.compile(r"(?<![A-Za-z0-9_\-])(mysql[A-Za-z_]*\b[^\n]{0,200}?[ \t]-p)([^\s'\"]+)"),
+        _value_group("cli_password"),
+    ),
+    (
+        re.compile(r"(?<![A-Za-z0-9_\-])(redis-cli\b[^\n]{0,200}?[ \t]-a[ \t]+)([^\s'\"]+)"),
+        _value_group("cli_password"),
     ),
     (
         re.compile(r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{5,}"),
@@ -147,23 +209,130 @@ _RULES: list[Rule] = [
         _value_group("slack_webhook"),
     ),
     (re.compile(r"(?<![A-Za-z0-9_])gsk_[A-Za-z0-9]{20,}"), _whole("groq_key")),
+    (re.compile(r"(?<![A-Za-z0-9_])[sr]k_(?:live|test)_[A-Za-z0-9]{10,}"), _whole("stripe_key")),
+    (re.compile(r"(?<![A-Za-z0-9_\-])glpat-[A-Za-z0-9_\-]{20,}"), _whole("gitlab_token")),
+    (re.compile(r"(?<![A-Za-z0-9_\-])AIza[A-Za-z0-9_\-]{35}"), _whole("google_api_key")),
     (re.compile(r"(?<![A-Za-z0-9_\-])sk-[A-Za-z0-9_\-]{20,}"), _whole("api_key")),
-    (
-        re.compile(
-            rf"""(?ix)
-            (?P<key>(?<![A-Za-z0-9_.\-])[A-Za-z0-9_.\-]*(?:{_CREDENTIAL_NAMES})(?:\\*["'])?[ \t]*[:=][ \t]*)
-            (?P<value>
-                "(?:[^"\\\n]|\\.)*"            # JSON / double-quoted string, escapes included
-              | '[^'\n]*'                      # single-quoted
-              | \\+"(?:[^"\\\n]|\\(?!\\*"))*   # value inside JSON that was itself JSON-encoded
-              | ["'][^\n]*                     # unterminated quote: to end of line
-              | [^\s"',;]+                     # bare value
-            )"""
-        ),
-        _assignment,
-    ),
-    (re.compile(r"(?<![A-Za-z0-9+/_\-])[A-Za-z0-9+/_\-]{40,}={0,2}"), _base64_blob),
 ]
+_BASE64 = re.compile(r"(?<![A-Za-z0-9+/_\-])[A-Za-z0-9+/_\-]{40,}={0,2}")
+
+# Name scanner: a name is matched possessively as a whole run and checked in Python, because a regex that
+# searched for credential words inside every run would backtrack quadratically on hostile input.
+_NAME = re.compile(r"(?<![A-Za-z0-9_./\-])[A-Za-z0-9_./\-]++")
+# `name=`, `name: `, `"name": `, `$cfg["name"] => `, and the same with JSON-encoded quotes. Horizontal
+# whitespace includes NBSP and friends, which some log shippers substitute for spaces.
+_SEP = re.compile(r"""(?:\\*["'])?\]?[^\S\r\n]*(?:=>|[:=])[^\S\r\n]*""")
+# Only for `-`/`--` flags: `--password hunter2` and `['--password', 'hunter2']`. A following flag is not
+# a value.
+_FLAG_SEP = re.compile(r"""[^\S\r\n]+(?=[^\s\-])|\\*["'][ \t]*,[ \t]*(?=\\*["'][^\-"'])""")
+_VALUE = re.compile(
+    r"""(?x)
+        "(?:[^"\\\n]|\\.)*"            # JSON / double-quoted string, escapes included
+      | '[^'\n]*'                      # single-quoted
+      | \\+"(?:[^"\\\n]|\\(?!\\*"))*   # value inside JSON that was itself JSON-encoded
+      | ["'][^\n]*                     # unterminated quote: to end of line
+      | [^\s"',;]+                     # bare value
+    """
+)
+# YAML `name:` with nothing (or only a block-scalar indicator) after it: the value is on the following lines.
+_YAML_BLOCK_START = re.compile(r"(?:[|>][-+0-9]*)?[ \t]*(?=\r?\n)")
+_YAML_ENV_NAME_LINE = re.compile(r"[ \t]*-[ \t]+name:")
+_YAML_NAME_LINE = re.compile(r"[ \t]+name:")
+
+
+def _is_yaml_env_value(text: str, start: int) -> bool:
+    """`value:` at `start` belongs to a `- name: X` list item (k8s env entry or probe header)."""
+    line_start = text.rfind("\n", 0, start) + 1
+    prefix = text[line_start:start].strip()
+    if prefix == "" and line_start > 0:
+        previous_start = text.rfind("\n", 0, line_start - 1) + 1
+        return _YAML_ENV_NAME_LINE.match(text, previous_start, line_start) is not None
+    if prefix == "-":
+        newline = text.find("\n", start)
+        return newline != -1 and _YAML_NAME_LINE.match(text, newline + 1) is not None
+    return False
+
+
+def _yaml_block_value(text: str, name_start: int, value_start: int, kind: str) -> tuple[int, str] | None:
+    """End and replacement for a value on the lines after `name:`, i.e. the lines indented deeper than it."""
+    line_start = text.rfind("\n", 0, name_start) + 1
+    line = text[line_start:name_start]
+    key_indent = len(line) - len(line.lstrip(" \t"))
+    position = text.find("\n", value_start) + 1
+    first_indent: str | None = None
+    first_start = end = position
+    while position < len(text):
+        newline = text.find("\n", position)
+        line_end = len(text) if newline == -1 else newline
+        line = text[position:line_end]
+        content = line.lstrip(" \t")
+        if content.strip():
+            if len(line) - len(content) <= key_indent:
+                break
+            if first_indent is None:
+                first_indent, first_start = line[: len(line) - len(content)], position
+            end = line_end
+        position = line_end + 1
+    if first_indent is None or _MARKER.fullmatch(text[first_start:end].strip()):
+        return None
+    return end, "\n" + first_indent + _marker(kind)
+
+
+_CHAIN_GAP = re.compile(r"[^\S\r\n]+")
+
+
+def _chained_values(text: str, value: re.Match[str], kind: str) -> tuple[int, str]:
+    """Redact `value` and every value chained after it, returning the end and the replacement.
+
+    In `password= "api_key": "x"` or `password: token: x` the first "value" is really the next key; its own
+    value follows another separator and would otherwise be skipped over unredacted.
+    """
+    pieces = [_quoted_marker(value.group(), kind)]
+    end = value.end()
+    while True:
+        link = _SEP.match(text, end)
+        if link is None and text[end - 1] in ":=>":
+            link = _CHAIN_GAP.match(text, end)
+        following = None if link is None else _VALUE.match(text, link.end())
+        if link is None or following is None:
+            return end, "".join(pieces)
+        pieces += [link.group(), _quoted_marker(following.group(), kind)]
+        end = following.end()
+
+
+def _redact_named_values(text: str) -> str:
+    out: list[str] = []
+    position = 0
+    for name in _NAME.finditer(text):
+        if name.start() < position:
+            continue
+        if _is_credential_name(name.group()):
+            kind = "secret_field"
+        elif name.group() == "value" and _is_yaml_env_value(text, name.start()):
+            kind = "env_value"
+        else:
+            continue
+        sep = _SEP.match(text, name.end())
+        if sep is None and name.group().startswith("-"):
+            sep = _FLAG_SEP.match(text, name.end())
+        if sep is None:
+            continue
+        start = sep.end()
+        if ":" in sep.group() and _YAML_BLOCK_START.match(text, start):
+            block = _yaml_block_value(text, name.start(), start, kind)
+            if block is None:
+                continue
+            end, replacement = block
+        else:
+            value = _VALUE.match(text, start)
+            if value is None:
+                continue
+            end, replacement = _chained_values(text, value, kind)
+        out.append(text[position:start])
+        out.append(replacement)
+        position = end
+    out.append(text[position:])
+    return "".join(out)
 
 
 def _redact_text(text: str) -> str:
@@ -171,9 +340,32 @@ def _redact_text(text: str) -> str:
     # Decided once per text: searching for `kind` per data block would be quadratic on hostile input.
     for pattern, replace in _SECRET_DATA if _SECRET_KIND.search(text) else _STRING_DATA:
         text = pattern.sub(replace, text)
+    # Docker config.json: `auth` is base64 user:password, too short and too generic to catch otherwise.
+    if _AUTHS.search(text):
+        text = _REGISTRY_AUTH.sub(lambda m: m.group(1) + _quoted_marker(m.group(2), "registry_auth"), text)
     for pattern, replace in _RULES:
         text = pattern.sub(replace, text)
-    return text
+    text = _redact_named_values(text)
+    return _BASE64.sub(_base64_blob, text)
+
+
+def _scrub(value: object) -> object:
+    if isinstance(value, str):
+        return _redact_text(value)
+    if isinstance(value, bytes | bytearray):
+        # errors="replace" cannot raise, and the decoded text gets the same rules as any string.
+        return _redact_text(bytes(value).decode("utf-8", errors="replace"))
+    return value
+
+
+def _redact_json_text(value: str) -> str:
+    text = _redact_text(value)
+    # Re-parse so the dict rules (env values, Secret data, secret-looking keys) apply to the embedded object.
+    # Parsing the already-redacted text keeps this idempotent: a second pass sees the same input.
+    try:
+        return json.dumps(redact(json.loads(text)), separators=(",", ":"), ensure_ascii=False)
+    except (ValueError, RecursionError):
+        return text
 
 
 def _is_k8s_secret(node: dict[Any, Any]) -> bool:
@@ -184,14 +376,27 @@ def _is_k8s_secret(node: dict[Any, Any]) -> bool:
     )
 
 
-def _redact_key(key: object) -> object:
-    return _redact_text(key) if isinstance(key, str) else key
-
-
 def _blank_map(value: object) -> object:
     if isinstance(value, dict):
-        return {_redact_key(k): BLANKED for k in value}
+        return {_scrub(k): BLANKED for k in value}
     return BLANKED
+
+
+def _blank_registry_auth(registries: object) -> object:
+    if not isinstance(registries, dict):
+        return registries
+    return {
+        registry: (
+            {k: BLANKED if k in _REGISTRY_SECRET_KEYS else v for k, v in entry.items()}
+            if isinstance(entry, dict)
+            else entry
+        )
+        for registry, entry in registries.items()
+    }
+
+
+def _is_credential_flag(value: object) -> bool:
+    return isinstance(value, str) and value.startswith("-") and _is_credential_name(value)
 
 
 _CONTAINERS = (dict, list, tuple)
@@ -199,43 +404,50 @@ _CONTAINERS = (dict, list, tuple)
 
 def _rebuild(node: Any, copies: dict[int, object]) -> object:
     def child(value: object) -> object:
-        if isinstance(value, str):
-            return _redact_text(value)
         if isinstance(value, _CONTAINERS):
             # Absent only when `value` is an ancestor still being built, i.e. a reference cycle.
             return copies.get(id(value), _marker("cycle"))
-        return value
+        return _scrub(value)
 
     if not isinstance(node, dict):
-        items = [child(value) for value in node]
+        # argv lists: the element after `--password` is the password.
+        items = [
+            BLANKED if isinstance(value, str) and _is_credential_flag(previous) else child(value)
+            for previous, value in zip([None, *node], node, strict=False)
+        ]
         return tuple(items) if isinstance(node, tuple) else items
     is_secret = _is_k8s_secret(node)
     is_env_entry = "value" in node and node.keys() <= _ENV_ENTRY_KEYS
     out: dict[object, object] = {}
     for key, value in node.items():
-        if isinstance(key, str) and _SECRET_KEY.fullmatch(key):
-            out[_redact_key(key)] = BLANKED
+        new_key = _scrub(key)
+        # Checked after decoding so a bytes key (b"token") is recognised too.
+        if _is_secret_key(new_key):
+            out[new_key] = BLANKED
         elif key == "stringData" or (key == "data" and is_secret):
-            out[_redact_key(key)] = _blank_map(value)
+            out[new_key] = _blank_map(value)
         elif key == "value" and is_env_entry:
             # Container env (and probe header) values: names are evidence, values are where credentials live.
-            out[key] = BLANKED
+            out[new_key] = BLANKED
+        elif key == "auths":
+            out[new_key] = _blank_registry_auth(child(value))
+        elif key == _LAST_APPLIED and isinstance(value, str):
+            out[new_key] = _redact_json_text(value)
         else:
-            out[_redact_key(key)] = child(value)
+            out[new_key] = child(value)
     return out
 
 
 def redact(value: Any) -> Any:
     """Redacted copy of tool data, error text or anything about to be persisted, logged or prompted.
 
-    Strings are scrubbed; dicts, lists and tuples are copied with every string (keys included) scrubbed;
-    other types are returned unchanged. Never raises: traversal is iterative, so depth is not bounded by the
-    recursion limit, and shared references and cycles are handled.
+    Strings are scrubbed; bytes are decoded (invalid UTF-8 replaced) and scrubbed into a str; dicts, lists and
+    tuples are copied with every string (keys included) scrubbed; other types are returned unchanged. Never
+    raises: traversal is iterative, so depth is not bounded by the recursion limit, and shared references and
+    cycles are handled.
     """
-    if isinstance(value, str):
-        return _redact_text(value)
     if not isinstance(value, _CONTAINERS):
-        return value
+        return _scrub(value)
     copies: dict[int, object] = {}
     in_progress: set[int] = set()
     stack: list[tuple[Any, bool]] = [(value, False)]
@@ -261,7 +473,7 @@ def env_names(env_list: list[Any] | None) -> list[str]:
 
 def _loggable(arg: object) -> object:
     # Numbers stay numbers so %d/%f keep working; other objects are rendered now so their text is scrubbed.
-    if arg is None or isinstance(arg, int | float | str | dict | list | tuple):
+    if arg is None or isinstance(arg, int | float | str | bytes | bytearray | dict | list | tuple):
         return redact(arg)
     return _redact_text(str(arg))
 

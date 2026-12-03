@@ -6,9 +6,9 @@ Secrets are mounted as files and env vars leak into `kubectl describe` and crash
 
 import os
 from pathlib import Path
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
-from pydantic import BaseModel, Field, SecretStr, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 SECRET_FIELDS = (
@@ -33,22 +33,24 @@ def read_secret_file(path: Path) -> SecretStr:
 class ProviderConfig(BaseModel):
     """One OpenAI-compatible endpoint. Model IDs live here, never in code."""
 
-    name: str
+    # Becomes part of the SHERLOG_<NAME>_API_KEY env var name, so it must be settable as one.
+    name: str = Field(pattern=r"^[a-z0-9_]+$")
     base_url: str
     api_key_file: Path | None = None
     reasoning_model: str
     triage_model: str
 
     def api_key(self) -> SecretStr | None:
-        """The key from `api_key_file`, else `SHERLOG_<NAME>_API_KEY`, else None (e.g. local Ollama).
+        """The key from `api_key_file`, else `SHERLOG_<NAME>_API_KEY` (process env or `.env`, resolved by
+        `Settings`), else None (e.g. local Ollama).
 
-        The env var fallback lets operators add a key without restating the whole provider JSON. It is read
-        from the process environment, not `.env`; locally use `uv run --env-file .env ...`.
+        The env var lets operators add a key without restating the whole provider JSON.
         """
         if self.api_key_file is not None:
             return read_secret_file(self.api_key_file)
-        value = os.environ.get(f"SHERLOG_{self.name.upper()}_API_KEY")
-        return SecretStr(value) if value else None
+        return self._env_api_key
+
+    _env_api_key: SecretStr | None = PrivateAttr(default=None)
 
 
 class ModelLimits(BaseModel):
@@ -72,7 +74,7 @@ BUILTIN_MODEL_LIMITS: dict[str, ModelLimits] = {
     "openai/gpt-oss-20b": _GROQ_FREE,
     "openai/gpt-oss-120b:free": _OPENROUTER_FREE,
     "openai/gpt-oss-20b:free": _OPENROUTER_FREE,
-    "gpt-oss:20b": _UNTHROTTLED,
+    "qwen2.5:7b": _UNTHROTTLED,
 }
 
 DEFAULT_PROVIDERS = [
@@ -91,8 +93,9 @@ DEFAULT_PROVIDERS = [
     ProviderConfig(
         name="ollama",
         base_url="http://localhost:11434/v1",
-        reasoning_model="gpt-oss:20b",
-        triage_model="gpt-oss:20b",
+        # gpt-oss:20b needs ~14 GB of RAM; a 7B model fits next to a local cluster on a 16 GB machine.
+        reasoning_model="qwen2.5:7b",
+        triage_model="qwen2.5:7b",
     ),
 ]
 
@@ -114,6 +117,8 @@ class Settings(BaseSettings):
     seed: int = 7
     default_model_limits: ModelLimits = ModelLimits()
     model_limits: dict[str, ModelLimits] = {}
+    # Filled from SHERLOG_<NAME>_API_KEY by `_collect_provider_api_keys`; not a setting of its own.
+    provider_api_keys: dict[str, SecretStr] = Field(default={}, exclude=True)
 
     # Per-investigation budgets.
     max_tool_calls: int = Field(default=15, gt=0)
@@ -154,6 +159,33 @@ class Settings(BaseSettings):
     retention_days: int = Field(default=14, gt=0)
     # Keep at 1: every worker shares the same per-model TPM, so more workers only queue on the limiter.
     worker_concurrency: int = Field(default=1, ge=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _collect_provider_api_keys(cls, data: Any) -> Any:
+        # Provider names are dynamic, so these keys cannot be declared fields. pydantic-settings passes `.env`
+        # entries that match no field through to here with the prefix stripped (`groq_api_key`); process env
+        # vars are not passed through, so they are read directly and, as for every other setting, win.
+        if not isinstance(data, dict):
+            return data
+        keys = {
+            name.removesuffix("_api_key"): value
+            for name, value in data.items()
+            if isinstance(name, str) and name.endswith("_api_key") and value
+        }
+        for name, value in os.environ.items():
+            lowered = name.lower()
+            if lowered.startswith("sherlog_") and lowered.endswith("_api_key") and value:
+                keys[lowered.removeprefix("sherlog_").removesuffix("_api_key")] = value
+        return {**data, "provider_api_keys": keys}
+
+    @model_validator(mode="after")
+    def _attach_provider_api_keys(self) -> Self:
+        # Copies, so the module-level DEFAULT_PROVIDERS never carry one Settings' keys into another.
+        self.llm_providers = [provider.model_copy() for provider in self.llm_providers]
+        for provider in self.llm_providers:
+            provider._env_api_key = self.provider_api_keys.get(provider.name)
+        return self
 
     @model_validator(mode="after")
     def _load_secret_files(self) -> Self:

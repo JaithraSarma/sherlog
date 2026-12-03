@@ -2,7 +2,7 @@ import hashlib
 import hmac
 
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from sherlog.api import auth
@@ -73,6 +73,7 @@ def test_bearer_refuses_empty_expected_token():
         verify_bearer("Bearer x", "")
 
 
+@settings(deadline=None)
 @given(st.one_of(st.none(), st.text()))
 def test_bearer_never_raises_and_never_accepts_garbage(header):
     if header != f"Bearer {TOKEN}" and header != f"bearer {TOKEN}":
@@ -132,6 +133,7 @@ def test_slack_rejects_signature_bound_to_other_timestamp():
         "1_764_000_000",
         "١٧٦٤٠٠٠٠٠٠",
         "9" * 40,
+        "9" * 5000,
     ],
 )
 def test_slack_rejects_malformed_timestamp(timestamp):
@@ -172,8 +174,14 @@ def test_slack_compares_in_constant_time(monkeypatch):
     assert calls == [(sig.encode(), sig.encode())]
 
 
-@given(
-    st.binary(), st.one_of(st.none(), st.text()), st.one_of(st.none(), st.text()), st.floats(allow_nan=False)
-)
+@settings(deadline=None)
+@given(st.binary(), st.one_of(st.none(), st.text()), st.one_of(st.none(), st.text()), st.floats())
 def test_slack_never_raises_on_hostile_input(body, timestamp, signature, now):
     assert verify_slack_signature(body, timestamp, signature, SECRET, now) is False
+
+
+@pytest.mark.parametrize("now", [float("nan"), float("inf"), float("-inf")])
+def test_slack_rejects_non_finite_clock(now):
+    # With now=NaN every skew comparison is False, which would otherwise accept any timestamp.
+    ts = str(int(NOW))
+    assert verify_slack_signature(b"x", ts, slack_sign(b"x", ts), SECRET, now) is False

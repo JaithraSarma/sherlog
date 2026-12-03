@@ -196,28 +196,75 @@ def groq_provider(**overrides) -> ProviderConfig:
     return ProviderConfig(**fields)
 
 
-def test_provider_api_key_from_env_var(monkeypatch):
+def groq_key(settings: Settings):
+    key = next(p for p in settings.llm_providers if p.name == "groq").api_key()
+    return None if key is None else key.get_secret_value()
+
+
+def test_provider_api_key_from_process_env(monkeypatch):
     monkeypatch.setenv("SHERLOG_GROQ_API_KEY", "gsk_from_env")
-    assert groq_provider().api_key().get_secret_value() == "gsk_from_env"
-
-
-def test_provider_api_key_env_var_uses_upper_case_name(monkeypatch):
     monkeypatch.setenv("SHERLOG_OPENROUTER_API_KEY", "sk-or-from-env")
-    provider = groq_provider(name="openrouter", base_url="https://openrouter.ai/api/v1")
-    assert provider.api_key().get_secret_value() == "sk-or-from-env"
+    s = make_settings()
+    assert groq_key(s) == "gsk_from_env"
+    assert s.llm_providers[1].api_key().get_secret_value() == "sk-or-from-env"
+    assert s.llm_providers[2].api_key() is None
+
+
+def test_provider_api_key_from_dotenv(tmp_path: Path):
+    # An operator who fills SHERLOG_GROQ_API_KEY in .env (copied from .env.example) must get the key.
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "SHERLOG_GROQ_API_KEY=gsk_from_dotenv\nSHERLOG_OPENROUTER_API_KEY=\n", encoding="utf-8"
+    )
+    s = Settings(_env_file=env_file)
+    assert groq_key(s) == "gsk_from_dotenv"
+    assert s.llm_providers[1].api_key() is None
+
+
+def test_process_env_key_beats_dotenv(tmp_path: Path, monkeypatch):
+    env_file = tmp_path / ".env"
+    env_file.write_text("SHERLOG_GROQ_API_KEY=gsk_from_dotenv\n", encoding="utf-8")
+    monkeypatch.setenv("SHERLOG_GROQ_API_KEY", "gsk_from_env")
+    assert groq_key(Settings(_env_file=env_file)) == "gsk_from_env"
 
 
 def test_provider_api_key_file_wins_over_env_var(tmp_path: Path, monkeypatch):
     key = tmp_path / "groq"
     key.write_text("gsk_from_file\n", encoding="utf-8")
     monkeypatch.setenv("SHERLOG_GROQ_API_KEY", "gsk_from_env")
-    assert groq_provider(api_key_file=key).api_key().get_secret_value() == "gsk_from_file"
+    s = make_settings(llm_providers=[groq_provider(api_key_file=key)])
+    assert groq_key(s) == "gsk_from_file"
 
 
 def test_provider_empty_env_var_means_no_key(monkeypatch):
     # Matches env_ignore_empty for the other settings: a blank line copied from .env.example is "unset".
     monkeypatch.setenv("SHERLOG_GROQ_API_KEY", "")
+    assert groq_key(make_settings()) is None
+
+
+def test_keys_do_not_leak_between_settings_instances(monkeypatch):
+    monkeypatch.setenv("SHERLOG_GROQ_API_KEY", "gsk_first")
+    make_settings()
+    monkeypatch.delenv("SHERLOG_GROQ_API_KEY")
+    assert groq_key(make_settings()) is None
+    assert DEFAULT_PROVIDERS[0].api_key() is None
+
+
+def test_standalone_provider_has_no_env_key(monkeypatch):
+    # Only Settings resolves env/.env keys; a bare ProviderConfig is just data.
+    monkeypatch.setenv("SHERLOG_GROQ_API_KEY", "gsk_from_env")
     assert groq_provider().api_key() is None
+
+
+@pytest.mark.parametrize("name", ["my-provider", "Groq", "", "a b", "x.y"])
+def test_provider_name_must_be_env_var_safe(name):
+    with pytest.raises(ValidationError, match="name"):
+        groq_provider(name=name)
+
+
+def test_default_ollama_model_fits_a_16_gb_dev_box():
+    ollama = make_settings().llm_providers[2]
+    assert (ollama.reasoning_model, ollama.triage_model) == ("qwen2.5:7b", "qwen2.5:7b")
 
 
 def test_env_example_documents_provider_keys():
@@ -239,7 +286,7 @@ def test_openrouter_free_models_default_to_20_rpm(model):
 
 
 def test_ollama_model_is_effectively_unthrottled():
-    limits = make_settings().limits_for("gpt-oss:20b")
+    limits = make_settings().limits_for("qwen2.5:7b")
     assert limits.rpm >= 1000
     assert limits.tpm >= 1_000_000
 
@@ -251,8 +298,8 @@ def test_every_default_provider_model_has_builtin_limits():
 
 
 def test_model_limits_override_beats_builtin():
-    s = make_settings(model_limits={"gpt-oss:20b": {"rpm": 5, "tpm": 100, "tpd": 1000}})
-    assert s.limits_for("gpt-oss:20b") == ModelLimits(rpm=5, tpm=100, tpd=1000)
+    s = make_settings(model_limits={"qwen2.5:7b": {"rpm": 5, "tpm": 100, "tpd": 1000}})
+    assert s.limits_for("qwen2.5:7b") == ModelLimits(rpm=5, tpm=100, tpd=1000)
     assert s.limits_for("openai/gpt-oss-20b:free").rpm == 20
 
 
