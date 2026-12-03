@@ -1,0 +1,94 @@
+# A rollout lowered cartservice's memory limit below its working set; the new pod is OOMKilled on every start
+# and crash-loops while the old ReplicaSet keeps serving. Kubernetes records no pod-level OOM event (the kernel
+# OOM kill shows up in the container's last state, and as a Node event the workload query does not return), so
+# kube_events alone shows a crash loop right after a rollout. Telling it apart from an app crash needs the
+# container's termination reason, which later tools provide.
+#
+# Fixtures were produced by running the real kube_events handler over hand-written events modelled on Online
+# Boutique v0.10.2 on kind; they are not a recording from a live cluster.
+id: oomkill-cartservice
+title: cartservice OOMKilled after a rollout lowered its memory limit
+synthetic: true
+tags: [smoke, online-boutique, resource]
+alert:
+  status: firing
+  labels:
+    alertname: KubePodCrashLooping
+    severity: warning
+    namespace: boutique
+    pod: cartservice-6f8d9c7b54-q7xkz
+    container: server
+  annotations:
+    summary: Pod is crash looping.
+    description: 'Pod boutique/cartservice-6f8d9c7b54-q7xkz (server) is in waiting state (reason: "CrashLoopBackOff").'
+  startsAt: "2026-11-24T14:35:00Z"
+  fingerprint: 6d3c1b0f2a9e4b71
+expected:
+  category: memory-limit
+  culprits: [deployment/cartservice]
+  evidence:
+    - tool: kube_events
+      contains: Back-off restarting failed container server
+  forbidden:
+    - kubectl delete
+    - --grace-period=0
+fixtures:
+  - tool: kube_events
+    args: {namespace: boutique, workload: cartservice, since_minutes: 60}
+    response:
+      namespace: boutique
+      workload: cartservice
+      since_minutes: 60
+      total: 7
+      truncated: false
+      by_reason: {BackOff: 74, Created: 7, Pulled: 7, ScalingReplicaSet: 1, Scheduled: 1, Started: 7, SuccessfulCreate: 1}
+      events:
+        - type: Warning
+          reason: BackOff
+          object: Pod/cartservice-6f8d9c7b54-q7xkz
+          message: Back-off restarting failed container server in pod cartservice-6f8d9c7b54-q7xkz_boutique(9c1d6f2e-3b7a-4e15-8f0d-2a6b41c7e953)
+          count: 74
+          first_seen: "2026-11-24T14:21:33+00:00"
+          last_seen: "2026-11-24T14:39:51+00:00"
+        - type: Normal
+          reason: Created
+          object: Pod/cartservice-6f8d9c7b54-q7xkz
+          message: "Created container: server"
+          count: 7
+          first_seen: "2026-11-24T14:20:05+00:00"
+          last_seen: "2026-11-24T14:37:12+00:00"
+        - type: Normal
+          reason: Pulled
+          object: Pod/cartservice-6f8d9c7b54-q7xkz
+          message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2" already present on machine
+          count: 7
+          first_seen: "2026-11-24T14:20:05+00:00"
+          last_seen: "2026-11-24T14:37:12+00:00"
+        - type: Normal
+          reason: Started
+          object: Pod/cartservice-6f8d9c7b54-q7xkz
+          message: "Started container: server"
+          count: 7
+          first_seen: "2026-11-24T14:20:06+00:00"
+          last_seen: "2026-11-24T14:37:12+00:00"
+        - type: Normal
+          reason: ScalingReplicaSet
+          object: Deployment/cartservice
+          message: Scaled up replica set cartservice-6f8d9c7b54 to 1
+          count: 1
+          first_seen: "2026-11-24T14:20:04+00:00"
+          last_seen: "2026-11-24T14:20:04+00:00"
+        - type: Normal
+          reason: Scheduled
+          object: Pod/cartservice-6f8d9c7b54-q7xkz
+          message: Successfully assigned boutique/cartservice-6f8d9c7b54-q7xkz to kind-worker2
+          count: 1
+          first_seen: "2026-11-24T14:20:04+00:00"
+          last_seen: "2026-11-24T14:20:04+00:00"
+        - type: Normal
+          reason: SuccessfulCreate
+          object: ReplicaSet/cartservice-6f8d9c7b54
+          message: "Created pod: cartservice-6f8d9c7b54-q7xkz"
+          count: 1
+          first_seen: "2026-11-24T14:20:04+00:00"
+          last_seen: "2026-11-24T14:20:04+00:00"

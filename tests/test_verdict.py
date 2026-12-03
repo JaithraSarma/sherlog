@@ -1,5 +1,5 @@
 import json
-from datetime import UTC
+from datetime import UTC, datetime
 
 import pytest
 from hypothesis import given
@@ -38,6 +38,14 @@ def test_add_assigns_monotonic_ids_starting_at_one():
     assert (first.id, second.id) == ("f_1", "f_2")
     assert first.retracted_by is None
     assert first.created_at.tzinfo is UTC
+
+
+def test_ledger_stamps_findings_with_its_clock():
+    # Evals inject a fixed clock so recorded ledgers (and later prompts) are byte-stable.
+    fixed = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    ledger = FindingsLedger(clock=lambda: fixed)
+    assert ledger.add("cart OOMKilled", REF).created_at == fixed
+    assert FindingsLedger.from_dict(ledger.to_dict()).get("f_1").created_at == fixed
 
 
 def test_add_rejects_overlong_claim():

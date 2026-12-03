@@ -1,0 +1,157 @@
+"""Per-run records and the per-scenario summary built from them (summary.json and summary.md)."""
+
+from collections.abc import Sequence
+from statistics import fmean
+from typing import Any
+
+from pydantic import BaseModel
+
+from sherlog.verdict import Verdict
+from sherlog_evals.score import NEAR_MISS_CREDIT, Score
+from sherlog_evals.stats import BOOTSTRAP_RESAMPLES, BOOTSTRAP_SEED, bootstrap_ci
+
+
+class RunRecord(BaseModel):
+    """One run of one arm on one scenario, as written to runs.jsonl."""
+
+    scenario_id: str
+    arm: str
+    run_index: int
+    session_id: str
+    synthetic: bool
+    # Infrastructure failures (429 exhaustion, timeouts, provider down, LLM cassette miss): not scored.
+    framework_error: bool
+    framework_error_reason: str | None
+    verdict: Verdict | None
+    findings: list[dict[str, Any]]
+    score: Score | None
+    time_to_hypothesis_s: float | None
+    total_tokens: int
+    tool_calls: int
+    llm_calls: int
+    provider: str | None
+    model: str | None
+    cassette_wildcard_hits: int
+    cassette_misses: int
+
+
+class ScenarioSummary(BaseModel):
+    scenario_id: str
+    arm: str
+    synthetic: bool
+    n_expected: int
+    n_scored: int
+    framework_errors: int
+    framework_error_reasons: list[str]
+    # Capability metrics, over scored runs only; None when nothing was scored.
+    mean_overall: float | None
+    ci95: tuple[float, float] | None
+    accuracy: float | None
+    near_miss_rate: float | None
+    evidence_precision: float | None
+    evidence_recall: float | None
+    mean_time_to_hypothesis_s: float | None
+    mean_total_tokens: float | None
+    mean_tool_calls: float | None
+    mean_llm_calls: float | None
+    providers: list[str]
+    cassette_wildcard_hits: int
+    cassette_misses: int
+    # Calls the fixtures did not answer: the scenario no longer matches what the arm asks for.
+    fixtures_stale: bool
+
+
+class Summary(BaseModel):
+    arm: str
+    runs_per_scenario: int
+    bootstrap_resamples: int
+    bootstrap_seed: int
+    scenarios: list[ScenarioSummary]
+
+
+def _mean(values: Sequence[float | None]) -> float | None:
+    present = [v for v in values if v is not None]
+    return fmean(present) if present else None
+
+
+def summarise_scenario(runs: Sequence[RunRecord], n_expected: int) -> ScenarioSummary:
+    """Summary of one scenario's runs (all from one arm)."""
+    first = runs[0]
+    scored = [r for r in runs if not r.framework_error and r.score is not None]
+    scores = [r.score for r in scored if r.score is not None]
+    overall = [s.overall for s in scores]
+    errors = [r for r in runs if r.framework_error]
+    misses = sum(r.cassette_misses for r in runs)
+    return ScenarioSummary(
+        scenario_id=first.scenario_id,
+        arm=first.arm,
+        synthetic=first.synthetic,
+        n_expected=n_expected,
+        n_scored=len(scored),
+        framework_errors=len(errors),
+        framework_error_reasons=sorted({r.framework_error_reason or "" for r in errors}),
+        mean_overall=_mean(overall),
+        ci95=bootstrap_ci(overall),
+        accuracy=_mean([1.0 if s.diagnosed == 1 else 0.0 for s in scores]),
+        near_miss_rate=_mean([1.0 if s.diagnosed == NEAR_MISS_CREDIT else 0.0 for s in scores]),
+        evidence_precision=_mean([s.evidence_precision for s in scores]),
+        evidence_recall=_mean([s.evidence_recall for s in scores]),
+        mean_time_to_hypothesis_s=_mean([r.time_to_hypothesis_s for r in scored]),
+        mean_total_tokens=_mean([r.total_tokens for r in scored]),
+        mean_tool_calls=_mean([r.tool_calls for r in scored]),
+        mean_llm_calls=_mean([r.llm_calls for r in scored]),
+        providers=sorted({f"{r.provider}/{r.model}" for r in scored if r.provider}),
+        cassette_wildcard_hits=sum(r.cassette_wildcard_hits for r in runs),
+        cassette_misses=misses,
+        fixtures_stale=misses > 0,
+    )
+
+
+def summarise(arm: str, runs_per_scenario: int, runs: Sequence[RunRecord]) -> Summary:
+    by_scenario: dict[str, list[RunRecord]] = {}
+    for run in runs:
+        by_scenario.setdefault(run.scenario_id, []).append(run)
+    return Summary(
+        arm=arm,
+        runs_per_scenario=runs_per_scenario,
+        bootstrap_resamples=BOOTSTRAP_RESAMPLES,
+        bootstrap_seed=BOOTSTRAP_SEED,
+        scenarios=[summarise_scenario(by_scenario[sid], runs_per_scenario) for sid in sorted(by_scenario)],
+    )
+
+
+def _num(value: float | None, digits: int = 2) -> str:
+    return "-" if value is None else f"{value:.{digits}f}"
+
+
+def render_markdown(summary: Summary) -> str:
+    """summary.md: one row per scenario, then the framework errors behind any unscored runs."""
+    lines = [
+        f"# Eval summary: {summary.arm} arm",
+        "",
+        f"{summary.runs_per_scenario} run(s) per scenario. Capability metrics cover scored runs only; "
+        "framework errors are counted, not scored. 95% CI: percentile bootstrap, "
+        f"{summary.bootstrap_resamples} resamples, seed {summary.bootstrap_seed}. Replayed tool fixtures "
+        "check plumbing, not capability (ADR 0010).",
+        "",
+        "| scenario | arm | scored/expected | mean overall [95% CI] | accuracy | near-miss | evidence P/R "
+        "| tool calls | tokens | wildcard/misses | flags |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for s in summary.scenarios:
+        ci = f" [{_num(s.ci95[0])}, {_num(s.ci95[1])}]" if s.ci95 else ""
+        flags = [f for f, on in (("synthetic", s.synthetic), ("fixtures stale?", s.fixtures_stale)) if on]
+        if s.framework_errors:
+            flags.append(f"{s.framework_errors} framework error(s)")
+        lines.append(
+            f"| {s.scenario_id} | {s.arm} | {s.n_scored}/{s.n_expected} | {_num(s.mean_overall)}{ci} "
+            f"| {_num(s.accuracy)} | {_num(s.near_miss_rate)} "
+            f"| {_num(s.evidence_precision)}/{_num(s.evidence_recall)} | {_num(s.mean_tool_calls, 1)} "
+            f"| {_num(s.mean_total_tokens, 0)} | {s.cassette_wildcard_hits}/{s.cassette_misses} "
+            f"| {', '.join(flags) or '-'} |"
+        )
+    errored = [s for s in summary.scenarios if s.framework_errors]
+    if errored:
+        lines += ["", "## Framework errors", ""]
+        lines += [f"- {s.scenario_id}: {'; '.join(s.framework_error_reasons)}" for s in errored]
+    return "\n".join(lines) + "\n"

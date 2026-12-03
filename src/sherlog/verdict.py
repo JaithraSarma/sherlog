@@ -1,5 +1,6 @@
 """Structured verdict and the append-only findings ledger it must cite."""
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
@@ -37,12 +38,16 @@ def _check_retraction_order(finding_id: str, by_finding_id: str) -> None:
 class FindingsLedger:
     """Append-only: findings are never removed, only retracted by a later finding."""
 
-    def __init__(self) -> None:
+    def __init__(self, clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
         self._findings: dict[str, Finding] = {}
         self._next_id = 1
+        # Injectable so eval runs stamp findings with a fixed time and stay byte-stable.
+        self._clock = clock
 
     def add(self, claim: str, evidence_ref: str) -> Finding:
-        finding = Finding(id=f"f_{self._next_id}", claim=claim, evidence_ref=evidence_ref)
+        finding = Finding(
+            id=f"f_{self._next_id}", claim=claim, evidence_ref=evidence_ref, created_at=self._clock()
+        )
         self._findings[finding.id] = finding
         self._next_id += 1
         return finding

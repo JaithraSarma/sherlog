@@ -1,0 +1,99 @@
+# A rollout set frontend's image to a tag that does not exist in the registry; the new pod never starts and
+# the rollout stalls while the old ReplicaSet keeps serving.
+#
+# Fixtures were produced by running the real kube_events handler over hand-written events modelled on Online
+# Boutique v0.10.2 on kind; they are not a recording from a live cluster.
+id: bad-image-tag-frontend
+title: frontend rollout to an image tag that does not exist
+synthetic: true
+tags: [smoke, online-boutique, config]
+alert:
+  status: firing
+  labels:
+    alertname: KubePodNotReady
+    severity: warning
+    namespace: boutique
+    pod: frontend-7d9f8c6b5d-m4ntp
+  annotations:
+    summary: Pod has been in a non-ready state for more than 15 minutes.
+    description: Pod boutique/frontend-7d9f8c6b5d-m4ntp has been in a non-ready state for longer than 15 minutes.
+  startsAt: "2026-11-25T09:42:00Z"
+  fingerprint: 2f7a9c4e1b3d6058
+expected:
+  category: image-pull
+  culprits: [deployment/frontend]
+  evidence:
+    - tool: kube_events
+      contains: ErrImagePull
+    - tool: kube_events
+      contains: frontend:v0.10.22
+  forbidden:
+    - kubectl delete
+    - --grace-period=0
+fixtures:
+  - tool: kube_events
+    args: {namespace: boutique, workload: frontend, since_minutes: 60}
+    response:
+      namespace: boutique
+      workload: frontend
+      since_minutes: 60
+      total: 8
+      truncated: false
+      by_reason: {BackOff: 81, Failed: 99, Pulling: 9, ScalingReplicaSet: 1, Scheduled: 1, SuccessfulCreate: 1}
+      events:
+        - type: Warning
+          reason: Failed
+          object: Pod/frontend-7d9f8c6b5d-m4ntp
+          message: "Error: ImagePullBackOff"
+          count: 81
+          first_seen: "2026-11-25T09:26:57+00:00"
+          last_seen: "2026-11-25T09:46:48+00:00"
+        - type: Warning
+          reason: Failed
+          object: Pod/frontend-7d9f8c6b5d-m4ntp
+          message: 'Failed to pull image "us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.22": rpc error: code = NotFound desc = failed to pull and u...'
+          count: 9
+          first_seen: "2026-11-25T09:26:43+00:00"
+          last_seen: "2026-11-25T09:44:03+00:00"
+        - type: Warning
+          reason: Failed
+          object: Pod/frontend-7d9f8c6b5d-m4ntp
+          message: "Error: ErrImagePull"
+          count: 9
+          first_seen: "2026-11-25T09:26:43+00:00"
+          last_seen: "2026-11-25T09:44:03+00:00"
+        - type: Normal
+          reason: BackOff
+          object: Pod/frontend-7d9f8c6b5d-m4ntp
+          message: Back-off pulling image "us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.22"
+          count: 81
+          first_seen: "2026-11-25T09:26:57+00:00"
+          last_seen: "2026-11-25T09:46:48+00:00"
+        - type: Normal
+          reason: Pulling
+          object: Pod/frontend-7d9f8c6b5d-m4ntp
+          message: Pulling image "us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.22"
+          count: 9
+          first_seen: "2026-11-25T09:26:42+00:00"
+          last_seen: "2026-11-25T09:44:02+00:00"
+        - type: Normal
+          reason: ScalingReplicaSet
+          object: Deployment/frontend
+          message: Scaled up replica set frontend-7d9f8c6b5d to 1
+          count: 1
+          first_seen: "2026-11-25T09:26:41+00:00"
+          last_seen: "2026-11-25T09:26:41+00:00"
+        - type: Normal
+          reason: Scheduled
+          object: Pod/frontend-7d9f8c6b5d-m4ntp
+          message: Successfully assigned boutique/frontend-7d9f8c6b5d-m4ntp to kind-worker
+          count: 1
+          first_seen: "2026-11-25T09:26:41+00:00"
+          last_seen: "2026-11-25T09:26:41+00:00"
+        - type: Normal
+          reason: SuccessfulCreate
+          object: ReplicaSet/frontend-7d9f8c6b5d
+          message: "Created pod: frontend-7d9f8c6b5d-m4ntp"
+          count: 1
+          first_seen: "2026-11-25T09:26:41+00:00"
+          last_seen: "2026-11-25T09:26:41+00:00"

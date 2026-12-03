@@ -1,0 +1,140 @@
+import json
+from datetime import datetime, timedelta
+from itertools import count
+
+import pytest
+from eval_helpers import SCENARIO_DIR, scenario_dict
+
+from sherlog.config import Settings
+from sherlog.errors import FrameworkError
+from sherlog.vocab import Category
+from sherlog_evals.runner import baseline_arm, eval_clock, run_arm, run_scenario, session_id
+from sherlog_evals.scenario import Scenario, select_scenarios
+
+SETTINGS = Settings(_env_file=None)
+
+
+def fake_timer():
+    # Each run reads the timer twice; a fixed 0.25 s step keeps outputs byte-identical across runs.
+    ticks = count()
+    return lambda: next(ticks) * 0.25
+
+
+async def test_baseline_arm_on_committed_scenarios():
+    by_id = {s.id: s for s in select_scenarios(SCENARIO_DIR, "all")}
+    image = await run_scenario(by_id["bad-image-tag-frontend"], 0, "baseline", settings=SETTINGS)
+    assert not image.framework_error
+    assert image.verdict.primary_category == Category.IMAGE_PULL
+    assert image.verdict.culprit == "deployment/frontend"
+    assert image.score.overall == pytest.approx(1.0)
+    assert (image.score.evidence_precision, image.score.evidence_recall) == (1.0, 1.0)
+    assert (image.tool_calls, image.llm_calls, image.total_tokens) == (1, 0, 0)
+    assert (image.cassette_wildcard_hits, image.cassette_misses) == (0, 0)
+    assert (image.provider, image.model) == (None, None)
+
+    # kube_events cannot see an OOM kill (it is in the container status, not in pod events), so the
+    # events-only baseline reads the crash loop as an app crash.
+    oom = await run_scenario(by_id["oomkill-cartservice"], 0, "baseline", settings=SETTINGS)
+    assert oom.verdict.primary_category == Category.APP_CRASH
+    assert oom.verdict.culprit == "deployment/cartservice"
+    assert oom.score.diagnosed == 0
+
+
+async def test_eval_mode_is_deterministic_per_scenario_and_run():
+    scenario = Scenario.model_validate(scenario_dict())
+    first = await run_scenario(scenario, 3, "baseline", settings=SETTINGS, timer=fake_timer())
+    again = await run_scenario(scenario, 3, "baseline", settings=SETTINGS, timer=fake_timer())
+    other = await run_scenario(scenario, 4, "baseline", settings=SETTINGS, timer=fake_timer())
+    assert first.model_dump_json() == again.model_dump_json()
+    assert first.session_id == session_id("pull-cart", 3) != other.session_id
+    assert datetime.fromisoformat(first.findings[0]["created_at"]) == eval_clock(scenario)
+    assert eval_clock(scenario) == scenario.alert.starts_at + timedelta(minutes=5)
+    assert first.time_to_hypothesis_s == 0.25
+
+
+async def test_cassette_misses_are_counted():
+    raw = scenario_dict()
+    raw["fixtures"][0]["args"] = {"namespace": "shop", "workload": "other", "since_minutes": 60}
+    result = await run_scenario(Scenario.model_validate(raw), 0, "baseline", settings=SETTINGS)
+    assert result.cassette_misses == 1
+    assert result.verdict.primary_category == Category.UNKNOWN
+
+
+async def test_wildcard_hits_are_counted():
+    raw = scenario_dict()
+    raw["fixtures"][0]["args"] = "*"
+    result = await run_scenario(Scenario.model_validate(raw), 0, "baseline", settings=SETTINGS)
+    assert (result.cassette_wildcard_hits, result.cassette_misses) == (1, 0)
+
+
+async def test_framework_error_is_recorded_not_scored():
+    async def broken(scenario, gateway, ledger):
+        raise FrameworkError("groq returned 503")
+
+    scenario = Scenario.model_validate(scenario_dict())
+    result = await run_scenario(scenario, 0, "sherlog", settings=SETTINGS, arm=broken)
+    assert result.framework_error
+    assert result.framework_error_reason == "groq returned 503"
+    assert result.score is None
+    assert result.verdict is None
+
+
+async def test_run_arm_writes_runs_and_summaries(tmp_path):
+    scenarios = [
+        Scenario.model_validate(scenario_dict()),
+        Scenario.model_validate(scenario_dict(id="pull-cart-stale")),
+    ]
+    scenarios[1].fixtures[0] = scenarios[1].fixtures[0].model_copy(update={"args": {"namespace": "x"}})
+    calls = {"n": 0}
+
+    async def flaky(scenario, gateway, ledger):
+        calls["n"] += 1
+        if scenario.id == "pull-cart" and calls["n"] == 2:
+            raise FrameworkError("timeout talking to provider")
+        return await baseline_arm(scenario, gateway, ledger)
+
+    summary = await run_arm(
+        "baseline", scenarios, 3, tmp_path, settings=SETTINGS, arm=flaky, timer=fake_timer()
+    )
+
+    lines = (tmp_path / "runs.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 6
+    assert {json.loads(line)["scenario_id"] for line in lines} == {"pull-cart", "pull-cart-stale"}
+
+    on_disk = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
+    assert on_disk == json.loads(summary.model_dump_json())
+    assert on_disk["arm"] == "baseline"
+    assert on_disk["runs_per_scenario"] == 3
+    cart, stale = summary.scenarios
+    assert (cart.n_expected, cart.n_scored, cart.framework_errors) == (3, 2, 1)
+    assert cart.framework_error_reasons == ["timeout talking to provider"]
+    assert cart.accuracy == 1.0
+    assert cart.near_miss_rate == 0.0
+    assert cart.mean_overall == pytest.approx(1.0)
+    assert cart.ci95 == pytest.approx((1.0, 1.0))
+    assert not cart.fixtures_stale
+    assert stale.cassette_misses == 3
+    assert stale.fixtures_stale
+
+    md = (tmp_path / "summary.md").read_text(encoding="utf-8")
+    assert "| pull-cart | baseline | 2/3 |" in md
+    assert "fixtures stale?" in md
+    assert "timeout talking to provider" in md
+
+
+async def test_capability_metrics_are_none_when_every_run_failed(tmp_path):
+    async def broken(scenario, gateway, ledger):
+        raise FrameworkError("provider down")
+
+    summary = await run_arm(
+        "sherlog", [Scenario.model_validate(scenario_dict())], 2, tmp_path, settings=SETTINGS, arm=broken
+    )
+    [only] = summary.scenarios
+    assert (only.n_scored, only.framework_errors) == (0, 2)
+    assert (only.mean_overall, only.ci95, only.accuracy, only.near_miss_rate) == (None, None, None, None)
+    assert "| pull-cart | sherlog | 0/2 |" in (tmp_path / "summary.md").read_text(encoding="utf-8")
+
+
+async def test_unknown_arm_is_rejected():
+    with pytest.raises(ValueError, match="no arm named 'nope'"):
+        await run_scenario(Scenario.model_validate(scenario_dict()), 0, "nope", settings=SETTINGS)

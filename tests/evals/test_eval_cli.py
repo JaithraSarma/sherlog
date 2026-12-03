@@ -1,0 +1,143 @@
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from eval_helpers import SCENARIO_DIR, scenario_dict, write_scenario
+
+from sherlog_evals.cli import main
+from sherlog_evals.compare import compare
+from sherlog_evals.report import Summary
+
+
+def scenario_summary(scenario_id: str, accuracy: float | None, n_scored: int, n_expected: int = 20) -> dict:
+    return {
+        "scenario_id": scenario_id,
+        "arm": "baseline",
+        "synthetic": True,
+        "n_expected": n_expected,
+        "n_scored": n_scored,
+        "framework_errors": n_expected - n_scored,
+        "framework_error_reasons": [],
+        "mean_overall": accuracy,
+        "ci95": None if accuracy is None else [accuracy, accuracy],
+        "accuracy": accuracy,
+        "near_miss_rate": None if accuracy is None else 0.0,
+        "evidence_precision": None,
+        "evidence_recall": None,
+        "mean_time_to_hypothesis_s": None,
+        "mean_total_tokens": None,
+        "mean_tool_calls": None,
+        "mean_llm_calls": None,
+        "providers": [],
+        "cassette_wildcard_hits": 0,
+        "cassette_misses": 0,
+        "fixtures_stale": False,
+    }
+
+
+def summary(*scenarios: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "arm": "baseline",
+        "runs_per_scenario": 20,
+        "bootstrap_resamples": 10000,
+        "bootstrap_seed": 7,
+        "scenarios": list(scenarios),
+    }
+
+
+def write(path: Path, data: dict[str, Any]) -> str:
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return str(path)
+
+
+def gate(tmp_path: Path, base: dict[str, Any], new: dict[str, Any]) -> int:
+    return main(["compare", write(tmp_path / "base.json", base), write(tmp_path / "new.json", new)])
+
+
+def test_compare_passes_when_accuracy_holds_or_improves(tmp_path, capsys):
+    base = summary(scenario_summary("a", 0.5, 20), scenario_summary("b", 1.0, 20))
+    new = summary(scenario_summary("a", 0.6, 20), scenario_summary("b", 1.0, 20))
+    assert gate(tmp_path, base, new) == 0
+    assert "compare: ok" in capsys.readouterr().out
+
+
+def test_compare_fails_on_any_accuracy_drop(tmp_path, capsys):
+    base = summary(scenario_summary("a", 0.5, 20), scenario_summary("b", 1.0, 20))
+    new = summary(scenario_summary("a", 0.9, 20), scenario_summary("b", 0.95, 20))
+    assert gate(tmp_path, base, new) == 1
+    assert "b: root-cause accuracy dropped 1.00 -> 0.95" in capsys.readouterr().out
+
+
+def test_compare_fails_when_scored_n_is_below_expected(tmp_path, capsys):
+    # Framework-errored runs are excluded from scoring, so a run that errored out cannot pass the gate.
+    base = summary(scenario_summary("a", 1.0, 20))
+    new = summary(scenario_summary("a", 1.0, 19))
+    assert gate(tmp_path, base, new) == 1
+    assert "a: new scored n=19 < expected n=20" in capsys.readouterr().out
+
+
+def test_compare_fails_when_nothing_was_scored(tmp_path):
+    base = summary(scenario_summary("a", 1.0, 20))
+    assert gate(tmp_path, base, summary(scenario_summary("a", None, 0))) == 1
+    assert gate(tmp_path, base, summary()) == 1
+
+
+def test_compare_checks_the_base_too():
+    base = summary(scenario_summary("a", 1.0, 3))
+    new = summary(scenario_summary("a", 1.0, 20))
+    problems = compare(Summary.model_validate(base), Summary.model_validate(new))
+    assert problems == ["a: base scored n=3 < expected n=20"]
+
+
+def test_compare_fails_when_a_scenario_disappears(tmp_path, capsys):
+    base = summary(scenario_summary("a", 1.0, 20), scenario_summary("b", 1.0, 20))
+    new = summary(scenario_summary("a", 1.0, 20))
+    assert gate(tmp_path, base, new) == 1
+    assert "b: missing from new results" in capsys.readouterr().out
+
+
+def test_run_baseline_end_to_end(tmp_path, capsys):
+    out = tmp_path / "out"
+    code = main(
+        ["run", "--arm", "baseline", "--scenarios", "all", "--runs", "2", "--out", str(out),
+         "--scenario-dir", str(SCENARIO_DIR)]
+    )  # fmt: skip
+    assert code == 0
+    data = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    assert [s["scenario_id"] for s in data["scenarios"]] == ["bad-image-tag-frontend", "oomkill-cartservice"]
+    assert all(s["n_scored"] == 2 for s in data["scenarios"])
+    assert len((out / "runs.jsonl").read_text(encoding="utf-8").splitlines()) == 4
+    assert str(out / "summary.md") in capsys.readouterr().out
+    # The run's own summary passes the gate against itself.
+    assert main(["compare", str(out / "summary.json"), str(out / "summary.json")]) == 0
+
+
+def test_run_smoke_selects_by_tag(tmp_path):
+    scenarios = tmp_path / "scenarios"
+    write_scenario(scenarios, scenario_dict(id="one", tags=["smoke"]))
+    write_scenario(scenarios, scenario_dict(id="two", tags=[]))
+    out = tmp_path / "out"
+    args = ["run", "--arm", "baseline", "--scenarios", "smoke", "--runs", "1", "--out", str(out)]
+    assert main([*args, "--scenario-dir", str(scenarios)]) == 0
+    data = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    assert [s["scenario_id"] for s in data["scenarios"]] == ["one"]
+
+
+def test_run_rejects_the_unbuilt_llm_arm(tmp_path, capsys):
+    args = ["run", "--arm", "sherlog", "--scenarios", "all", "--out", str(tmp_path)]
+    assert main([*args, "--scenario-dir", str(SCENARIO_DIR)]) == 2
+    assert "sherlog arm is not available yet" in capsys.readouterr().err
+
+
+def test_run_reports_an_empty_selection(tmp_path, capsys):
+    args = ["run", "--arm", "baseline", "--scenarios", "nothing-*", "--out", str(tmp_path)]
+    assert main([*args, "--scenario-dir", str(SCENARIO_DIR)]) == 2
+    assert "no scenarios match 'nothing-*'" in capsys.readouterr().err
+
+
+def test_run_needs_at_least_one_run(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        main(["run", "--arm", "baseline", "--runs", "0", "--out", str(tmp_path)])
+    assert exit_info.value.code == 2
+    assert "must be at least 1" in capsys.readouterr().err

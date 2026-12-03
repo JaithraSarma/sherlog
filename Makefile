@@ -11,9 +11,9 @@ lint:
 	uv run ruff format --check .
 
 eval-smoke:
-	uv run sherlog-eval --smoke
+	uv run sherlog-eval run --arm baseline --scenarios smoke --runs 1 --out evals/results/smoke
 
 eval:
-	uv run sherlog-eval
+	uv run sherlog-eval run --arm baseline --scenarios all --runs 1
 
 .PHONY: test test-security lint eval-smoke eval

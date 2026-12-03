@@ -15,9 +15,17 @@ dependencies = [
     "urllib3>=2.8.0",
 ]
 
+[project.scripts]
+sherlog-eval = "sherlog_evals.cli:main"
+
+# hatchling rather than uv_build: the eval runner lives outside src/ (evals/runner/sherlog_evals) and uv_build
+# takes a single module root. Both ship in the one wheel (ADR 0002).
 [build-system]
-requires = ["uv_build>=0.11,<0.12"]
-build-backend = "uv_build"
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sherlog", "evals/runner/sherlog_evals"]
 
 [tool.ruff]
 line-length = 110
@@ -25,6 +33,9 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "S", "ASYNC", "SIM"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["sherlog", "sherlog_evals"]
 
 [tool.ruff.lint.per-file-ignores]
 # Tests use asserts and deliberately fake secrets.
@@ -41,7 +52,7 @@ markers = [
 
 [tool.coverage.run]
 branch = true
-source = ["sherlog"]
+source = ["sherlog", "sherlog_evals"]
 
 [tool.coverage.report]
 show_missing = true

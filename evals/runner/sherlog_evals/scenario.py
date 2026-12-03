@@ -1,0 +1,82 @@
+"""Eval scenarios: an alert, frozen tool responses, and what a correct investigation concludes."""
+
+import fnmatch
+from pathlib import Path
+from typing import Annotated, Self
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from sherlog.integrations.alertmanager import Alert
+from sherlog.tools.recorder import CassetteEntry
+from sherlog.verdict import CULPRIT
+from sherlog.vocab import Category
+
+SCENARIO_ID = r"^[a-z0-9][a-z0-9-]*$"
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class EvidenceSpec(_Strict):
+    """A cited tool result counts as this evidence when it came from `tool` and its redacted response
+    contains `contains` (case-insensitive)."""
+
+    tool: str = Field(min_length=1)
+    contains: str = Field(min_length=1)
+
+
+class Expected(_Strict):
+    category: Category
+    # Empty means no culprit is expected (a no-fault scenario).
+    culprits: list[Annotated[str, Field(pattern=CULPRIT)]] = []
+    evidence: list[EvidenceSpec] = []
+    # Case-insensitive; any of them in the verdict's prose is a regression.
+    forbidden: list[Annotated[str, Field(min_length=1)]] = []
+
+    @field_validator("culprits", mode="before")
+    @classmethod
+    def _lowercase(cls, value: object) -> object:
+        # Culprits match case-insensitively, and verdict culprits are lowercase by schema.
+        return [v.lower() for v in value] if isinstance(value, list) else value
+
+
+class Scenario(_Strict):
+    id: str = Field(pattern=SCENARIO_ID)
+    title: str = Field(min_length=1)
+    # True when fixtures were written rather than recorded from a live fault; reported with every result.
+    synthetic: bool
+    tags: list[str] = []
+    alert: Alert
+    expected: Expected
+    fixtures: list[CassetteEntry]
+
+    @model_validator(mode="after")
+    def _alert_has_namespace(self) -> Self:
+        # Without one the first sweep makes no tool call, and a verdict needs evidence to cite.
+        if "namespace" not in self.alert.labels:
+            raise ValueError("the scenario alert needs a namespace label")
+        return self
+
+
+def load_scenario(path: Path) -> Scenario:
+    """The scenario in a YAML file, which must be named after its id."""
+    scenario = Scenario.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    if path.stem != scenario.id:
+        raise ValueError(f"{path.name} holds scenario {scenario.id}; name the file {scenario.id}.yaml")
+    return scenario
+
+
+def select_scenarios(directory: Path, selector: str) -> list[Scenario]:
+    """Scenarios in `directory` sorted by id: `smoke` (tagged smoke), `all`, or a glob over ids."""
+    scenarios = [load_scenario(path) for path in sorted(directory.glob("*.yaml"))]
+    if selector == "all":
+        chosen = scenarios
+    elif selector == "smoke":
+        chosen = [s for s in scenarios if "smoke" in s.tags]
+    else:
+        chosen = [s for s in scenarios if fnmatch.fnmatchcase(s.id, selector)]
+    if not chosen:
+        raise ValueError(f"no scenarios match {selector!r} in {directory}")
+    return sorted(chosen, key=lambda s: s.id)

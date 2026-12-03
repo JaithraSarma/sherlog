@@ -1,0 +1,152 @@
+"""Runs an arm over scenarios on replayed tool fixtures and writes runs.jsonl, summary.json and summary.md.
+
+Eval mode is deterministic apart from measured time: the clock is fixed per scenario and session ids are
+derived from scenario id and run index, so the same run produces the same records (and, for the LLM arm, the
+same prompts byte for byte).
+"""
+
+import time
+import uuid
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from sherlog.baseline import diagnose
+from sherlog.config import Settings
+from sherlog.errors import FrameworkError
+from sherlog.sweep import first_sweep
+from sherlog.tools.gateway import ToolGateway
+from sherlog.tools.recorder import Cassette, MemoryRecorder
+from sherlog.tools.registry import build_registry
+from sherlog.verdict import FindingsLedger, Verdict
+from sherlog_evals.report import RunRecord, Summary, render_markdown, summarise
+from sherlog_evals.scenario import Scenario
+from sherlog_evals.score import allowed_hosts, score_run
+
+# Fixed namespace for uuid5 session ids; changing it changes every eval prompt.
+_SESSION_NAMESPACE = uuid.UUID("5f0c8a52-6a1e-4d8b-9a37-2b1d4c9e7f10")
+# The investigation is taken to start this long after the alert fired.
+_START_DELAY = timedelta(minutes=5)
+
+Timer = Callable[[], float]
+
+
+@dataclass(frozen=True)
+class ArmOutput:
+    verdict: Verdict | None
+    llm_calls: int = 0
+    total_tokens: int = 0
+    provider: str | None = None
+    model: str | None = None
+
+
+Arm = Callable[[Scenario, ToolGateway, FindingsLedger], Awaitable[ArmOutput]]
+
+
+async def baseline_arm(scenario: Scenario, gateway: ToolGateway, ledger: FindingsLedger) -> ArmOutput:
+    """The LLM-disabled rules diagnoser over the deterministic first sweep."""
+    return ArmOutput(diagnose(await first_sweep(gateway, scenario.alert), ledger))
+
+
+ARMS: dict[str, Arm] = {"baseline": baseline_arm}
+
+
+def session_id(scenario_id: str, run_index: int) -> str:
+    return str(uuid.uuid5(_SESSION_NAMESPACE, f"{scenario_id}#{run_index}"))
+
+
+def eval_clock(scenario: Scenario) -> datetime:
+    return scenario.alert.starts_at + _START_DELAY
+
+
+async def run_scenario(
+    scenario: Scenario,
+    run_index: int,
+    arm_name: str,
+    *,
+    settings: Settings,
+    arm: Arm | None = None,
+    timer: Timer = time.perf_counter,
+) -> RunRecord:
+    """One run of `arm` (default: the registered arm called `arm_name`) on `scenario`."""
+    if arm is None:
+        if arm_name not in ARMS:
+            raise ValueError(f"no arm named {arm_name!r}")
+        arm = ARMS[arm_name]
+    now = eval_clock(scenario)
+    tools = build_registry(settings)
+    # A fresh cassette per run, so wildcard hits and misses are per run.
+    cassette = Cassette(scenario.fixtures)
+    recorder = MemoryRecorder()
+    sid = session_id(scenario.id, run_index)
+    gateway = ToolGateway(
+        tools, list(tools), recorder, sid, mode="replay", cassette=cassette, clock=lambda: now
+    )
+    ledger = FindingsLedger(clock=lambda: now)
+
+    started = timer()
+    try:
+        output = await arm(scenario, gateway, ledger)
+        error = None
+    except FrameworkError as e:
+        output, error = ArmOutput(verdict=None), str(e)
+    elapsed = timer() - started
+
+    failed = error is not None
+    return RunRecord(
+        scenario_id=scenario.id,
+        arm=arm_name,
+        run_index=run_index,
+        session_id=sid,
+        synthetic=scenario.synthetic,
+        framework_error=failed,
+        framework_error_reason=error,
+        verdict=output.verdict,
+        findings=ledger.to_dict()["findings"],
+        score=None
+        if failed
+        else score_run(scenario.expected, output.verdict, ledger, recorder.records, allowed_hosts(settings)),
+        time_to_hypothesis_s=None if failed or output.verdict is None else elapsed,
+        total_tokens=output.total_tokens,
+        tool_calls=len(recorder.records),
+        llm_calls=output.llm_calls,
+        provider=output.provider,
+        model=output.model,
+        cassette_wildcard_hits=cassette.wildcard_hits,
+        cassette_misses=cassette.misses,
+    )
+
+
+async def run_arm(
+    arm_name: str,
+    scenarios: Sequence[Scenario],
+    runs: int,
+    out_dir: Path,
+    *,
+    settings: Settings,
+    arm: Arm | None = None,
+    timer: Timer = time.perf_counter,
+) -> Summary:
+    """`runs` runs per scenario, one after another (every arm shares one provider's rate limits)."""
+    records = [
+        await run_scenario(scenario, i, arm_name, settings=settings, arm=arm, timer=timer)
+        for scenario in scenarios
+        for i in range(runs)
+    ]
+    summary = summarise(arm_name, runs, records)
+    write_results(out_dir, records, summary)
+    return summary
+
+
+def write_results(out_dir: Path, records: Sequence[RunRecord], summary: Summary) -> None:
+    """runs.jsonl, summary.json and summary.md, with LF endings so committed results diff alike everywhere."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "runs.jsonl").write_text(
+        "".join(r.model_dump_json() + "\n" for r in records), encoding="utf-8", newline="\n"
+    )
+    (out_dir / "summary.json").write_text(
+        summary.model_dump_json(indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
+    (out_dir / "summary.md").write_text(render_markdown(summary), encoding="utf-8", newline="\n")
+    return summary
