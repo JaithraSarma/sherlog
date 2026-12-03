@@ -109,6 +109,16 @@ def test_earlier_rule_wins_whatever_the_event_order():
     assert category_of(crash, oom) == Category.MEMORY_LIMIT
 
 
+def test_rule_order_holds_across_results():
+    # Rules are the outer loop: an OOM in a later tool result still beats a crash loop in an earlier one.
+    crash = events_result([ev("BackOff", "Back-off restarting failed container server in pod cart")], step=1)
+    oom = events_result([ev("OOMKilling", "Memory cgroup out of memory")], step=2)
+    ledger = FindingsLedger()
+    verdict = diagnose([crash, oom], ledger)
+    assert verdict.primary_category == Category.MEMORY_LIMIT
+    assert ledger.get(verdict.evidence_ids[0]).evidence_ref == "tool_call://kube_events/2"
+
+
 def test_confidences_are_fixed_per_rule():
     first = diagnose([events_result([ev("FailedScheduling")])], FindingsLedger())
     second = diagnose([events_result([ev("FailedScheduling", count=900)])], FindingsLedger())

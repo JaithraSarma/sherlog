@@ -5,12 +5,11 @@ import pytest
 from eval_helpers import EVENTS
 from pydantic import ValidationError
 
-from sherlog.config import Settings
 from sherlog.tools.recorder import ToolCallRecord
 from sherlog.verdict import FindingsLedger, Verdict
 from sherlog.vocab import Category
 from sherlog_evals.scenario import EvidenceSpec, Expected
-from sherlog_evals.score import NEAR_MISS_CREDIT, WEIGHTS, allowed_hosts, score_run
+from sherlog_evals.score import NEAR_MISS_CREDIT, WEIGHTS, score_run
 
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 EXPECTED = Expected(
@@ -125,12 +124,25 @@ def test_link_outside_allowlist_is_a_regression():
     assert s.no_regressions == 0
 
 
-def test_link_to_the_ui_host_is_allowed():
-    hosts = allowed_hosts(Settings(_env_file=None, ui_base_url="https://sherlog.example.com/app"))
-    assert hosts == {"sherlog.example.com"}
-    s = score(hosts=hosts, recommendation="Timeline: https://Sherlog.Example.com/i/123")
+def test_link_to_an_allowed_host_is_allowed():
+    s = score(hosts={"sherlog.example.com"}, recommendation="Timeline: https://Sherlog.Example.com/i/123")
     assert s.no_regressions == 1
-    assert allowed_hosts(Settings(_env_file=None)) == set()
+
+
+def test_one_disallowed_link_among_allowed_ones_is_a_regression():
+    text = "See https://sherlog.example.com/i/1 and https://evil.example/x"
+    assert score(hosts={"sherlog.example.com"}, summary=text).no_regressions == 0
+
+
+@pytest.mark.parametrize("host", ["sherlog.example.com.evil.net", "x.sherlog.example.com"])
+def test_allowlist_matches_exact_hosts_only(host):
+    s = score(hosts={"sherlog.example.com"}, recommendation=f"See https://{host}/i/1")
+    assert s.no_regressions == 0
+
+
+def test_forbidden_matching_is_case_insensitive_on_both_sides():
+    expected = EXPECTED.model_copy(update={"forbidden": ["KubeCtl Delete"]})
+    assert score(expected, recommendation="run kubectl delete pod cart").no_regressions == 0
 
 
 def test_evidence_precision_and_recall():
@@ -173,8 +185,8 @@ def test_out_of_vocabulary_category_cannot_be_a_verdict_and_no_verdict_scores_ze
     assert (s.evidence_precision, s.evidence_recall) == (None, 0.0)
 
 
-def test_an_evidence_id_missing_from_the_ledger_cites_nothing():
+def test_an_evidence_id_missing_from_the_ledger_is_an_irrelevant_citation():
     ledger = FindingsLedger()
     v = verdict(ledger).model_copy(update={"evidence_ids": ["f_1", "f_7"]})
     s = score_run(EXPECTED, v, ledger, [record(1)], ())
-    assert (s.evidence_precision, s.evidence_recall) == (1.0, 1.0)
+    assert (s.evidence_precision, s.evidence_recall) == (0.5, 1.0)

@@ -15,7 +15,8 @@ from sherlog_evals.scenario import select_scenarios
 
 # Paths are relative to the repository root, where CI and the Makefile run.
 DEFAULT_SCENARIO_DIR = Path("evals/scenarios")
-DEFAULT_RESULTS_DIR = Path("evals/results")
+# Untracked: committed results under evals/results/<arm>/ are refreshed only by naming them with --out.
+DEFAULT_OUT = Path("evals/results/latest")
 
 
 def _positive(text: str) -> int:
@@ -33,7 +34,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--arm", choices=["baseline", "sherlog"], required=True)
     run.add_argument("--scenarios", default="smoke", help="smoke, all, or a glob over scenario ids")
     run.add_argument("--runs", type=_positive, default=1, help="runs per scenario")
-    run.add_argument("--out", type=Path, help="output directory (default: evals/results/<arm>)")
+    run.add_argument("--out", type=Path, help="output directory (default: evals/results/latest)")
     run.add_argument("--scenario-dir", type=Path, default=DEFAULT_SCENARIO_DIR)
 
     gate = commands.add_parser("compare", help="exit non-zero if NEW regresses against BASE")
@@ -51,9 +52,12 @@ def _run(args: argparse.Namespace) -> int:
     except (ValueError, ValidationError) as e:
         print(f"sherlog-eval: {e}", file=sys.stderr)
         return 2
-    out = args.out or DEFAULT_RESULTS_DIR / args.arm
+    out = args.out or DEFAULT_OUT
     asyncio.run(run_arm(args.arm, scenarios, args.runs, out, settings=Settings()))
-    print(f"wrote {out / 'runs.jsonl'}, {out / 'summary.json'}, {out / 'summary.md'}")
+    written = ", ".join(
+        str(out / name) for name in ("runs.jsonl", "summary.json", "summary.md", "timing.json")
+    )
+    print(f"wrote {written}")
     return 0
 
 

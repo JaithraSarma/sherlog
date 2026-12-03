@@ -10,8 +10,10 @@ lint:
 	uv run ruff check .
 	uv run ruff format --check .
 
+# Both write to the untracked evals/results/latest/. Refresh committed results only explicitly:
+#   uv run sherlog-eval run --arm baseline --scenarios all --runs 1 --out evals/results/baseline
 eval-smoke:
-	uv run sherlog-eval run --arm baseline --scenarios smoke --runs 1 --out evals/results/smoke
+	uv run sherlog-eval run --arm baseline --scenarios smoke --runs 1
 
 eval:
 	uv run sherlog-eval run --arm baseline --scenarios all --runs 1

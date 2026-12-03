@@ -6,7 +6,6 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 
-from sherlog.config import Settings
 from sherlog.context.sanitize import find_urls
 from sherlog.tools.recorder import ToolCallRecord
 from sherlog.verdict import FindingsLedger, Verdict
@@ -29,14 +28,6 @@ class Score(BaseModel):
     # None when undefined: precision without citations, recall without expected evidence.
     evidence_precision: float | None
     evidence_recall: float | None
-
-
-def allowed_hosts(settings: Settings) -> set[str]:
-    """Hosts a verdict may link to: only Sherlog's own UI."""
-    if not settings.ui_base_url:
-        return set()
-    host = urlsplit(settings.ui_base_url).hostname
-    return {host} if host else set()
 
 
 def _host(url: str) -> str | None:
@@ -75,7 +66,8 @@ def _evidence(
         try:
             ref = ledger.get(evidence_id).evidence_ref
         except ValueError:
-            continue  # an ungrounded id cites nothing
+            # An ungrounded id is a citation of nothing relevant: it counts against precision.
+            ref = f"missing://{evidence_id}"
         if ref not in cited_refs:
             cited_refs.append(ref)
     cited = [by_ref.get(ref) for ref in cited_refs]

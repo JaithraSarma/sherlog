@@ -16,7 +16,8 @@ def bootstrap_ci(values: Sequence[float], level: float = 0.95) -> tuple[float, f
     data = sorted(values)
     rng = random.Random(BOOTSTRAP_SEED)  # noqa: S311 -- statistics, not security
     n = len(data)
-    means = sorted(sum(rng.choices(data, k=n)) / n for _ in range(BOOTSTRAP_RESAMPLES))
+    # Rounded so float noise cannot push the mean of identical values outside them (3 x 0.7 sums to 2.09999).
+    means = sorted(round(sum(rng.choices(data, k=n)) / n, 12) for _ in range(BOOTSTRAP_RESAMPLES))
     tail = (1 - level) / 2
     low = means[int(tail * BOOTSTRAP_RESAMPLES)]
     high = means[int((1 - tail) * BOOTSTRAP_RESAMPLES) - 1]

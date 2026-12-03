@@ -4,6 +4,9 @@
 # kube_events alone shows a crash loop right after a rollout. Telling it apart from an app crash needs the
 # container's termination reason, which later tools provide.
 #
+# Open loop: when the pod-status tool (kube_describe) lands, add an expected evidence spec for the container's
+# `OOMKilled` termination reason and a fixture for it.
+#
 # Fixtures were produced by running the real kube_events handler over hand-written events modelled on Online
 # Boutique v0.10.2 on kind; they are not a recording from a live cluster.
 id: oomkill-cartservice

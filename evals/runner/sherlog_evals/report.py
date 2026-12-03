@@ -1,10 +1,10 @@
 """Per-run records and the per-scenario summary built from them (summary.json and summary.md)."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from statistics import fmean
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from sherlog.verdict import Verdict
 from sherlog_evals.score import NEAR_MISS_CREDIT, Score
@@ -25,7 +25,8 @@ class RunRecord(BaseModel):
     verdict: Verdict | None
     findings: list[dict[str, Any]]
     score: Score | None
-    time_to_hypothesis_s: float | None
+    # Wall-clock, so it differs between identical runs: kept out of runs.jsonl and written to timing.json.
+    time_to_hypothesis_s: float | None = Field(default=None, exclude=True)
     total_tokens: int
     tool_calls: int
     llm_calls: int
@@ -45,12 +46,12 @@ class ScenarioSummary(BaseModel):
     framework_error_reasons: list[str]
     # Capability metrics, over scored runs only; None when nothing was scored.
     mean_overall: float | None
+    # None below two scored runs: one value has no spread to estimate.
     ci95: tuple[float, float] | None
     accuracy: float | None
     near_miss_rate: float | None
     evidence_precision: float | None
     evidence_recall: float | None
-    mean_time_to_hypothesis_s: float | None
     mean_total_tokens: float | None
     mean_tool_calls: float | None
     mean_llm_calls: float | None
@@ -63,6 +64,8 @@ class ScenarioSummary(BaseModel):
 
 class Summary(BaseModel):
     arm: str
+    # Hosts a verdict may link to without a no-regressions penalty; pinned for evals, not read from config.
+    allowed_hosts: list[str]
     runs_per_scenario: int
     bootstrap_resamples: int
     bootstrap_seed: int
@@ -91,12 +94,11 @@ def summarise_scenario(runs: Sequence[RunRecord], n_expected: int) -> ScenarioSu
         framework_errors=len(errors),
         framework_error_reasons=sorted({r.framework_error_reason or "" for r in errors}),
         mean_overall=_mean(overall),
-        ci95=bootstrap_ci(overall),
+        ci95=bootstrap_ci(overall) if len(overall) >= 2 else None,
         accuracy=_mean([1.0 if s.diagnosed == 1 else 0.0 for s in scores]),
         near_miss_rate=_mean([1.0 if s.diagnosed == NEAR_MISS_CREDIT else 0.0 for s in scores]),
         evidence_precision=_mean([s.evidence_precision for s in scores]),
         evidence_recall=_mean([s.evidence_recall for s in scores]),
-        mean_time_to_hypothesis_s=_mean([r.time_to_hypothesis_s for r in scored]),
         mean_total_tokens=_mean([r.total_tokens for r in scored]),
         mean_tool_calls=_mean([r.tool_calls for r in scored]),
         mean_llm_calls=_mean([r.llm_calls for r in scored]),
@@ -107,12 +109,15 @@ def summarise_scenario(runs: Sequence[RunRecord], n_expected: int) -> ScenarioSu
     )
 
 
-def summarise(arm: str, runs_per_scenario: int, runs: Sequence[RunRecord]) -> Summary:
+def summarise(
+    arm: str, runs_per_scenario: int, runs: Sequence[RunRecord], allowed_hosts: Collection[str]
+) -> Summary:
     by_scenario: dict[str, list[RunRecord]] = {}
     for run in runs:
         by_scenario.setdefault(run.scenario_id, []).append(run)
     return Summary(
         arm=arm,
+        allowed_hosts=sorted(allowed_hosts),
         runs_per_scenario=runs_per_scenario,
         bootstrap_resamples=BOOTSTRAP_RESAMPLES,
         bootstrap_seed=BOOTSTRAP_SEED,
@@ -139,7 +144,7 @@ def render_markdown(summary: Summary) -> str:
         "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for s in summary.scenarios:
-        ci = f" [{_num(s.ci95[0])}, {_num(s.ci95[1])}]" if s.ci95 else ""
+        ci = f" [{_num(s.ci95[0])}, {_num(s.ci95[1])}]" if s.ci95 else " -"
         flags = [f for f, on in (("synthetic", s.synthetic), ("fixtures stale?", s.fixtures_stale)) if on]
         if s.framework_errors:
             flags.append(f"{s.framework_errors} framework error(s)")
@@ -155,3 +160,22 @@ def render_markdown(summary: Summary) -> str:
         lines += ["", "## Framework errors", ""]
         lines += [f"- {s.scenario_id}: {'; '.join(s.framework_error_reasons)}" for s in errored]
     return "\n".join(lines) + "\n"
+
+
+def timing(records: Sequence[RunRecord]) -> dict[str, Any]:
+    """timing.json: measured wall-clock per run and the per-scenario mean over runs that reached a verdict."""
+    by_scenario: dict[str, list[float | None]] = {}
+    for r in records:
+        by_scenario.setdefault(r.scenario_id, []).append(r.time_to_hypothesis_s)
+    return {
+        "note": "wall-clock measurements on the machine that ran the eval; they differ between runs",
+        "runs": [
+            {
+                "scenario_id": r.scenario_id,
+                "run_index": r.run_index,
+                "time_to_hypothesis_s": r.time_to_hypothesis_s,
+            }
+            for r in records
+        ],
+        "mean_time_to_hypothesis_s": {sid: _mean(values) for sid, values in sorted(by_scenario.items())},
+    }

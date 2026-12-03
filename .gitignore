@@ -19,6 +19,9 @@ node_modules/
 out/
 npm-debug.log*
 
+# Eval runs not meant for the leaderboard (committed results live in evals/results/<arm>/)
+evals/results/latest/
+
 # Local config and secrets
 .env
 .env.*

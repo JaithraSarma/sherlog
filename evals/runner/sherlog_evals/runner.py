@@ -5,9 +5,10 @@ derived from scenario id and run index, so the same run produces the same record
 same prompts byte for byte).
 """
 
+import json
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -20,14 +21,18 @@ from sherlog.tools.gateway import ToolGateway
 from sherlog.tools.recorder import Cassette, MemoryRecorder
 from sherlog.tools.registry import build_registry
 from sherlog.verdict import FindingsLedger, Verdict
-from sherlog_evals.report import RunRecord, Summary, render_markdown, summarise
+from sherlog_evals.report import RunRecord, Summary, render_markdown, summarise, timing
 from sherlog_evals.scenario import Scenario
-from sherlog_evals.score import allowed_hosts, score_run
+from sherlog_evals.score import score_run
 
 # Fixed namespace for uuid5 session ids; changing it changes every eval prompt.
 _SESSION_NAMESPACE = uuid.UUID("5f0c8a52-6a1e-4d8b-9a37-2b1d4c9e7f10")
 # The investigation is taken to start this long after the alert fired.
 _START_DELAY = timedelta(minutes=5)
+
+# The UI host verdicts may link to in evals. Pinned rather than read from `ui_base_url`, so an operator's
+# config cannot change scores.
+EVAL_ALLOWED_HOSTS = ("sherlog.example.com",)
 
 Timer = Callable[[], float]
 
@@ -68,6 +73,7 @@ async def run_scenario(
     settings: Settings,
     arm: Arm | None = None,
     timer: Timer = time.perf_counter,
+    allowed_hosts: Collection[str] = EVAL_ALLOWED_HOSTS,
 ) -> RunRecord:
     """One run of `arm` (default: the registered arm called `arm_name`) on `scenario`."""
     if arm is None:
@@ -106,7 +112,7 @@ async def run_scenario(
         findings=ledger.to_dict()["findings"],
         score=None
         if failed
-        else score_run(scenario.expected, output.verdict, ledger, recorder.records, allowed_hosts(settings)),
+        else score_run(scenario.expected, output.verdict, ledger, recorder.records, allowed_hosts),
         time_to_hypothesis_s=None if failed or output.verdict is None else elapsed,
         total_tokens=output.total_tokens,
         tool_calls=len(recorder.records),
@@ -127,20 +133,24 @@ async def run_arm(
     settings: Settings,
     arm: Arm | None = None,
     timer: Timer = time.perf_counter,
+    allowed_hosts: Collection[str] = EVAL_ALLOWED_HOSTS,
 ) -> Summary:
     """`runs` runs per scenario, one after another (every arm shares one provider's rate limits)."""
     records = [
-        await run_scenario(scenario, i, arm_name, settings=settings, arm=arm, timer=timer)
+        await run_scenario(
+            scenario, i, arm_name, settings=settings, arm=arm, timer=timer, allowed_hosts=allowed_hosts
+        )
         for scenario in scenarios
         for i in range(runs)
     ]
-    summary = summarise(arm_name, runs, records)
+    summary = summarise(arm_name, runs, records, allowed_hosts)
     write_results(out_dir, records, summary)
     return summary
 
 
 def write_results(out_dir: Path, records: Sequence[RunRecord], summary: Summary) -> None:
-    """runs.jsonl, summary.json and summary.md, with LF endings so committed results diff alike everywhere."""
+    """runs.jsonl, summary.json and summary.md, byte-stable across re-runs and written with LF endings so
+    committed results diff alike everywhere; measured timings go to timing.json."""
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "runs.jsonl").write_text(
         "".join(r.model_dump_json() + "\n" for r in records), encoding="utf-8", newline="\n"
@@ -149,4 +159,6 @@ def write_results(out_dir: Path, records: Sequence[RunRecord], summary: Summary)
         summary.model_dump_json(indent=2) + "\n", encoding="utf-8", newline="\n"
     )
     (out_dir / "summary.md").write_text(render_markdown(summary), encoding="utf-8", newline="\n")
-    return summary
+    (out_dir / "timing.json").write_text(
+        json.dumps(timing(records), indent=2) + "\n", encoding="utf-8", newline="\n"
+    )

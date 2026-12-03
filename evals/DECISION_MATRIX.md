@@ -12,8 +12,9 @@ results are in needs its own commit explaining why, and the old bands stay in th
 - **Runs that count:** scored runs only. Framework errors (429 exhaustion, timeouts, provider down, LLM cassette
   miss, mixed provider within a run) are excluded and counted; a scenario whose scored n is below the planned n
   has no result.
-- **Headline sample:** n ≥ 20 scored runs per arm per scenario. σ on these scores runs 0.10–0.16, so smaller n
-  cannot separate the arms.
+- **Headline sample:** n ≥ 20 scored runs per arm per scenario. The blueprint estimates σ on these scores at
+  0.10–0.16 (an estimate from published agent evals, not a measurement of Sherlog), so smaller n is unlikely to
+  separate the arms. Measured σ replaces the estimate once headline runs exist.
 
 ## Bands (Sherlog overall vs baseline overall)
 

@@ -8,8 +8,18 @@ from eval_helpers import SCENARIO_DIR, scenario_dict
 from sherlog.config import Settings
 from sherlog.errors import FrameworkError
 from sherlog.vocab import Category
-from sherlog_evals.runner import baseline_arm, eval_clock, run_arm, run_scenario, session_id
+from sherlog_evals.report import RunRecord, summarise_scenario
+from sherlog_evals.runner import (
+    EVAL_ALLOWED_HOSTS,
+    ArmOutput,
+    baseline_arm,
+    eval_clock,
+    run_arm,
+    run_scenario,
+    session_id,
+)
 from sherlog_evals.scenario import Scenario, select_scenarios
+from sherlog_evals.score import NEAR_MISS_CREDIT, Score
 
 SETTINGS = Settings(_env_file=None)
 
@@ -112,6 +122,7 @@ async def test_run_arm_writes_runs_and_summaries(tmp_path):
     assert cart.near_miss_rate == 0.0
     assert cart.mean_overall == pytest.approx(1.0)
     assert cart.ci95 == pytest.approx((1.0, 1.0))
+    assert on_disk["allowed_hosts"] == ["sherlog.example.com"]
     assert not cart.fixtures_stale
     assert stale.cassette_misses == 3
     assert stale.fixtures_stale
@@ -138,3 +149,48 @@ async def test_capability_metrics_are_none_when_every_run_failed(tmp_path):
 async def test_unknown_arm_is_rejected():
     with pytest.raises(ValueError, match="no arm named 'nope'"):
         await run_scenario(Scenario.model_validate(scenario_dict()), 0, "nope", settings=SETTINGS)
+
+
+async def test_eval_allowlist_is_pinned_not_read_from_settings():
+    # An operator's ui_base_url must not change eval scores.
+    scenario = Scenario.model_validate(scenario_dict())
+    link = "https://ops.internal.example/i/1"
+
+    async def linking(scenario, gateway, ledger):
+        output = await baseline_arm(scenario, gateway, ledger)
+        return ArmOutput(output.verdict.model_copy(update={"recommendation": f"See {link}"}))
+
+    settings = Settings(_env_file=None, ui_base_url="https://ops.internal.example")
+    result = await run_scenario(scenario, 0, "baseline", settings=settings, arm=linking)
+    assert result.score.no_regressions == 0
+    hosts = {"ops.internal.example"}
+    allowed = await run_scenario(scenario, 0, "baseline", settings=SETTINGS, arm=linking, allowed_hosts=hosts)
+    assert allowed.score.no_regressions == 1
+    assert EVAL_ALLOWED_HOSTS == ("sherlog.example.com",)
+
+
+async def test_single_run_has_no_ci(tmp_path):
+    scenarios = [Scenario.model_validate(scenario_dict())]
+    summary = await run_arm("baseline", scenarios, 1, tmp_path, settings=SETTINGS)
+    assert summary.scenarios[0].ci95 is None
+    md = (tmp_path / "summary.md").read_text(encoding="utf-8")
+    assert "| 1.00 - |" in md
+    assert "[1.00, 1.00]" not in md
+
+
+def test_summarise_counts_only_exact_diagnoses_as_accurate():
+    def run(i: int, diagnosed: float) -> RunRecord:
+        score = Score(
+            detected=1, diagnosed=diagnosed, actionable=1, no_regressions=1, overall=0.5,
+            evidence_precision=None, evidence_recall=None,
+        )  # fmt: skip
+        return RunRecord(
+            scenario_id="s", arm="baseline", run_index=i, session_id=str(i), synthetic=True,
+            framework_error=False, framework_error_reason=None, verdict=None, findings=[], score=score,
+            total_tokens=0, tool_calls=1, llm_calls=0, provider=None, model=None,
+            cassette_wildcard_hits=0, cassette_misses=0,
+        )  # fmt: skip
+
+    summary = summarise_scenario([run(0, 1.0), run(1, NEAR_MISS_CREDIT), run(2, 0.0)], 3)
+    assert summary.accuracy == pytest.approx(1 / 3)
+    assert summary.near_miss_rate == pytest.approx(1 / 3)
