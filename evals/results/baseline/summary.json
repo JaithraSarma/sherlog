@@ -1,5 +1,8 @@
 {
   "arm": "baseline",
+  "allowed_hosts": [
+    "sherlog.example.com"
+  ],
   "runs_per_scenario": 1,
   "bootstrap_resamples": 10000,
   "bootstrap_seed": 7,
@@ -13,15 +16,11 @@
       "framework_errors": 0,
       "framework_error_reasons": [],
       "mean_overall": 1.0,
-      "ci95": [
-        1.0,
-        1.0
-      ],
+      "ci95": null,
       "accuracy": 1.0,
       "near_miss_rate": 0.0,
       "evidence_precision": 1.0,
       "evidence_recall": 1.0,
-      "mean_time_to_hypothesis_s": 0.0054168999995454215,
       "mean_total_tokens": 0.0,
       "mean_tool_calls": 1.0,
       "mean_llm_calls": 0.0,
@@ -39,15 +38,11 @@
       "framework_errors": 0,
       "framework_error_reasons": [],
       "mean_overall": 0.7,
-      "ci95": [
-        0.7,
-        0.7
-      ],
+      "ci95": null,
       "accuracy": 0.0,
       "near_miss_rate": 0.0,
       "evidence_precision": 1.0,
       "evidence_recall": 1.0,
-      "mean_time_to_hypothesis_s": 0.0043599999989965,
       "mean_total_tokens": 0.0,
       "mean_tool_calls": 1.0,
       "mean_llm_calls": 0.0,

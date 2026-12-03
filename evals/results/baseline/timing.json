@@ -1,0 +1,19 @@
+{
+  "note": "wall-clock measurements on the machine that ran the eval; they differ between runs",
+  "runs": [
+    {
+      "scenario_id": "bad-image-tag-frontend",
+      "run_index": 0,
+      "time_to_hypothesis_s": 0.005816099997900892
+    },
+    {
+      "scenario_id": "oomkill-cartservice",
+      "run_index": 0,
+      "time_to_hypothesis_s": 0.004504099997575395
+    }
+  ],
+  "mean_time_to_hypothesis_s": {
+    "bad-image-tag-frontend": 0.005816099997900892,
+    "oomkill-cartservice": 0.004504099997575395
+  }
+}
