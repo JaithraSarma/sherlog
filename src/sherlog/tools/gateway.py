@@ -10,12 +10,13 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ValidationError
 
+from sherlog.clock import Clock, utc_now
 from sherlog.context.digest import cap_digest
 from sherlog.context.redact import redact
 from sherlog.context.sanitize import untrusted_field
 from sherlog.errors import FrameworkError, ToolError
 from sherlog.tools.recorder import Cassette, Recorder, ToolCallRecord, canonical_json
-from sherlog.tools.registry import Clock, Tool, ToolContext, utc_now
+from sherlog.tools.registry import Tool, ToolContext
 
 
 class ToolResult(BaseModel):

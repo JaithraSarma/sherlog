@@ -11,8 +11,8 @@ from collections import defaultdict, deque
 from datetime import datetime, timedelta
 from typing import Protocol
 
+from sherlog.clock import Clock, utc_now
 from sherlog.config import Settings
-from sherlog.tools.registry import Clock, utc_now
 
 WINDOW = timedelta(hours=24)
 

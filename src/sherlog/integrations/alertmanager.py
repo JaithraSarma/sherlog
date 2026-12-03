@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from sherlog.context.digest import join_capped
 from sherlog.context.sanitize import untrusted_field
-from sherlog.tools.kube import OBJECT_NAME, POD_SUFFIX, TEMPLATE_HASH
+from sherlog.k8s_names import OBJECT_NAME, POD_SUFFIX, TEMPLATE_HASH
 
 VALUE_MAX_CHARS = 160
 _KEY_MAX_CHARS = 64

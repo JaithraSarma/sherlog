@@ -1,7 +1,8 @@
 from datetime import UTC
 
+from sherlog.clock import utc_now
 from sherlog.config import Settings
-from sherlog.tools.registry import ToolContext, build_registry, utc_now
+from sherlog.tools.registry import ToolContext, build_registry
 
 
 def test_registry_is_keyed_by_tool_name():

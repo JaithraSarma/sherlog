@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sherlog.context.digest import join_capped
 from sherlog.context.sanitize import untrusted_field
 from sherlog.errors import FrameworkError
-from sherlog.tools.kube import OBJECT_NAME, Namespace, ObjectName
+from sherlog.k8s_names import OBJECT_NAME, Namespace, ObjectName
 
 if TYPE_CHECKING:
     from sherlog.tools.registry import ToolContext

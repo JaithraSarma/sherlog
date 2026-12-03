@@ -11,8 +11,9 @@ from pydantic import TypeAdapter, ValidationError
 
 from sherlog.config import Settings
 from sherlog.errors import FrameworkError, ToolError
+from sherlog.k8s_names import Namespace, ObjectName
 from sherlog.tools import kube
-from sherlog.tools.kube import Kube, Namespace, ObjectName, Workload
+from sherlog.tools.kube import Kube, Workload
 
 
 def make_kube(objects=(), replicasets=(), pods=()) -> tuple[Kube, FakeCore, FakeApps]:

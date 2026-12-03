@@ -5,19 +5,13 @@ Every tool is read-only by construction: handlers only list and read, and no wri
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel
 
+from sherlog.clock import Clock, utc_now
 from sherlog.config import Settings
 from sherlog.tools.kube import Kube
-
-Clock = Callable[[], datetime]
-
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 @dataclass(frozen=True)
