@@ -8,8 +8,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from sherlog.context.digest import join_capped
-from sherlog.context.redact import redact
-from sherlog.context.sanitize import whitelist_text
+from sherlog.context.sanitize import untrusted_field
 from sherlog.errors import FrameworkError
 from sherlog.tools.kube import OBJECT_NAME, Namespace, ObjectName
 
@@ -50,12 +49,12 @@ def _last_seen(ev: Any) -> datetime | None:
 
 
 def _reason(reason: str) -> str:
-    return reason if _REASON.fullmatch(reason) else whitelist_text(reason, _FIELD_MAX_CHARS)
+    return reason if _REASON.fullmatch(reason) else untrusted_field(reason, _FIELD_MAX_CHARS)
 
 
 def _object(kind: str, name: str) -> str:
-    safe_name = name if OBJECT_NAME.fullmatch(name) and len(name) <= 253 else whitelist_text(name, 160)
-    return f"{whitelist_text(kind, _FIELD_MAX_CHARS)}/{safe_name}"
+    safe_name = name if OBJECT_NAME.fullmatch(name) and len(name) <= 253 else untrusted_field(name, 160)
+    return f"{untrusted_field(kind, _FIELD_MAX_CHARS)}/{safe_name}"
 
 
 def _row(ev: Any, last: datetime) -> dict[str, Any]:
@@ -67,8 +66,8 @@ def _row(ev: Any, last: datetime) -> dict[str, Any]:
         "type": ev.type if ev.type in _EVENT_TYPES else "Other",
         "reason": _reason(ev.reason or ""),
         "object": _object(ref.kind or "", ref.name or ""),
-        # Event messages can carry attacker-chosen text (image names, probe output): redact, then whitelist.
-        "message": whitelist_text(redact(ev.message or ""), MESSAGE_MAX_CHARS),
+        # Event messages can carry attacker-chosen text (image names, probe output).
+        "message": untrusted_field(ev.message or "", MESSAGE_MAX_CHARS),
         "count": count,
         "first_seen": first.isoformat(),
         "last_seen": last.isoformat(),

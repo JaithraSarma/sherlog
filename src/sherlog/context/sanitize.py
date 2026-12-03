@@ -9,6 +9,8 @@ import re
 import unicodedata
 from collections.abc import Iterable
 
+from sherlog.context.redact import redact
+
 TRUNCATION_MARK = "..."
 _SESSION = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -144,6 +146,13 @@ def whitelist_text(text: str, max_len: int) -> str:
     cleaned = _WHITELIST_REJECT.sub(" ", clean_untrusted(text, max_len))
     # Re-run neutralisation: dropping a character can glue a role marker back together ("useré:" -> "user :").
     return _finish(cleaned, max_len)
+
+
+def untrusted_field(text: str, max_len: int) -> str:
+    """Redact, then `whitelist_text`: the one treatment for an attacker-influenced field bound for the
+    privileged loop. Redaction comes first because whitelisting drops and cuts characters, which can break up
+    a secret so the redactor no longer recognises it."""
+    return whitelist_text(redact(text), max_len)
 
 
 def find_urls(text: str) -> list[str]:

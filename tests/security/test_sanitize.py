@@ -13,6 +13,7 @@ from sherlog.context.sanitize import (
     clean_untrusted,
     find_urls,
     safe_for_slack,
+    untrusted_field,
     whitelist_text,
     wrap_untrusted,
 )
@@ -231,6 +232,20 @@ def test_whitelist_respects_max_len_after_expansion():
     out = whitelist_text("user:" * 40, 30)
     assert len(out) <= 30
     assert_inert(out)
+
+
+def test_untrusted_field_redacts_before_whitelisting():
+    # Whitelisting first would turn "token=" into "token " and cut the value loose from the key the redactor
+    # recognises it by; the secret would then survive.
+    secret = "s3cr3t-hunter2-value"
+    out = untrusted_field(f"failed: token={secret} <img>", 160)
+    assert secret not in out
+    assert "REDACTED" in out
+    assert WHITELIST.fullmatch(out)
+
+
+def test_untrusted_field_caps_length():
+    assert len(untrusted_field("x" * 500, 40)) <= 40
 
 
 # --- safe_for_slack ---

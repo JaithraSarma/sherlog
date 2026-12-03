@@ -12,7 +12,7 @@ from pydantic import BaseModel, ValidationError
 
 from sherlog.context.digest import cap_digest
 from sherlog.context.redact import redact
-from sherlog.context.sanitize import whitelist_text
+from sherlog.context.sanitize import untrusted_field
 from sherlog.errors import FrameworkError, ToolError
 from sherlog.tools.recorder import Cassette, Recorder, ToolCallRecord, canonical_json
 from sherlog.tools.registry import Clock, Tool, ToolContext, utc_now
@@ -38,10 +38,6 @@ _VALUE_MAX_CHARS = 160
 _REJECTED_ARGS_MAX_CHARS = 2000
 
 
-def _clean(text: str, max_chars: int) -> str:
-    return whitelist_text(redact(text), max_chars)
-
-
 def _rejected_args(raw: object) -> dict[str, str]:
     """Rejected input as it is recorded and returned: redacted, whitelisted and capped, because it is whatever
     the model (or an attacker steering it) sent, and it is shown to the model again."""
@@ -49,7 +45,10 @@ def _rejected_args(raw: object) -> dict[str, str]:
     kept: dict[str, str] = {}
     for key, value in items:
         text = value if isinstance(value, str) else canonical_json(value)
-        candidate = {**kept, _clean(str(key), _NAME_MAX_CHARS): _clean(text, _VALUE_MAX_CHARS)}
+        candidate = {
+            **kept,
+            untrusted_field(str(key), _NAME_MAX_CHARS): untrusted_field(text, _VALUE_MAX_CHARS),
+        }
         if len(canonical_json(candidate)) > _REJECTED_ARGS_MAX_CHARS:
             break
         kept = candidate
@@ -125,7 +124,7 @@ class ToolGateway:
         # Per gateway, so one investigation never sees another's data. Values are redacted data and expiry.
         self._cache: dict[str, tuple[datetime, dict[str, Any]]] = {}
 
-    async def call(self, name: str, raw_args: dict[str, Any]) -> ToolResult:
+    async def call(self, name: str, raw_args: object) -> ToolResult:
         """Run tool `name` with model- or code-supplied `raw_args`."""
         # Taken before any await, so concurrent calls still get distinct, ordered steps.
         step = self._next_step
@@ -134,7 +133,7 @@ class ToolGateway:
 
         tool = self.tools[name] if name in self.allowlist else None
         if tool is None:
-            safe_name = _clean(name, _NAME_MAX_CHARS)
+            safe_name = untrusted_field(name, _NAME_MAX_CHARS)
             return await self._error(
                 step, safe_name, _rejected_args(raw_args), started, f"tool {safe_name} is not allowed"
             )

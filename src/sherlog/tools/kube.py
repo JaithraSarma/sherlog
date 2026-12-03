@@ -98,7 +98,7 @@ class Kube:
             return await anyio.to_thread.run_sync(call, abandon_on_cancel=True)
         except ApiException as e:
             # Status 0 is the client's wrapping of a TLS failure, with the URL in `reason`.
-            status, reason = e.status, e.reason if e.status else "connection error"
+            status, reason = e.status, (e.reason if e.status else "connection error")
         except (urllib3.exceptions.HTTPError, OSError) as e:
             # Timeouts, refused connections, retries exhausted. The class name says which; the message holds
             # the URL.

@@ -1,5 +1,8 @@
+import threading
+import time
 import traceback
 
+import anyio
 import pytest
 import urllib3
 from fake_kube import FakeApps, FakeCore, daemonset, deployment, pod, replicaset, statefulset
@@ -129,6 +132,26 @@ async def test_other_api_failures_are_framework_errors():
     apps.error = ApiException(status=500, reason="Internal Server Error")
     with pytest.raises(FrameworkError, match="500 Internal Server Error"):
         await k.resolve_workload("shop", "cart")
+
+
+async def test_cancelling_a_call_does_not_wait_for_the_blocked_thread():
+    release = threading.Event()
+
+    class BlockingCore(FakeCore):
+        def list_namespaced_event(self, namespace, *, _request_timeout):
+            release.wait(timeout=10)
+            return super().list_namespaced_event(namespace, _request_timeout=_request_timeout)
+
+    k = Kube(BlockingCore(), FakeApps(), timeout=(5.0, 20.0))
+    started = time.monotonic()
+    try:
+        with anyio.move_on_after(0.2) as scope:
+            await k.list_events("shop")
+        assert scope.cancelled_caught
+        assert time.monotonic() - started < 2
+    finally:
+        # Lets the abandoned thread finish instead of lingering until its own timeout.
+        release.set()
 
 
 def test_from_environment_prefers_in_cluster_config(monkeypatch):

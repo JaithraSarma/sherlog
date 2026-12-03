@@ -271,3 +271,12 @@ async def test_untrusted_event_fields_are_constrained():
     assert len(odd_type["reason"]) <= 64
     odd_object = rows[-1]["object"]
     assert "<" not in odd_object and "system:" not in odd_object
+
+
+async def test_reason_kind_and_object_name_are_redacted():
+    secret = "hunter2-very-secret"
+    ctx = make_ctx([event(f"Pod token={secret}", f"x password={secret}", f"bad password={secret}", ago(1))])
+    row = (await run(ctx, namespace="shop"))["events"][0]
+    assert secret not in row["reason"]
+    assert secret not in row["object"]
+    assert "REDACTED" in row["reason"] and row["object"].count("REDACTED") == 2
