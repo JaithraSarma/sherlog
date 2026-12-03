@@ -27,6 +27,7 @@ class Category(StrEnum):
     CODE_REGRESSION = "code-regression"
     TLS_CERTIFICATE = "tls-certificate"
     EXTERNAL_RATE_LIMIT = "external-rate-limit"
+    # A Kubernetes ResourceQuota (capacity family); an external API quota is EXTERNAL_RATE_LIMIT.
     QUOTA_EXCEEDED = "quota-exceeded"
     SCHEDULING_FAILURE = "scheduling-failure"
     UNKNOWN = "unknown"

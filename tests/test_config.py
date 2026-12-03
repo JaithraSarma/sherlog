@@ -4,7 +4,15 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from sherlog.config import SECRET_FIELDS, ModelLimits, Settings, read_secret_file
+from sherlog.config import (
+    BUILTIN_MODEL_LIMITS,
+    DEFAULT_PROVIDERS,
+    SECRET_FIELDS,
+    ModelLimits,
+    ProviderConfig,
+    Settings,
+    read_secret_file,
+)
 
 
 def make_settings(**kwargs) -> Settings:
@@ -156,3 +164,97 @@ def test_list_settings_from_env(monkeypatch):
 def test_invalid_values_rejected(overrides):
     with pytest.raises(ValidationError):
         make_settings(**overrides)
+
+
+BUDGET_FIELDS = [
+    "max_tool_calls",
+    "max_llm_calls",
+    "max_tokens_per_investigation",
+    "max_wall_clock_s",
+    "prompt_token_limit",
+    "max_completion_tokens",
+    "coalesce_window_s",
+    "retention_days",
+]
+
+
+@pytest.mark.parametrize("field", BUDGET_FIELDS)
+@pytest.mark.parametrize("value", [0, -1])
+def test_budget_fields_must_be_positive(field, value):
+    with pytest.raises(ValidationError, match=field):
+        make_settings(**{field: value})
+
+
+def groq_provider(**overrides) -> ProviderConfig:
+    fields = {
+        "name": "groq",
+        "base_url": "https://api.groq.com/openai/v1",
+        "reasoning_model": "openai/gpt-oss-120b",
+        "triage_model": "openai/gpt-oss-20b",
+    }
+    fields.update(overrides)
+    return ProviderConfig(**fields)
+
+
+def test_provider_api_key_from_env_var(monkeypatch):
+    monkeypatch.setenv("SHERLOG_GROQ_API_KEY", "gsk_from_env")
+    assert groq_provider().api_key().get_secret_value() == "gsk_from_env"
+
+
+def test_provider_api_key_env_var_uses_upper_case_name(monkeypatch):
+    monkeypatch.setenv("SHERLOG_OPENROUTER_API_KEY", "sk-or-from-env")
+    provider = groq_provider(name="openrouter", base_url="https://openrouter.ai/api/v1")
+    assert provider.api_key().get_secret_value() == "sk-or-from-env"
+
+
+def test_provider_api_key_file_wins_over_env_var(tmp_path: Path, monkeypatch):
+    key = tmp_path / "groq"
+    key.write_text("gsk_from_file\n", encoding="utf-8")
+    monkeypatch.setenv("SHERLOG_GROQ_API_KEY", "gsk_from_env")
+    assert groq_provider(api_key_file=key).api_key().get_secret_value() == "gsk_from_file"
+
+
+def test_provider_empty_env_var_means_no_key(monkeypatch):
+    # Matches env_ignore_empty for the other settings: a blank line copied from .env.example is "unset".
+    monkeypatch.setenv("SHERLOG_GROQ_API_KEY", "")
+    assert groq_provider().api_key() is None
+
+
+def test_env_example_documents_provider_keys():
+    example = (Path(__file__).parent.parent / ".env.example").read_text(encoding="utf-8")
+    for provider in DEFAULT_PROVIDERS:
+        name = provider.name.upper()
+        assert f"\nSHERLOG_{name}_API_KEY=\n" in example
+        assert f"\nSHERLOG_{name}_API_KEY_FILE=\n" not in example
+
+
+@pytest.mark.parametrize("model", ["openai/gpt-oss-120b", "openai/gpt-oss-20b"])
+def test_groq_models_default_to_free_tier_limits(model):
+    assert make_settings().limits_for(model) == ModelLimits(rpm=30, tpm=8000, tpd=200000)
+
+
+@pytest.mark.parametrize("model", ["openai/gpt-oss-120b:free", "openai/gpt-oss-20b:free"])
+def test_openrouter_free_models_default_to_20_rpm(model):
+    assert make_settings().limits_for(model).rpm == 20
+
+
+def test_ollama_model_is_effectively_unthrottled():
+    limits = make_settings().limits_for("gpt-oss:20b")
+    assert limits.rpm >= 1000
+    assert limits.tpm >= 1_000_000
+
+
+def test_every_default_provider_model_has_builtin_limits():
+    for provider in DEFAULT_PROVIDERS:
+        assert provider.reasoning_model in BUILTIN_MODEL_LIMITS
+        assert provider.triage_model in BUILTIN_MODEL_LIMITS
+
+
+def test_model_limits_override_beats_builtin():
+    s = make_settings(model_limits={"gpt-oss:20b": {"rpm": 5, "tpm": 100, "tpd": 1000}})
+    assert s.limits_for("gpt-oss:20b") == ModelLimits(rpm=5, tpm=100, tpd=1000)
+    assert s.limits_for("openai/gpt-oss-20b:free").rpm == 20
+
+
+def test_unknown_model_falls_back_to_default_limits():
+    assert make_settings().limits_for("some/other-model") == ModelLimits()

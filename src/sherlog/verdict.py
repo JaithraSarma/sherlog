@@ -17,10 +17,21 @@ class Finding(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     id: str = Field(pattern=FINDING_ID)
-    claim: str = Field(max_length=300)
+    claim: str = Field(min_length=1, max_length=300)
     evidence_ref: str = Field(pattern=EVIDENCE_REF)
     retracted_by: str | None = Field(default=None, pattern=FINDING_ID)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+def _number(finding_id: str) -> int:
+    return int(finding_id.removeprefix("f_"))
+
+
+def _check_retraction_order(finding_id: str, by_finding_id: str) -> None:
+    # A retraction must be grounded in evidence gathered after the claim it overturns; otherwise an
+    # early finding could silently invalidate later evidence the verdict relies on.
+    if _number(by_finding_id) <= _number(finding_id):
+        raise ValueError(f"{finding_id} can only be retracted by a later finding, not {by_finding_id}")
 
 
 class FindingsLedger:
@@ -47,6 +58,7 @@ class FindingsLedger:
             raise ValueError(f"finding {finding_id} cannot retract itself")
         target = self.get(finding_id)
         by = self.get(by_finding_id)
+        _check_retraction_order(finding_id, by_finding_id)
         if target.retracted_by is not None:
             raise ValueError(f"finding {finding_id} already retracted by {target.retracted_by}")
         if by.retracted_by is not None:
@@ -70,7 +82,13 @@ class FindingsLedger:
             if finding.id in ledger._findings:
                 raise ValueError(f"duplicate finding id {finding.id} in checkpoint")
             ledger._findings[finding.id] = finding
-        highest = max((int(fid.removeprefix("f_")) for fid in ledger._findings), default=0)
+        for finding in ledger._findings.values():
+            if finding.retracted_by is None:
+                continue
+            if finding.retracted_by not in ledger._findings:
+                raise ValueError(f"finding {finding.id} retracted by unknown finding {finding.retracted_by}")
+            _check_retraction_order(finding.id, finding.retracted_by)
+        highest = max((_number(fid) for fid in ledger._findings), default=0)
         if data["next_id"] <= highest:
             raise ValueError(f"next_id {data['next_id']} would reuse f_{data['next_id']}")
         ledger._next_id = data["next_id"]
@@ -104,6 +122,11 @@ class Verdict(BaseModel):
                 continue
             if finding.retracted_by is not None:
                 problems.append(f"evidence id {evidence_id} was retracted by {finding.retracted_by}")
+        seen_secondary: set[Category] = set()
+        for category in self.secondary_categories:
+            if category in seen_secondary:
+                problems.append(f"secondary category {category} listed more than once")
+            seen_secondary.add(category)
         if self.primary_category in self.secondary_categories:
             problems.append(f"primary category {self.primary_category} repeated in secondary_categories")
         return problems

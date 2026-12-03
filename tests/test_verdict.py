@@ -251,3 +251,42 @@ def test_primary_repeated_in_secondary_is_a_problem():
 def test_problems_accumulate():
     problems = make_verdict(evidence_ids=["f_1", "f_2"]).validate_against(FindingsLedger())
     assert len(problems) == 2
+
+
+# --- Ledger and verdict contract tightening ---
+
+
+def test_add_rejects_empty_claim():
+    with pytest.raises(ValidationError):
+        FindingsLedger().add("", REF)
+
+
+def test_earlier_finding_cannot_retract_a_later_one():
+    ledger = FindingsLedger()
+    ledger.add("a", REF)
+    ledger.add("b", REF)
+    with pytest.raises(ValueError, match="later"):
+        ledger.retract("f_2", by_finding_id="f_1")
+    assert ledger.get("f_2").retracted_by is None
+
+
+def test_from_dict_rejects_retraction_by_unknown_finding():
+    finding = Finding(id="f_1", claim="a", evidence_ref=REF, retracted_by="f_5").model_dump(mode="json")
+    with pytest.raises(ValueError, match="f_5"):
+        FindingsLedger.from_dict({"next_id": 2, "findings": [finding]})
+
+
+def test_from_dict_rejects_retraction_by_earlier_finding():
+    first = Finding(id="f_1", claim="a", evidence_ref=REF).model_dump(mode="json")
+    second = Finding(id="f_2", claim="b", evidence_ref=REF, retracted_by="f_1").model_dump(mode="json")
+    with pytest.raises(ValueError, match="later"):
+        FindingsLedger.from_dict({"next_id": 3, "findings": [first, second]})
+
+
+def test_duplicate_secondary_category_is_a_problem():
+    ledger = FindingsLedger()
+    ledger.add("a", REF)
+    problems = make_verdict(
+        secondary_categories=[Category.CPU_THROTTLING, Category.CPU_THROTTLING]
+    ).validate_against(ledger)
+    assert problems == ["secondary category cpu-throttling listed more than once"]

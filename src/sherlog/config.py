@@ -4,6 +4,7 @@ Every secret `x` also has an `x_file` setting naming a file to read it from, bec
 Secrets are mounted as files and env vars leak into `kubectl describe` and crash dumps.
 """
 
+import os
 from pathlib import Path
 from typing import Literal, Self
 
@@ -39,7 +40,15 @@ class ProviderConfig(BaseModel):
     triage_model: str
 
     def api_key(self) -> SecretStr | None:
-        return None if self.api_key_file is None else read_secret_file(self.api_key_file)
+        """The key from `api_key_file`, else `SHERLOG_<NAME>_API_KEY`, else None (e.g. local Ollama).
+
+        The env var fallback lets operators add a key without restating the whole provider JSON. It is read
+        from the process environment, not `.env`; locally use `uv run --env-file .env ...`.
+        """
+        if self.api_key_file is not None:
+            return read_secret_file(self.api_key_file)
+        value = os.environ.get(f"SHERLOG_{self.name.upper()}_API_KEY")
+        return SecretStr(value) if value else None
 
 
 class ModelLimits(BaseModel):
@@ -49,6 +58,22 @@ class ModelLimits(BaseModel):
     tpm: int = Field(default=8000, gt=0)
     tpd: int = Field(default=200000, gt=0)
 
+
+# No limiter should ever block a local model; these only keep the arithmetic finite.
+_UNTHROTTLED = ModelLimits(rpm=100_000, tpm=100_000_000, tpd=10_000_000_000)
+# OpenRouter `:free` models allow 20 RPM and 50 requests/day with no published token caps. ModelLimits has
+# no daily request cap, so the 50 RPD is documented in docs/models.md and is not enforced in code.
+_OPENROUTER_FREE = ModelLimits(rpm=20, tpm=_UNTHROTTLED.tpm, tpd=_UNTHROTTLED.tpd)
+_GROQ_FREE = ModelLimits(rpm=30, tpm=8000, tpd=200000)
+
+# Consulted after the operator's `model_limits` overrides and before `default_model_limits`.
+BUILTIN_MODEL_LIMITS: dict[str, ModelLimits] = {
+    "openai/gpt-oss-120b": _GROQ_FREE,
+    "openai/gpt-oss-20b": _GROQ_FREE,
+    "openai/gpt-oss-120b:free": _OPENROUTER_FREE,
+    "openai/gpt-oss-20b:free": _OPENROUTER_FREE,
+    "gpt-oss:20b": _UNTHROTTLED,
+}
 
 DEFAULT_PROVIDERS = [
     ProviderConfig(
@@ -84,17 +109,17 @@ class Settings(BaseSettings):
     # LLM: providers are tried in order at investigation start, then pinned for the whole run.
     llm_providers: list[ProviderConfig] = Field(default=DEFAULT_PROVIDERS, min_length=1)
     reasoning_effort: Literal["low", "medium", "high"] = "low"
-    max_completion_tokens: int = 1200
-    prompt_token_limit: int = 4500
+    max_completion_tokens: int = Field(default=1200, gt=0)
+    prompt_token_limit: int = Field(default=4500, gt=0)
     seed: int = 7
     default_model_limits: ModelLimits = ModelLimits()
     model_limits: dict[str, ModelLimits] = {}
 
     # Per-investigation budgets.
-    max_tool_calls: int = 15
-    max_llm_calls: int = 12
-    max_tokens_per_investigation: int = 25000
-    max_wall_clock_s: int = 900
+    max_tool_calls: int = Field(default=15, gt=0)
+    max_llm_calls: int = Field(default=12, gt=0)
+    max_tokens_per_investigation: int = Field(default=25000, gt=0)
+    max_wall_clock_s: int = Field(default=900, gt=0)
     # Daily breaker trips at this fraction of a model's TPD (rolling 24 h).
     breaker_ratio: float = Field(default=0.8, gt=0, le=1)
 
@@ -125,8 +150,8 @@ class Settings(BaseSettings):
     cf_api_token: SecretStr | None = None
     cf_api_token_file: Path | None = None
 
-    coalesce_window_s: int = 600
-    retention_days: int = 14
+    coalesce_window_s: int = Field(default=600, gt=0)
+    retention_days: int = Field(default=14, gt=0)
     # Keep at 1: every worker shares the same per-model TPM, so more workers only queue on the limiter.
     worker_concurrency: int = Field(default=1, ge=1)
 
@@ -142,4 +167,6 @@ class Settings(BaseSettings):
         return self
 
     def limits_for(self, model: str) -> ModelLimits:
-        return self.model_limits.get(model, self.default_model_limits)
+        if model in self.model_limits:
+            return self.model_limits[model]
+        return BUILTIN_MODEL_LIMITS.get(model, self.default_model_limits)
