@@ -7,12 +7,21 @@ license = "Apache-2.0"
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "anyio>=4.16.0",
+    "fastapi>=0.165.1",
+    "httpx>=0.29.0",
     "kubernetes>=37.0.3",
     "mcp>=2.3.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.45.3",
+    "opentelemetry-sdk>=1.45.3",
+    "prometheus-client>=0.26.0",
+    "psycopg-pool>=3.3.3",
+    "psycopg[binary]>=3.3.9",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.3",
     "pyyaml>=6.0.4",
+    "slowapi>=0.1.10",
     "urllib3>=2.8.0",
+    "uvicorn>=0.55.0",
 ]
 
 [project.scripts]
@@ -64,5 +73,6 @@ dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
     "pytest-cov>=7.1.0",
+    "respx>=0.23.1",
     "ruff>=0.17.6",
 ]
