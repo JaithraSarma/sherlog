@@ -12,6 +12,7 @@ from kubernetes.client.exceptions import ApiException
 from mcp import Client
 
 from sherlog.config import Settings
+from sherlog.store.recorder_pg import PgRecorder
 from sherlog.tools import mcp_server
 from sherlog.tools.gateway import ToolGateway
 from sherlog.tools.kube import Kube
@@ -139,3 +140,44 @@ def test_default_gateway_records_in_memory_with_every_registered_tool(monkeypatc
     assert isinstance(gateway.recorder, MemoryRecorder)
     assert gateway.recorder.max_records == 1000
     assert gateway.investigation_id.startswith("mcp-")
+
+
+def test_default_gateway_records_to_the_given_recorder(monkeypatch):
+    monkeypatch.setattr(
+        mcp_server.Kube,
+        "from_environment",
+        classmethod(lambda cls, settings: cls(FakeCore(), FakeApps(), timeout=(5.0, 20.0))),
+    )
+    recorder = MemoryRecorder()
+    gateway, _ = mcp_server.default_gateway(Settings(_env_file=None), recorder)
+    assert gateway.recorder is recorder
+
+
+@pytest.fixture
+def served(monkeypatch):
+    """What `serve` would hand to the stdio loop, without touching stdin/stdout or a cluster."""
+    monkeypatch.setattr(
+        mcp_server.Kube,
+        "from_environment",
+        classmethod(lambda cls, settings: cls(FakeCore(), FakeApps(), timeout=(5.0, 20.0))),
+    )
+    seen = []
+
+    async def capture(gateway, tools):
+        seen.append(gateway)
+
+    monkeypatch.setattr(mcp_server, "_serve_stdio", capture)
+    return seen
+
+
+async def test_serve_records_in_memory_without_a_database(served):
+    await mcp_server.serve(Settings(_env_file=None))
+    assert isinstance(served[0].recorder, MemoryRecorder)
+
+
+@pytest.mark.pg
+async def test_serve_records_to_postgres_when_a_database_is_configured(served, pg_url):
+    await mcp_server.serve(Settings(_env_file=None, database_url=pg_url))
+    assert isinstance(served[0].recorder, PgRecorder)
+    # The pool is closed once the client disconnects.
+    assert served[0].recorder.pool.closed

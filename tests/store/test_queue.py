@@ -56,6 +56,20 @@ def test_dedup_key_label_values_cannot_forge_a_separator():
     assert dedup_key(forged) != dedup_key(alert(namespace="shop", pod="cart"))
 
 
+def test_dedup_key_is_redacted():
+    leaky = alert(pod=None).model_copy(
+        update={"labels": {"namespace": "shop", "alertname": "DbDown password=hunter2-not-a-token"}}
+    )
+    assert "hunter2" not in dedup_key(leaky)
+
+
+def test_dedup_key_hashes_oversized_label_values():
+    huge = alert(pod=None).model_copy(update={"labels": {"namespace": "shop", "alertname": "A" * 500}})
+    key = dedup_key(huge)
+    namespace, _, target = key.partition("|")
+    assert namespace == "shop" and target.startswith("sha256:") and len(target) == 71
+
+
 # --- Postgres ---
 
 pg = pytest.mark.pg

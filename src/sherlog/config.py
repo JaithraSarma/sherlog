@@ -16,6 +16,7 @@ SECRET_FIELDS = (
     "alertmanager_token",
     "slack_signing_secret",
     "slack_bot_token",
+    "user_hash_salt",
     "api_read_token",
     "github_token",
     "cf_api_token",
@@ -137,6 +138,10 @@ class Settings(BaseSettings):
     slack_bot_token_file: Path | None = None
     # Fixed by the operator; the model never chooses where messages go.
     slack_channel: str | None = None
+    # Key for the HMAC that stands in for Slack user ids in stored feedback. Any long random string; changing
+    # it only stops matching new votes to old ones.
+    user_hash_salt: SecretStr | None = None
+    user_hash_salt_file: Path | None = None
 
     ui_base_url: str | None = None
     api_read_token: SecretStr | None = None
@@ -163,6 +168,8 @@ class Settings(BaseSettings):
     retention_days: int = Field(default=14, gt=0)
     # Keep at 1: every worker shares the same per-model TPM, so more workers only queue on the limiter.
     worker_concurrency: int = Field(default=1, ge=1)
+    # The worker serves its own /metrics here (the API serves its own on its port); 0 turns it off.
+    worker_metrics_port: int = Field(default=9464, ge=0, le=65535)
 
     @model_validator(mode="before")
     @classmethod

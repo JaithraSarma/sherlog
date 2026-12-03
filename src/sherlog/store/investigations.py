@@ -122,7 +122,7 @@ async def record_feedback(
     return True
 
 
-async def ping(pool: Pool) -> None:
-    """Round-trip to the database; raises if it is unreachable."""
-    async with pool.connection() as conn:
+async def ping(pool: Pool, wait_s: float | None = None) -> None:
+    """Round-trip to the database; raises a `psycopg.Error` if no connection is free within `wait_s`."""
+    async with pool.connection(timeout=wait_s) as conn:
         await conn.execute("SELECT 1")

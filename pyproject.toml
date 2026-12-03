@@ -25,6 +25,7 @@ dependencies = [
 ]
 
 [project.scripts]
+sherlog = "sherlog.cli:main"
 sherlog-eval = "sherlog_evals.cli:main"
 
 # hatchling rather than uv_build: the eval runner lives outside src/ (evals/runner/sherlog_evals) and uv_build

@@ -17,9 +17,11 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
 from sherlog.config import Settings
+from sherlog.store.db import database_url, event_loop, open_pool
+from sherlog.store.recorder_pg import PgRecorder
 from sherlog.tools.gateway import ToolGateway
 from sherlog.tools.kube import Kube
-from sherlog.tools.recorder import MemoryRecorder
+from sherlog.tools.recorder import MemoryRecorder, Recorder
 from sherlog.tools.registry import Tool, ToolContext, build_registry
 
 # The MCP revision this server is written and contract-tested against (handshake era).
@@ -67,25 +69,37 @@ def build_server(gateway: ToolGateway, tools: Mapping[str, Tool]) -> Server:
     return Server("sherlog", version=version("sherlog"), on_list_tools=list_tools, on_call_tool=call_tool)
 
 
-def default_gateway(settings: Settings) -> tuple[ToolGateway, dict[str, Tool]]:
-    """A live gateway over every registered tool, recording in memory, with no triage model."""
-    # TODO(Task 5): record to Postgres when a database is configured, once the Postgres recorder exists. Until
-    # then the newest 1,000 calls are kept, so a long-lived server cannot grow without bound.
+def default_gateway(
+    settings: Settings, recorder: Recorder | None = None
+) -> tuple[ToolGateway, dict[str, Tool]]:
+    """A live gateway over every registered tool with no triage model, recording to `recorder`, else in
+    memory (the newest 1,000 calls, so a long-lived server cannot grow without bound)."""
     tools = build_registry(settings)
     ctx = ToolContext(settings=settings, kube=Kube.from_environment(settings))
-    gateway = ToolGateway(
-        tools, list(tools), MemoryRecorder(max_records=1000), f"mcp-{uuid.uuid4().hex}", ctx=ctx
-    )
+    recorder = recorder if recorder is not None else MemoryRecorder(max_records=1000)
+    gateway = ToolGateway(tools, list(tools), recorder, f"mcp-{uuid.uuid4().hex}", ctx=ctx)
     return gateway, tools
 
 
-async def serve(settings: Settings) -> None:
-    """Serve MCP on stdin/stdout until the client disconnects."""
-    gateway, tools = default_gateway(settings)
+async def _serve_stdio(gateway: ToolGateway, tools: Mapping[str, Tool]) -> None:
     server = build_server(gateway, tools)
     async with stdio_server() as (read_stream, write_stream):
         await server.run(read_stream, write_stream, server.create_initialization_options())
 
 
-def main() -> None:
-    anyio.run(serve, Settings())
+async def serve(settings: Settings) -> None:
+    """Serve MCP on stdin/stdout until the client disconnects, recording calls to Postgres when a database
+    is configured (under the session id `mcp-<hex>`)."""
+    if settings.database_url is None:
+        await _serve_stdio(*default_gateway(settings))
+        return
+    pool = await open_pool(database_url(settings))
+    try:
+        await _serve_stdio(*default_gateway(settings, PgRecorder(pool)))
+    finally:
+        await pool.close()
+
+
+def main(settings: Settings) -> None:
+    """`sherlog mcp`."""
+    anyio.run(serve, settings, backend_options={"loop_factory": event_loop})

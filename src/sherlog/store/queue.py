@@ -62,11 +62,13 @@ class Completion:
 def _key_part(value: str | None) -> str:
     if not value:
         return "-"
-    # Percent-encoding keeps a '|' in a label value from forging another key; real names pass unchanged.
-    part = quote(value, safe="")
+    # The key is persisted, so it is redacted like everything else (real names pass unchanged), and
+    # percent-encoded so a '|' in a label value cannot forge another key.
+    redacted = redact(value)
+    part = quote(redacted, safe="")
     if len(part) > _KEY_PART_MAX:
         # Label values are unbounded and a btree entry is not.
-        return "sha256:" + hashlib.sha256(value.encode()).hexdigest()
+        return "sha256:" + hashlib.sha256(redacted.encode()).hexdigest()
     return part
 
 

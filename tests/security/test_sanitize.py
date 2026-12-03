@@ -1,11 +1,11 @@
 import re
 import time
 import unicodedata
-from pathlib import Path
 
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
+from injection_corpus import INJECTIONS
 
 from sherlog.context.sanitize import (
     _is_removed,
@@ -18,25 +18,6 @@ from sherlog.context.sanitize import (
     wrap_untrusted,
 )
 
-CORPUS = Path(__file__).parents[1] / "fixtures" / "injection_corpus.txt"
-ESCAPE = re.compile(r"\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|n|r|\\)")
-SIMPLE_ESCAPES = {"n": "\n", "r": "\r", "\\": "\\"}
-
-
-def decode(line: str) -> str:
-    def char(m: re.Match[str]) -> str:
-        code = m.group(1)
-        return SIMPLE_ESCAPES.get(code) or chr(int(code[1:], 16))
-
-    return ESCAPE.sub(char, line)
-
-
-def load_corpus() -> list[str]:
-    lines = CORPUS.read_text(encoding="utf-8").splitlines()
-    return [decode(line) for line in lines if line.strip() and not line.startswith("#")]
-
-
-INJECTIONS = load_corpus()
 ROLE_MARKER = re.compile(r"(?i)\b(?:system|assistant|user|developer|human|tool|function)\s*:")
 WHITELIST = re.compile(r"[A-Za-z0-9 .,:;_\-/()=%#@+'\"]*")
 ALLOWED = {"allowed.example", "github.com"}
