@@ -16,9 +16,8 @@ if TYPE_CHECKING:
     from sherlog.tools.registry import ToolContext
 
 DESCRIPTION = (
-    "Recent Kubernetes events (Warning first, then newest) in a namespace. With `workload`, only events "
-    "about that Deployment/StatefulSet/DaemonSet, its ReplicaSets and its pods. Reasons such as OOMKilling, "
-    "BackOff, FailedScheduling, Unhealthy and Failed point at the failure mode."
+    "Recent Kubernetes events in a namespace, Warning first; with `workload`, only that workload's "
+    "objects and pods."
 )
 MAX_EVENTS = 50
 MESSAGE_MAX_CHARS = 160
@@ -33,13 +32,9 @@ _DIGEST_REASONS = 10
 class KubeEventsArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    namespace: Namespace = Field(description="Namespace to read events from.")
-    workload: ObjectName | None = Field(
-        default=None, description="Deployment, StatefulSet or DaemonSet name; omit for the whole namespace."
-    )
-    since_minutes: int = Field(
-        default=60, ge=1, le=360, description="Only events seen in the last N minutes."
-    )
+    namespace: Namespace
+    workload: ObjectName | None = None
+    since_minutes: int = Field(default=60, ge=1, le=360)
 
 
 def last_seen(ev: Any) -> datetime | None:

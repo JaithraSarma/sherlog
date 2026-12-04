@@ -1,4 +1,5 @@
-"""Read-only GitHub client: recent deployments and completed workflow runs of the configured repos.
+"""Read-only GitHub client: recent deployments of the configured repos, and successful runs of the
+workflows named as deploy workflows (CI, lint and scheduled runs ship nothing, so they are not changes).
 
 Only GET requests, and the token (optional; anonymous access covers public repos at a lower rate limit) is
 sent only to api.github.com. Commit messages, workflow names, refs and descriptions are written by whoever
@@ -59,7 +60,9 @@ def _text(value: object) -> str:
 def _refusal(repo: str, response: httpx.Response) -> ToolError:
     status = response.status_code
     prefix = f"github {repo}: HTTP {status}"
-    if status == 429 or (status == 403 and response.headers.get("x-ratelimit-remaining") == "0"):
+    # A 403 with retry-after is GitHub's secondary rate limit, not a permission problem.
+    limited = response.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in response.headers
+    if status == 429 or (status == 403 and limited):
         reset = response.headers.get("x-ratelimit-reset", "")
         if reset.isdigit():
             until = datetime.fromtimestamp(int(reset), UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -71,6 +74,15 @@ def _refusal(repo: str, response: httpx.Response) -> ToolError:
         404: "not found or not visible to the token",
     }
     return ToolError(f"{prefix} {reasons[status]}" if status in reasons else prefix)
+
+
+def _ships(run: dict[str, Any], deploy_workflows: frozenset[str]) -> bool:
+    """Whether a workflow run deployed something: a named deploy workflow that succeeded, not on a schedule
+    or for a pull request."""
+    event = _text(run["event"])
+    if event == "schedule" or event.startswith("pull_request") or run.get("conclusion") != "success":
+        return False
+    return _text(run.get("path")).rsplit("/", 1)[-1] in deploy_workflows
 
 
 class GitHubClient:
@@ -93,39 +105,42 @@ class GitHubClient:
         else:
             failure = None
         if failure is not None:
-            raise FrameworkError(f"github request failed: {failure}")
+            raise FrameworkError(f"github {repo}: request failed: {failure}")
         if response.status_code >= 500:
-            raise FrameworkError(f"github returned HTTP {response.status_code}")
+            raise FrameworkError(f"github {repo}: HTTP {response.status_code}")
         if response.status_code >= 400:
             raise _refusal(repo, response)
         try:
             return response.json()
         except ValueError:
-            raise FrameworkError("github response is not JSON") from None
+            raise FrameworkError(f"github {repo}: response is not JSON") from None
 
-    async def recent_changes(self, repo: str, since: datetime) -> list[GitHubChange]:
-        """Deployments created and workflow runs completed at or after `since`, newest first. Runs for pull
-        requests are left out: they test a change, they do not ship it."""
+    async def recent_changes(
+        self, repo: str, since: datetime, *, deploy_workflows: frozenset[str] = frozenset()
+    ) -> list[GitHubChange]:
+        """Deployments created at or after `since`, and successful runs completed since then of the workflows
+        whose file names are in `deploy_workflows`, newest first. Scheduled and pull-request runs are left out
+        even for those workflows: they do not ship the change being investigated."""
+        runs: dict[str, Any] = {"workflow_runs": []}
         async with httpx.AsyncClient(timeout=self._timeout_s) as client:
             deployments = await self._get(client, repo, "deployments", {"per_page": str(PER_PAGE)})
-            runs = await self._get(
-                client,
-                repo,
-                "actions/runs",
-                {
-                    "status": "completed",
-                    "per_page": str(PER_PAGE),
-                    "created": ">=" + since.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                },
-            )
+            if deploy_workflows:
+                runs = await self._get(
+                    client,
+                    repo,
+                    "actions/runs",
+                    {
+                        "status": "success",
+                        "per_page": str(PER_PAGE),
+                        "created": ">=" + since.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    },
+                )
         try:
             changes = [self._deployment(repo, d) for d in deployments] + [
-                self._run(repo, r)
-                for r in runs["workflow_runs"]
-                if not _text(r["event"]).startswith("pull_request")
+                self._run(repo, r) for r in runs["workflow_runs"] if _ships(r, deploy_workflows)
             ]
         except (KeyError, TypeError, ValueError):
-            raise FrameworkError("github returned an unexpected response") from None
+            raise FrameworkError(f"github {repo}: unexpected response") from None
         return sorted((c for c in changes if c.at >= since), key=lambda c: (c.at, c.id), reverse=True)
 
     @staticmethod

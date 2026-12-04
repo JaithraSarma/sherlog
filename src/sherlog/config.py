@@ -8,7 +8,15 @@ import os
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, Field, PrivateAttr, SecretStr, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    PrivateAttr,
+    SecretStr,
+    StringConstraints,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 SECRET_FIELDS = (
@@ -21,6 +29,13 @@ SECRET_FIELDS = (
     "github_token",
     "cf_api_token",
 )
+
+
+def _not_dot_segment(repo: str) -> str:
+    # `.` and `..` fit the name grammar but would walk the API path.
+    if repo.partition("/")[2] in (".", ".."):
+        raise ValueError("a repo name cannot be . or ..")
+    return repo
 
 
 def read_secret_file(path: Path) -> SecretStr:
@@ -173,8 +188,14 @@ class Settings(BaseSettings):
     github_token_file: Path | None = None
     # `owner/name`, held to GitHub's grammar because each goes into an API path.
     github_repos: list[
-        Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$")]
+        Annotated[
+            str,
+            StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$"),
+            AfterValidator(_not_dot_segment),
+        ]
     ] = []
+    # File names (`deploy.yml`) of the workflows that deploy; other runs (CI, lint) are not changes.
+    github_deploy_workflows: list[Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._-]{1,100}$")]] = []
 
     memory_enabled: bool = False
     cf_account_id: str | None = None

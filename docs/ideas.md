@@ -37,3 +37,15 @@ These gaps in the text rules are known and accepted for now:
   service DNS names from summaries.
 - **Duplicate JSON keys** collapse to the last value after structural redaction, as `json.loads` does. The
   redacted copy can therefore differ from what a lenient reader of the original would have seen.
+
+## Change correlation (deploy_timeline)
+
+- **Read the HPA's `scaleTargetRef`** instead of assuming an HPA is named after the workload it scales. HPA
+  changes are never blamed (they react to load), so the name match only affects ranking; reading the target
+  costs one more list call per timeline.
+- **Dated rollbacks.** `kubectl rollout undo` re-labels an old ReplicaSet with the next revision number and
+  keeps its creation time, so the timeline does not see a rollback as a change. Dating it would need the
+  revision history (comparing revision numbers across calls, or the Deployment's events, which last an hour).
+- **Release note:** `SHERLOG_GITHUB_REPOS` entries are now validated as `owner/name` (and `.`/`..` names are
+  refused); a malformed entry fails settings validation at startup instead of producing an API error later.
+  Workflow runs count as deploys only for workflows named in `SHERLOG_GITHUB_DEPLOY_WORKFLOWS`.

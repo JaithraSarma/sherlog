@@ -25,15 +25,25 @@ def deployment(id_: int, created: str, **extra) -> dict:
     } | extra
 
 
+DEPLOY = frozenset({"deploy.yml"})
+
+
 def run(
-    id_: int, updated: str, *, event: str = "push", message: str = "Lower cart memory limit\n\nbody"
+    id_: int,
+    updated: str,
+    *,
+    event: str = "push",
+    message: str = "Lower cart memory limit\n\nbody",
+    path: str = ".github/workflows/deploy.yml",
+    conclusion: str = "success",
 ) -> dict:
     return {
         "id": id_,
         "name": "deploy",
+        "path": path,
         "event": event,
         "status": "completed",
-        "conclusion": "success",
+        "conclusion": conclusion,
         "head_branch": "main",
         "head_sha": "0123456789abcdef0123456789abcdef01234567",
         "updated_at": updated,
@@ -50,12 +60,19 @@ def mock(deployments: list[dict], runs: list[dict]) -> tuple[respx.Route, respx.
 
 
 @respx.mock
-async def test_recent_deployments_and_completed_runs_since_the_cutoff():
+async def test_recent_deployments_and_successful_deploy_runs_since_the_cutoff():
     d, r = mock(
         [deployment(2, "2026-11-24T14:10:00Z"), deployment(1, "2026-11-20T09:00:00Z")],
-        [run(7, "2026-11-24T14:05:00Z"), run(8, "2026-11-24T13:00:00Z", event="pull_request")],
+        [
+            run(7, "2026-11-24T14:05:00Z"),
+            # Not deploys: pull requests, schedules, failures, and workflows not named as deploy workflows.
+            run(8, "2026-11-24T13:00:00Z", event="pull_request"),
+            run(9, "2026-11-24T13:00:00Z", event="schedule"),
+            run(10, "2026-11-24T13:00:00Z", conclusion="failure"),
+            run(11, "2026-11-24T13:00:00Z", path=".github/workflows/lint.yml"),
+        ],
     )
-    changes = await GitHubClient(SecretStr(TOKEN)).recent_changes(REPO, SINCE)
+    changes = await GitHubClient(SecretStr(TOKEN)).recent_changes(REPO, SINCE, deploy_workflows=DEPLOY)
     assert [(c.kind, c.id, c.at) for c in changes] == [
         ("deployment", 2, datetime(2026, 11, 24, 14, 10, tzinfo=UTC)),
         ("workflow_run", 7, datetime(2026, 11, 24, 14, 5, tzinfo=UTC)),
@@ -64,8 +81,16 @@ async def test_recent_deployments_and_completed_runs_since_the_cutoff():
     assert changes[1].summary == "workflow deploy success on main at 0123456: Lower cart memory limit"
     assert d.calls.last.request.headers["authorization"] == f"Bearer {TOKEN}"
     assert d.calls.last.request.headers["x-github-api-version"] == "2022-11-28"
-    assert r.calls.last.request.url.params["status"] == "completed"
+    assert r.calls.last.request.url.params["status"] == "success"
     assert r.calls.last.request.url.params["created"] == ">=2026-11-24T00:00:00Z"
+
+
+@respx.mock
+async def test_without_deploy_workflows_only_deployments_are_read():
+    d, r = mock([deployment(2, "2026-11-24T14:10:00Z")], [run(7, "2026-11-24T14:05:00Z")])
+    changes = await GitHubClient(None).recent_changes(REPO, SINCE)
+    assert [c.kind for c in changes] == ["deployment"]
+    assert not r.called
 
 
 @respx.mock
@@ -82,7 +107,8 @@ async def test_commit_messages_and_names_are_whitelisted_and_capped():
         [deployment(1, "2026-11-24T14:10:00Z", description=hostile)],
         [run(2, "2026-11-24T14:00:00Z", message=hostile)],
     )
-    changes = await GitHubClient(None).recent_changes(REPO, SINCE)
+    changes = await GitHubClient(None).recent_changes(REPO, SINCE, deploy_workflows=DEPLOY)
+    assert len(changes) == 2
     for c in changes:
         assert len(c.summary) <= 160
         assert "<" not in c.summary and "​" not in c.summary
@@ -97,6 +123,8 @@ async def test_commit_messages_and_names_are_whitelisted_and_capped():
             "github acme/shop: HTTP 403 rate limited until 2025-11-24T16:00:00Z",
         ),
         (httpx.Response(429, headers={"retry-after": "30"}), "github acme/shop: HTTP 429 rate limited"),
+        # GitHub's secondary rate limit: a 403 with retry-after.
+        (httpx.Response(403, headers={"retry-after": "60"}), "github acme/shop: HTTP 403 rate limited"),
         (httpx.Response(403), "github acme/shop: HTTP 403 forbidden"),
         (httpx.Response(401), "github acme/shop: HTTP 401 credentials rejected"),
         (httpx.Response(404), "github acme/shop: HTTP 404 not found or not visible to the token"),
@@ -134,14 +162,22 @@ async def test_transport_failures_are_framework_errors(side_effect):
 @respx.mock
 async def test_an_unexpected_shape_is_a_framework_error():
     mock([{"id": "x"}], [])
-    with pytest.raises(FrameworkError, match="github returned an unexpected"):
+    with pytest.raises(FrameworkError, match="github acme/shop: unexpected response"):
         await GitHubClient(None).recent_changes(REPO, SINCE)
 
 
-@pytest.mark.parametrize("repo", ["acme", "acme/shop/x", "../etc", "acme/sh op", "-a/b"])
+@pytest.mark.parametrize("repo", ["acme", "acme/shop/x", "../etc", "acme/sh op", "-a/b", "acme/.", "acme/.."])
 def test_configured_repos_must_be_owner_slash_name(repo):
     with pytest.raises(ValidationError):
         Settings(_env_file=None, github_repos=[repo])
+
+
+def test_deploy_workflows_are_file_names():
+    assert Settings(_env_file=None, github_deploy_workflows=["deploy.yml"]).github_deploy_workflows == [
+        "deploy.yml"
+    ]
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, github_deploy_workflows=[".github/workflows/deploy.yml"])
 
 
 def test_valid_repos_are_accepted():

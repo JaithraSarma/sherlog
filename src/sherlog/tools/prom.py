@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 from sherlog.context.digest import digest_fields, digest_rows
 from sherlog.context.sanitize import untrusted_field
@@ -143,20 +143,18 @@ TemplateName = Literal[
 ]
 
 DESCRIPTION = (
-    "Prometheus metrics for a workload from a fixed template catalogue (no free-form PromQL): restarts, "
-    "oom_kills, memory_working_set_vs_limit, cpu_usage_vs_limit, cpu_throttling_ratio, http_5xx_rate, "
-    "http_p99_latency (ms), http_request_rate, pod_ready_ratio. Returns min/max/last/mean/trend per series "
-    "(at most 10); `no_data` (with a reason) means no series, which is not the same as zero."
+    "Workload metrics from a fixed template catalogue (no free-form PromQL): min/max/last/mean/trend per "
+    "series. `no_data` means no series, not zero."
 )
 
 
 class PromQueryArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    template: TemplateName = Field(description="Query template from the catalogue.")
-    namespace: Namespace = Field(description="Namespace of the workload.")
-    workload: ObjectName = Field(description="Deployment, StatefulSet or DaemonSet name.")
-    window: Literal["15m", "1h", "6h"] = Field(description="How far back from now to query.")
+    template: TemplateName
+    namespace: Namespace
+    workload: ObjectName
+    window: Literal["15m", "1h", "6h"]
 
 
 def _literal(name: str) -> str:

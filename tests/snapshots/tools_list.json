@@ -1,5 +1,5 @@
 {
-  "estimated_tokens": 2177,
+  "estimated_tokens": 1092,
   "spec_revision": "2025-11-25",
   "tools": [
     {
@@ -9,22 +9,14 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "A workload's direct dependencies within its namespace: upstream (Services and workloads it calls, found from env vars naming a Service, and its owners) and downstream (Services selecting its pods, Ingresses routing to it, workloads calling it). Each edge says how it was found. Env values are never returned.",
+      "description": "A workload's direct upstream and downstream dependencies in its namespace, from env vars, Service selectors, Ingresses and owners.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "namespace": {
-            "description": "Namespace of the workload.",
-            "maxLength": 63,
-            "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$",
-            "title": "Namespace",
             "type": "string"
           },
           "workload": {
-            "description": "Deployment, StatefulSet or DaemonSet name.",
-            "maxLength": 253,
-            "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)*$",
-            "title": "Workload",
             "type": "string"
           }
         },
@@ -32,7 +24,6 @@
           "namespace",
           "workload"
         ],
-        "title": "DependencyGraphArgs",
         "type": "object"
       },
       "name": "dependency_graph"
@@ -44,7 +35,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Changes in a namespace over the last `lookback_hours` (default 24): rollouts (ReplicaSet revisions, with image and resource diffs), ConfigMap edits, HPA rescales, scale changes, node events and GitHub deployments, ranked by likelihood of causing the incident: score = 0.4 proximity to `alert_start` + 0.3 blast radius (same workload, direct dependency, same namespace) + 0.3 whether the failing pods run only the new revision. Top 10. Secret changes are not visible.",
+      "description": "Recent changes in a namespace (rollouts with image/resource diffs, ConfigMap edits, HPA, scale, node and GitHub deploy events), ranked. Each says whether evidence makes it eligible for blame, and why.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -59,29 +50,20 @@
               }
             ],
             "default": null,
-            "description": "When the alert started (default now); later changes get no proximity.",
-            "title": "Alert Start"
+            "description": "Default now."
           },
           "lookback_hours": {
             "default": 24,
-            "description": "How far back to look for changes.",
             "maximum": 72,
             "minimum": 1,
-            "title": "Lookback Hours",
             "type": "integer"
           },
           "namespace": {
-            "description": "Namespace to read changes from.",
-            "maxLength": 63,
-            "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$",
-            "title": "Namespace",
             "type": "string"
           },
           "workload": {
             "anyOf": [
               {
-                "maxLength": 253,
-                "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)*$",
                 "type": "string"
               },
               {
@@ -89,14 +71,12 @@
               }
             ],
             "default": null,
-            "description": "The failing Deployment, StatefulSet or DaemonSet, for blast radius and revision faults.",
-            "title": "Workload"
+            "description": "The failing workload."
           }
         },
         "required": [
           "namespace"
         ],
-        "title": "DeployTimelineArgs",
         "type": "object"
       },
       "name": "deploy_timeline"
@@ -108,7 +88,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Spec and status of a Deployment, StatefulSet, DaemonSet or Pod: replicas, conditions, current revision, containers (image, requests/limits, probes, env var names) and up to 10 pods, failing first, with phase, restarts, revision hash, waiting reason and last termination (reason, exit code, time). Without `kind`, the Deployment, StatefulSet or DaemonSet of that name. Annotations and env values are never returned.",
+      "description": "Spec and status of a workload or pod: replicas, conditions, revision, containers (image, resources, probes, env names) and up to 10 pods, failing first, with last termination.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -128,21 +108,12 @@
               }
             ],
             "default": null,
-            "description": "Object kind; omit to find the Deployment, StatefulSet or DaemonSet by name.",
-            "title": "Kind"
+            "description": "Omit for a workload."
           },
           "name": {
-            "description": "Object name.",
-            "maxLength": 253,
-            "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)*$",
-            "title": "Name",
             "type": "string"
           },
           "namespace": {
-            "description": "Namespace of the object.",
-            "maxLength": 63,
-            "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$",
-            "title": "Namespace",
             "type": "string"
           }
         },
@@ -150,7 +121,6 @@
           "namespace",
           "name"
         ],
-        "title": "KubeDescribeArgs",
         "type": "object"
       },
       "name": "kube_describe"
@@ -162,45 +132,34 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Recent Kubernetes events (Warning first, then newest) in a namespace. With `workload`, only events about that Deployment/StatefulSet/DaemonSet, its ReplicaSets and its pods. Reasons such as OOMKilling, BackOff, FailedScheduling, Unhealthy and Failed point at the failure mode.",
+      "description": "Recent Kubernetes events in a namespace, Warning first; with `workload`, only that workload's objects and pods.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "namespace": {
-            "description": "Namespace to read events from.",
-            "maxLength": 63,
-            "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$",
-            "title": "Namespace",
             "type": "string"
           },
           "since_minutes": {
             "default": 60,
-            "description": "Only events seen in the last N minutes.",
             "maximum": 360,
             "minimum": 1,
-            "title": "Since Minutes",
             "type": "integer"
           },
           "workload": {
             "anyOf": [
               {
-                "maxLength": 253,
-                "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)*$",
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null,
-            "description": "Deployment, StatefulSet or DaemonSet name; omit for the whole namespace.",
-            "title": "Workload"
+            "default": null
           }
         },
         "required": [
           "namespace"
         ],
-        "title": "KubeEventsArgs",
         "type": "object"
       },
       "name": "kube_events"
@@ -212,37 +171,27 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "A workload's logs, mined into templates and compared with the same window 24 h earlier: new templates, error templates and rate changes, at most 30, each with code-computed facts (signal such as dns-error, pool-exhausted, conn-refused, tls-error, oom; count; new; rate change) plus a severity and short summary. Raw log lines are never returned.",
+      "description": "A workload's logs as templates compared with 24 h earlier (new, rising, vanished), with a code-set signal (dns-error, conn-refused, oom...). Raw lines are never returned.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "compare_baseline": {
             "default": true,
-            "description": "Also read the same window 24 h earlier and report only what changed.",
-            "title": "Compare Baseline",
+            "description": "Diff against 24 h earlier.",
             "type": "boolean"
           },
           "namespace": {
-            "description": "Namespace of the workload.",
-            "maxLength": 63,
-            "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$",
-            "title": "Namespace",
             "type": "string"
           },
           "window": {
-            "description": "How far back from now to read.",
             "enum": [
               "15m",
               "1h"
             ],
-            "title": "Window",
             "type": "string"
           },
           "workload": {
-            "description": "Workload name, as its pods' app label carries it.",
-            "maxLength": 253,
-            "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)*$",
-            "title": "Workload",
+            "description": "App label value.",
             "type": "string"
           }
         },
@@ -251,7 +200,6 @@
           "workload",
           "window"
         ],
-        "title": "LokiQueryArgs",
         "type": "object"
       },
       "name": "loki_query"
@@ -263,19 +211,14 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Prometheus metrics for a workload from a fixed template catalogue (no free-form PromQL): restarts, oom_kills, memory_working_set_vs_limit, cpu_usage_vs_limit, cpu_throttling_ratio, http_5xx_rate, http_p99_latency (ms), http_request_rate, pod_ready_ratio. Returns min/max/last/mean/trend per series (at most 10); `no_data` (with a reason) means no series, which is not the same as zero.",
+      "description": "Workload metrics from a fixed template catalogue (no free-form PromQL): min/max/last/mean/trend per series. `no_data` means no series, not zero.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "namespace": {
-            "description": "Namespace of the workload.",
-            "maxLength": 63,
-            "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$",
-            "title": "Namespace",
             "type": "string"
           },
           "template": {
-            "description": "Query template from the catalogue.",
             "enum": [
               "restarts",
               "oom_kills",
@@ -287,24 +230,17 @@
               "http_request_rate",
               "pod_ready_ratio"
             ],
-            "title": "Template",
             "type": "string"
           },
           "window": {
-            "description": "How far back from now to query.",
             "enum": [
               "15m",
               "1h",
               "6h"
             ],
-            "title": "Window",
             "type": "string"
           },
           "workload": {
-            "description": "Deployment, StatefulSet or DaemonSet name.",
-            "maxLength": 253,
-            "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)*$",
-            "title": "Workload",
             "type": "string"
           }
         },
@@ -314,7 +250,6 @@
           "workload",
           "window"
         ],
-        "title": "PromQueryArgs",
         "type": "object"
       },
       "name": "prom_query"

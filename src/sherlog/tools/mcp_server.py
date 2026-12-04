@@ -28,13 +28,32 @@ from sherlog.tools.registry import Tool, ToolContext, build_registry
 MCP_SPEC_REVISION = "2025-11-25"
 
 
+# Schema keys that cost prompt tokens and tell a caller nothing it needs: titles restate the field names, and
+# name patterns and lengths are enforced by the gateway, which reports a violation as a readable error.
+_SCHEMA_NOISE = frozenset({"title", "pattern", "maxLength"})
+
+
+def compact_schema(schema: Any) -> Any:
+    """`schema` without `_SCHEMA_NOISE` keywords at any depth. Property names are data, not keywords, so a
+    field called `title` keeps its place."""
+    if isinstance(schema, dict):
+        return {
+            k: {name: compact_schema(p) for name, p in v.items()} if k == "properties" else compact_schema(v)
+            for k, v in schema.items()
+            if k not in _SCHEMA_NOISE
+        }
+    if isinstance(schema, list):
+        return [compact_schema(v) for v in schema]
+    return schema
+
+
 def tool_definitions(tools: Mapping[str, Tool]) -> list[types.Tool]:
     """What `tools/list` returns, sorted by name."""
     return [
         types.Tool(
             name=tool.name,
             description=tool.description,
-            input_schema=tool.args_model.model_json_schema(),
+            input_schema=compact_schema(tool.args_model.model_json_schema()),
             # Hints for clients only; read-only is enforced by having no write tools, not by these.
             annotations=types.ToolAnnotations(
                 read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False

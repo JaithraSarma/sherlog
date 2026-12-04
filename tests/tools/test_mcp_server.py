@@ -65,6 +65,24 @@ def test_every_input_schema_is_valid_json_schema():
         assert definition.annotations.read_only_hint is True
 
 
+def test_every_tool_schema_together_fits_the_prompt_budget():
+    # The reasoning prompt is capped at 4,500 tokens; tool schemas may take at most 1,300 of them.
+    assert snapshot_document(build_registry(Settings(_env_file=None)))["estimated_tokens"] <= 1300
+
+
+def test_compact_schema_drops_noise_keywords_but_not_property_names():
+    schema = {
+        "title": "Args",
+        "properties": {
+            "title": {"title": "Title", "type": "string", "pattern": "^x$", "maxLength": 3},
+            "n": {"anyOf": [{"type": "string", "pattern": "^y$"}, {"type": "null"}]},
+        },
+    }
+    assert mcp_server.compact_schema(schema) == {
+        "properties": {"title": {"type": "string"}, "n": {"anyOf": [{"type": "string"}, {"type": "null"}]}}
+    }
+
+
 def test_estimated_tokens_uses_chars_over_three_and_a_half():
     assert estimated_tokens([{"a": "b"}]) == 4  # '[{"a":"b"}]' is 11 chars; 11 / 3.5 rounds up to 4
 

@@ -25,10 +25,8 @@ if TYPE_CHECKING:
     from sherlog.tools.registry import ToolContext
 
 DESCRIPTION = (
-    "A workload's logs, mined into templates and compared with the same window 24 h earlier: new "
-    "templates, error templates and rate changes, at most 30, each with code-computed facts (signal such as "
-    "dns-error, pool-exhausted, conn-refused, tls-error, oom; count; new; rate change) plus a severity and "
-    "short summary. Raw log lines are never returned."
+    "A workload's logs as templates compared with 24 h earlier (new, rising, vanished), with a code-set "
+    "signal (dns-error, conn-refused, oom...). Raw lines are never returned."
 )
 TIMEOUT_S = 30.0
 # Loki's default max_entries_limit_per_query; a window that returns this many lines was cut off.
@@ -47,12 +45,10 @@ Lines = list[tuple[datetime, str]]
 class LokiQueryArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    namespace: Namespace = Field(description="Namespace of the workload.")
-    workload: ObjectName = Field(description="Workload name, as its pods' app label carries it.")
-    window: Literal["15m", "1h"] = Field(description="How far back from now to read.")
-    compare_baseline: bool = Field(
-        default=True, description="Also read the same window 24 h earlier and report only what changed."
-    )
+    namespace: Namespace
+    workload: ObjectName = Field(description="App label value.")
+    window: Literal["15m", "1h"]
+    compare_baseline: bool = Field(default=True, description="Diff against 24 h earlier.")
 
 
 def selector(namespace: str, workload: str, app_label: str) -> str:

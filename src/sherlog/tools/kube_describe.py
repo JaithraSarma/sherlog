@@ -21,11 +21,8 @@ if TYPE_CHECKING:
     from sherlog.tools.registry import ToolContext
 
 DESCRIPTION = (
-    "Spec and status of a Deployment, StatefulSet, DaemonSet or Pod: replicas, conditions, current "
-    "revision, containers (image, requests/limits, probes, env var names) and up to 10 pods, failing first, "
-    "with phase, restarts, revision hash, waiting reason and last termination (reason, exit code, time). "
-    "Without `kind`, the Deployment, StatefulSet or DaemonSet of that name. Annotations and env values are "
-    "never returned."
+    "Spec and status of a workload or pod: replicas, conditions, revision, containers (image, resources, "
+    "probes, env names) and up to 10 pods, failing first, with last termination."
 )
 MAX_PODS = 10
 MESSAGE_MAX_CHARS = 160
@@ -47,12 +44,11 @@ _DIGEST_PODS = 6
 class KubeDescribeArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    namespace: Namespace = Field(description="Namespace of the object.")
+    namespace: Namespace
     kind: Literal["Deployment", "StatefulSet", "DaemonSet", "Pod"] | None = Field(
-        default=None,
-        description="Object kind; omit to find the Deployment, StatefulSet or DaemonSet by name.",
+        default=None, description="Omit for a workload."
     )
-    name: ObjectName = Field(description="Object name.")
+    name: ObjectName
 
 
 def _ident(value: str | None) -> str | None:
