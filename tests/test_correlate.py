@@ -12,7 +12,9 @@ from sherlog.correlate import (
     blameable,
     blast_radius,
     eligibility,
+    points_at_workload,
     proximity,
+    quantity,
     rank,
     signature,
 )
@@ -69,7 +71,13 @@ def test_changes_after_the_alert_started_have_no_proximity():
 
 @pytest.mark.parametrize(
     ("relation", "expected"),
-    [("same_workload", 1.0), ("direct", 0.6), ("same_namespace", 0.3), ("other", 0.1)],
+    [
+        ("same_workload", 1.0),
+        ("upstream", 0.6),
+        ("downstream", 0.6),
+        ("same_namespace", 0.3),
+        ("other", 0.1),
+    ],
 )
 def test_blast_radius_tiers(relation, expected):
     assert blast_radius(change(relation=relation)) == expected
@@ -98,7 +106,8 @@ def test_signature_does_not_apply_to_anything_else():
     running = pods((NEW, True), (OLD, False))
     assert signature(change(kind="configmap", resource="configmap/cfg"), running) == "n/a"
     assert (
-        signature(change(relation="direct", resource="deployment/redis", revision_hash=OLD), running) == "n/a"
+        signature(change(relation="upstream", resource="deployment/redis", revision_hash=OLD), running)
+        == "n/a"
     )
     assert signature(change(revision_hash=None), running) == "n/a"
 
@@ -143,6 +152,9 @@ def test_naive_times_are_refused():
 # Blame. A row is what deploy_timeline returns for one ranked change.
 
 
+MEM_DOWN = ({"server": {"limits.memory": "128Mi"}}, {"server": {"limits.memory": "32Mi"}})
+
+
 def row(
     kind: str = "rollout",
     *,
@@ -151,7 +163,9 @@ def row(
     relation: str = "same_workload",
     after: bool = False,
     image: bool = False,
-    resources: bool = False,
+    resources: tuple[dict, dict] | None = None,
+    env: list[str] | None = None,
+    refs: list[str] | None = None,
     resource: str = "deployment/cart",
 ) -> dict[str, Any]:
     return {
@@ -163,8 +177,10 @@ def row(
         "after_alert_start": after,
         "image_from": "cart:v1" if image else None,
         "image_to": "cart:v2" if image else None,
-        "resources_from": {"server": {"limits.memory": "128Mi"}} if resources else None,
-        "resources_to": {"server": {"limits.memory": "32Mi"}} if resources else None,
+        "resources_from": resources[0] if resources else None,
+        "resources_to": resources[1] if resources else None,
+        "env_changed": env,
+        "refs_changed": refs,
     }
 
 
@@ -177,13 +193,15 @@ def row(
         (row(image=True, after=True), "after the alert started"),
         (row(sig="old_only", image=True), "failing pods only on another revision"),
         (row(image=True, score=BLAME_SCORE - 0.01), "rank score below 0.5"),
-        (row(kind="node", resource="node/kind-worker", relation="direct"), "no evidence beyond timing"),
+        (row(kind="node", resource="node/kind-worker", relation="upstream"), "no evidence beyond timing"),
+        # A restart (only the restartedAt annotation changed) or any other diff-free rollout.
         (row(), "no evidence beyond timing"),
     ],
 )
 def test_ineligible_changes_say_why(r, reason):
     assert eligibility(r) == (False, reason)
     assert not any(blameable(r, c) for c in Category)
+    assert not points_at_workload(r)
 
 
 @pytest.mark.parametrize(
@@ -191,7 +209,9 @@ def test_ineligible_changes_say_why(r, reason):
     [
         (row(sig="contrast_new_only"), "fault only on the new revision"),
         (row(image=True), "image changed"),
-        (row(resources=True), "resources changed"),
+        (row(resources=MEM_DOWN), "resources changed"),
+        (row(env=["REDIS_ADDR"]), "env changed"),
+        (row(refs=["configmap/cart-config"]), "config refs changed"),
         (row(kind="configmap", resource="configmap/cfg"), "read by the failing workload"),
     ],
 )
@@ -199,16 +219,36 @@ def test_eligible_changes_say_why(r, reason):
     assert eligibility(r) == (True, reason)
 
 
+CPU_DOWN = ({"server": {"limits.cpu": "500m"}}, {"server": {"limits.cpu": "200m"}})
+MEM_UP = ({"server": {"limits.memory": "32Mi"}}, {"server": {"limits.memory": "1Gi"}})
+# A limit added where there was none caps the container: a decrease from unlimited.
+MEM_ADDED = ({"server": {"limits.memory": "-"}}, {"server": {"limits.memory": "256Mi"}})
+MEM_REMOVED = ({"server": {"limits.memory": "256Mi"}}, {"server": {"limits.memory": "-"}})
+
+
 @pytest.mark.parametrize(
     ("r", "category", "expected"),
     [
-        (row(resources=True), Category.MEMORY_LIMIT, True),
+        (row(resources=MEM_DOWN), Category.MEMORY_LIMIT, True),
+        (row(resources=MEM_ADDED), Category.MEMORY_LIMIT, True),
+        # Raising or removing a limit cannot make memory run out sooner.
+        (row(resources=MEM_UP), Category.MEMORY_LIMIT, False),
+        (row(resources=MEM_REMOVED), Category.MEMORY_LIMIT, False),
+        # The resource must be the one the category is about.
+        (row(resources=MEM_DOWN), Category.CPU_THROTTLING, False),
+        (row(resources=CPU_DOWN), Category.CPU_THROTTLING, True),
+        (row(resources=CPU_DOWN), Category.MEMORY_LIMIT, False),
         (row(image=True), Category.MEMORY_LIMIT, False),
-        (row(resources=True), Category.CPU_THROTTLING, True),
         (row(image=True), Category.IMAGE_PULL, True),
-        (row(resources=True), Category.IMAGE_PULL, False),
+        (row(resources=MEM_DOWN), Category.IMAGE_PULL, False),
         (row(image=True), Category.APP_CRASH, True),
         (row(image=True), Category.CODE_REGRESSION, True),
+        (row(env=["REDIS_ADDR"]), Category.CONFIG_ERROR, True),
+        (row(env=["REDIS_ADDR"]), Category.APP_CRASH, True),
+        (row(env=["REDIS_ADDR"]), Category.IMAGE_PULL, False),
+        (row(refs=["secret/db"]), Category.MISSING_SECRET, True),
+        (row(refs=["configmap/cfg"]), Category.CONFIG_ERROR, True),
+        (row(refs=["configmap/cfg"]), Category.APP_CRASH, False),
         (row(kind="configmap", resource="configmap/cfg"), Category.CONFIG_ERROR, True),
         (row(kind="configmap", resource="configmap/cfg"), Category.MISSING_SECRET, True),
         (row(kind="configmap", resource="configmap/cfg"), Category.APP_CRASH, False),
@@ -218,15 +258,58 @@ def test_eligible_changes_say_why(r, reason):
             Category.CONFIG_ERROR,
             False,
         ),
-        # A dependency's own rollout fits an upstream failure; the workload's own does not.
-        (row(image=True, relation="direct", resource="deployment/redis"), Category.UPSTREAM_DEPENDENCY, True),
+        # Something the workload calls fits an upstream failure; its callers and itself do not.
+        (
+            row(image=True, relation="upstream", resource="deployment/redis"),
+            Category.UPSTREAM_DEPENDENCY,
+            True,
+        ),
+        (
+            row(image=True, relation="downstream", resource="deployment/frontend"),
+            Category.UPSTREAM_DEPENDENCY,
+            False,
+        ),
         (row(image=True), Category.UPSTREAM_DEPENDENCY, False),
         # Another workload in the namespace: its image change explains nothing about this one.
         (row(image=True, relation="same_namespace", resource="deployment/web"), Category.APP_CRASH, False),
-        # Contrast is evidence whatever the category.
+        # Contrast is evidence whatever the category (Gandalf).
         (row(sig="contrast_new_only"), Category.DNS_FAILURE, True),
         (row(image=True), Category.DNS_FAILURE, False),
     ],
 )
 def test_blame_needs_a_diff_that_fits_the_category_or_contrast(r, category, expected):
     assert blameable(r, category) is expected
+
+
+@pytest.mark.parametrize(
+    ("r", "expected"),
+    [
+        (row(sig="contrast_new_only"), True),
+        (row(env=["REDIS_ADDR"]), True),
+        (row(refs=["configmap/cfg"]), True),
+        (row(kind="configmap", resource="configmap/cfg"), True),
+        # An ordinary image deploy says nothing about a dependency refusing connections.
+        (row(image=True), False),
+        (row(resources=MEM_DOWN), False),
+        # Not this workload's change.
+        (row(env=["X"], relation="upstream", resource="deployment/redis"), False),
+        # Vetoed or ranked too low.
+        (row(env=["X"], after=True), False),
+        (row(env=["X"], score=0.4), False),
+    ],
+)
+def test_only_evidence_against_the_workload_itself_points_at_it(r, expected):
+    assert points_at_workload(r) is expected
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [("128Mi", 128 * 2**20), ("1Gi", 2**30), ("500m", 0.5), ("2", 2.0), ("1e3", 1000.0), ("1k", 1000.0)],
+)
+def test_quantities_parse(text, value):
+    assert quantity(text) == pytest.approx(value)
+
+
+@pytest.mark.parametrize("text", ["-", "", "lots", "12Qi"])
+def test_unparseable_quantities_are_none(text):
+    assert quantity(text) is None

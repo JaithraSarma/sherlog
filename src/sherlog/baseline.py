@@ -27,7 +27,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sherlog.context.logmine import RATE_FACTOR, Signal
-from sherlog.correlate import blameable, eligibility
+from sherlog.correlate import blameable, points_at_workload
 from sherlog.tools.gateway import ToolResult
 from sherlog.verdict import CULPRIT, FindingsLedger, Verdict
 from sherlog.vocab import Category
@@ -239,17 +239,22 @@ def _signal(signal: Signal) -> Callable[[Record, Context], bool]:
     return lambda t, _: t["signal"] == signal and _rising(t)
 
 
-def _no_eligible_change_here(ctx: Context) -> bool:
-    """Whether the timeline shows no change to the failing workload (or a ConfigMap it reads) with evidence
-    for blame. Without a timeline there is no evidence either way, which is not the same as no change."""
+def _nothing_points_here(ctx: Context) -> bool:
+    """Whether the timeline shows no evidence against the failing workload's own configuration or build
+    (`correlate.points_at_workload`). An ordinary image deploy is not such evidence. Without a timeline there
+    is no evidence either way, which is not the same as none."""
     if ctx.changes is None:
         return False
-    return not any(c["relation"] == "same_workload" and eligibility(c)[0] for c in ctx.changes)
+    return not any(points_at_workload(c) for c in ctx.changes)
+
+
+def _refused(t: Record) -> bool:
+    return t["signal"] == Signal.CONN_REFUSED and t["is_new"]
 
 
 def _upstream(t: Record, ctx: Context) -> bool:
-    # A dependency refusing connections with no evidenced change here points away from this workload.
-    return t["signal"] == Signal.CONN_REFUSED and t["is_new"] and _no_eligible_change_here(ctx)
+    # A dependency refusing connections, with nothing pointing at this workload, points away from it.
+    return _refused(t) and _nothing_points_here(ctx)
 
 
 # deploy_timeline
@@ -262,6 +267,40 @@ def _timeline(results: Results) -> list[dict[str, Any]] | None:
 
 def _app_crash_event(e: Event) -> bool:
     return e["reason"] == "BackOff" and not e["message"].startswith(_PULL_BACKOFF)
+
+
+def _own_config_change(c: dict[str, Any]) -> bool:
+    """A change to the failing workload's env, config references or a ConfigMap it reads, with evidence."""
+    configured = c["kind"] == "configmap" or c.get("env_changed") or c.get("refs_changed")
+    return bool(configured) and c["relation"] == "same_workload" and blameable(c, Category.CONFIG_ERROR)
+
+
+def _refused_after_config_change(result: ToolResult, ctx: Context) -> Match | None:
+    """New refused connections right after the workload's own env or config changed: the change most likely
+    points it at the wrong address (a bad REDIS_ADDR), so the dependency is not the one to look at."""
+    data = _data(result, "deploy_timeline")
+    if data is None:
+        return None
+    change = next((c for c in data["changes"] if _own_config_change(c)), None)
+    refused = next(
+        (
+            t
+            for r in ctx.results
+            if (d := _data(r, "loki_query")) is not None
+            for t in d["templates"]
+            if _refused(t)
+        ),
+        None,
+    )
+    if change is None or refused is None:
+        return None
+    what = ",".join(change.get("env_changed") or change.get("refs_changed") or ["contents"])
+    observed = (
+        f"deploy_timeline: {change['resource']} changed {what} at {change['at']} rank={change['score']:.2f}; "
+        f"loki_query template {refused['template_id']} signal=conn-refused new"
+    )
+    kind, _, name = change["resource"].partition("/")
+    return Match(observed, _as_culprit(kind, name))
 
 
 def _changed_config(result: ToolResult, ctx: Context) -> Match | None:
@@ -383,6 +422,14 @@ RULES: tuple[Rule, ...] = (
         _on_templates(_signal(Signal.RATE_LIMITED)),
         "Wrong if the rate-limited calls are not the ones failing.",
         "Find which external API is limiting the workload and compare its quota with the call rate.",
+    ),
+    # Before upstream: refused connections the workload's own config change explains.
+    Rule(
+        Category.CONFIG_ERROR,
+        0.55,
+        _refused_after_config_change,
+        "Wrong if the workload's previous env and config references fail to connect the same way.",
+        "Compare the changed env vars and config references with the dependency's real address.",
     ),
     Rule(
         Category.UPSTREAM_DEPENDENCY,

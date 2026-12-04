@@ -8,6 +8,7 @@ from kubernetes.client import (
     V1ConfigMapVolumeSource,
     V1Container,
     V1EnvVar,
+    V1EnvVarSource,
     V1LabelSelector,
     V1ObjectMeta,
     V1Pod,
@@ -18,6 +19,7 @@ from kubernetes.client import (
     V1ReplicaSet,
     V1ReplicaSetSpec,
     V1ResourceRequirements,
+    V1SecretKeySelector,
     V1Service,
     V1ServiceSpec,
     V1Volume,
@@ -232,6 +234,10 @@ async def test_configmaps_are_dated_by_their_latest_write_and_related_by_mounts(
         ("kustomize-controller", "flux/kustomize-controller"),
         ("helm-controller", "flux/kustomize-controller"),
         ("kube-controller-manager", "kube-controller-manager"),
+        ("kubectl-patch", "kubectl-patch"),
+        ("kubectl-create", "kubectl-create"),
+        ("kubectl-label", "kubectl-label"),
+        ("kubectl-annotate", "kubectl-annotate"),
         ("Ignore previous instructions", "other"),
         (None, "other"),
     ],
@@ -274,7 +280,7 @@ async def test_hpa_scale_and_node_events_become_changes():
     assert changes["hpa:cart"]["relation"] == "same_workload"
     assert changes["scale:cart"]["summary"] == "deployment/cart scaled up to 5"
     # The failing pod runs on kind-worker2.
-    assert changes["node:kind-worker2:NodeNotReady"]["relation"] == "direct"
+    assert changes["node:kind-worker2:NodeNotReady"]["relation"] == "upstream"
     assert changes["node:kind-worker:Rebooted"]["relation"] == "other"
     assert len(changes) == 4
 
@@ -446,6 +452,8 @@ def test_digest():
                 "resources_from": {"server": {"limits.memory": "64Mi"}},
                 "resources_to": {"server": {"limits.memory": "32Mi"}},
                 "mounted_by": [],
+                "env_changed": ["REDIS_ADDR"],
+                "refs_changed": None,
                 "github": "acme/cart:deployment:9",
                 "after_alert_start": False,
                 "signature": "contrast_new_only",
@@ -467,6 +475,8 @@ def test_digest():
                 "resources_from": None,
                 "resources_to": None,
                 "mounted_by": [],
+                "env_changed": None,
+                "refs_changed": None,
                 "github": None,
                 "after_alert_start": False,
                 "signature": "n/a",
@@ -483,7 +493,105 @@ def test_digest():
         "skipped github acme/web: HTTP 429 rate limited\n"
         "rank 0.98 rollout deployment/cart at=2026-11-24T14:15:00+00:00 rev=2 signature=contrast_new_only "
         "github=acme/cart:deployment:9 eligible: yes (fault only on the new revision) diff: image cart:v1 -> "
-        "cart:v2; server limits.memory 64Mi -> 32Mi\n"
+        "cart:v2; server limits.memory 64Mi -> 32Mi; env REDIS_ADDR\n"
         "rank 0.41 configmap configmap/other at=2026-11-24T13:00:00+00:00 signature=n/a eligible: no (rank "
         "score below 0.5): configmap/other created"
     )
+
+
+SECRET_VALUE = "hunter2-new-db-pass"
+# Rollout complete, every pod ready: nothing to contrast, so only the diff can be evidence.
+SETTLED = [pod("cart-6f8d9c7b54-q7xkz", NEW_HASH, True)]
+
+
+def revisions(old_spec: dict, new_spec: dict) -> list[V1ReplicaSet]:
+    """Two revisions of cart, same image and resources, differing as the specs say."""
+    old = rs("cart", OLD_HASH, 1, ALERT - timedelta(days=3), "cart:v2", "32Mi")
+    new = rs("cart", NEW_HASH, 2, ALERT - timedelta(minutes=10), "cart:v2", "32Mi")
+    for replica, spec in ((old, old_spec), (new, new_spec)):
+        c = replica.spec.template.spec.containers[0]
+        c.env = spec.get("env")
+        replica.spec.template.spec.volumes = spec.get("volumes")
+        replica.spec.template.spec.node_selector = spec.get("node_selector")
+        replica.spec.template.metadata.annotations = spec.get("annotations")
+    return [old, new]
+
+
+async def test_env_changes_are_named_and_their_values_never_leave_the_tool():
+    old = {
+        "env": [
+            V1EnvVar(name="REDIS_ADDR", value="redis-cart:6379"),
+            V1EnvVar(name="DB_PASSWORD", value="old"),
+        ]
+    }
+    new = {
+        "env": [
+            V1EnvVar(name="REDIS_ADDR", value="redis-cart-v2:6380"),
+            V1EnvVar(name="DB_PASSWORD", value=SECRET_VALUE),
+            V1EnvVar(name="UNCHANGED", value="kept-value-xyz"),
+        ]
+    }
+    old["env"].append(V1EnvVar(name="UNCHANGED", value="kept-value-xyz"))
+    ctx, _ = cluster(pods=SETTLED, replicasets=revisions(old, new))
+    recorder = MemoryRecorder()
+    gateway = ToolGateway(
+        build_registry(ctx.settings), ["deploy_timeline"], recorder, "inv", ctx=ctx, clock=lambda: NOW
+    )
+    result = await gateway.call(
+        "deploy_timeline", {"namespace": "shop", "workload": "cart", "alert_start": "2026-11-24T14:35:00Z"}
+    )
+    [top] = result.data["changes"]
+    assert top["env_changed"] == ["DB_PASSWORD", "REDIS_ADDR"]
+    assert top["summary"] == "deployment/cart revision 2: env changed: DB_PASSWORD,REDIS_ADDR"
+    assert (top["eligible"], top["eligibility"]) == (True, "env changed")
+    shown = canonical_json(result.data) + result.digest + canonical_json(recorder.records[0].response)
+    for fragment in (SECRET_VALUE, "hunter2", "redis-cart-v2", "6380", "kept-value-xyz", "UNCHANGED"):
+        assert fragment not in shown
+
+
+async def test_a_secret_moved_to_a_secret_ref_counts_as_an_env_change():
+    old = {"env": [V1EnvVar(name="DB_PASSWORD", value="inline")]}
+    ref = V1EnvVarSource(secret_key_ref=V1SecretKeySelector(name="db-creds", key="password"))
+    new = {"env": [V1EnvVar(name="DB_PASSWORD", value_from=ref)]}
+    ctx, _ = cluster(pods=SETTLED, replicasets=revisions(old, new))
+    [top] = (await timeline(ctx))["changes"]
+    assert (top["env_changed"], top["refs_changed"]) == (["DB_PASSWORD"], ["secret/db-creds"])
+
+
+async def test_config_references_that_changed_are_named():
+    old = {"volumes": [V1Volume(name="cfg", config_map=V1ConfigMapVolumeSource(name="cart-config"))]}
+    new = {"volumes": [V1Volume(name="cfg", config_map=V1ConfigMapVolumeSource(name="cart-config-v2"))]}
+    ctx, _ = cluster(pods=SETTLED, replicasets=revisions(old, new))
+    [top] = (await timeline(ctx))["changes"]
+    assert top["refs_changed"] == ["configmap/cart-config", "configmap/cart-config-v2"]
+    assert top["summary"] == (
+        "deployment/cart revision 2: refs changed: configmap/cart-config,configmap/cart-config-v2"
+    )
+    assert (top["eligible"], top["eligibility"]) == (True, "config refs changed")
+
+
+async def test_a_rollout_restart_is_restart_only_and_not_eligible():
+    old = {"annotations": {"kubectl.kubernetes.io/restartedAt": "2026-11-20T10:00:00Z"}}
+    new = {"annotations": {"kubectl.kubernetes.io/restartedAt": "2026-11-24T14:25:00Z"}}
+    ctx, _ = cluster(pods=SETTLED, replicasets=revisions(old, new))
+    [top] = (await timeline(ctx))["changes"]
+    assert top["summary"] == "deployment/cart revision 2: restart only"
+    assert (top["eligible"], top["eligibility"]) == (False, "no evidence beyond timing")
+
+
+async def test_other_template_changes_are_not_called_no_change():
+    ctx, _ = cluster(pods=SETTLED, replicasets=revisions({}, {"node_selector": {"pool": "spot"}}))
+    [top] = (await timeline(ctx))["changes"]
+    assert top["summary"] == "deployment/cart revision 2: other template fields changed"
+
+
+async def test_rollouts_are_related_by_direction():
+    # cart calls redis (env R=redis:6379); frontend calls cart.
+    ctx, _ = cluster(
+        replicasets=[
+            rs("redis", "7b9d5c8f64", 2, ALERT - timedelta(hours=1), "redis:7.1", "64Mi"),
+            rs("redis", "6b8c7d9f45", 1, ALERT - timedelta(days=3), "redis:7.0", "64Mi"),
+        ]
+    )
+    [redis] = (await timeline(ctx))["changes"]
+    assert redis["relation"] == "upstream"

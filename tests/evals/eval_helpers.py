@@ -103,6 +103,8 @@ TIMELINE: dict[str, Any] = {
             "resources_from": None,
             "resources_to": None,
             "mounted_by": [],
+            "env_changed": None,
+            "refs_changed": None,
             "github": None,
             "after_alert_start": False,
             "signature": "contrast_new_only",

@@ -108,6 +108,7 @@ def test_rule_order_is_documented_first_match_wins():
         Category.CONNECTION_POOL_EXHAUSTION,
         Category.TLS_CERTIFICATE,
         Category.EXTERNAL_RATE_LIMIT,
+        Category.CONFIG_ERROR,
         Category.UPSTREAM_DEPENDENCY,
         Category.READINESS_PROBE,
         Category.LIVENESS_PROBE,
@@ -329,7 +330,9 @@ def change(
     relation: str = "same_workload",
     signature: str = "no_contrast",
     image: bool = False,
-    resources: bool = False,
+    resources: tuple[dict, dict] | None = None,
+    env: list[str] | None = None,
+    refs: list[str] | None = None,
     after: bool = False,
     at: str = "2026-12-01T11:30:00+00:00",
 ) -> dict[str, Any]:
@@ -345,8 +348,10 @@ def change(
         "revision": None,
         "image_from": "cart:v1" if image else None,
         "image_to": "cart:v2" if image else None,
-        "resources_from": {"server": {"limits.memory": "128Mi"}} if resources else None,
-        "resources_to": {"server": {"limits.memory": "32Mi"}} if resources else None,
+        "resources_from": resources[0] if resources else None,
+        "resources_to": resources[1] if resources else None,
+        "env_changed": env,
+        "refs_changed": refs,
         "mounted_by": ["deployment/cart"] if kind == "configmap" and relation == "same_workload" else [],
         "github": None,
         "after_alert_start": after,
@@ -527,70 +532,135 @@ OOM = describe_result(
 )
 
 
-# The cases a score threshold got wrong (fix round 1): rank orders, evidence decides blame.
+MEM_DOWN = ({"server": {"limits.memory": "128Mi"}}, {"server": {"limits.memory": "32Mi"}})
+CPU_DOWN = ({"server": {"limits.cpu": "500m"}}, {"server": {"limits.cpu": "200m"}})
 
 
-def test_case_a_a_rollout_that_lowered_the_limit_with_contrast_is_blamed_for_memory():
-    rollout = change(resources=True, signature="contrast_new_only")
+def no_own_culprit(result: ToolResult) -> ToolResult:
+    """`result` as if its tool could not name the workload, so the culprit has to come from the timeline."""
+    return result.model_copy(update={"data": result.data | {"workload_kind": ""}})
+
+
+# The architect's cases: rank orders changes, evidence decides blame. Ranks are those the timeline computes
+# for each setup (e.g. 10 h before the alert, same workload, no contrast: 0.4/(1+10/6) + 0.3 + 0.15 = 0.60).
+
+
+def test_case_a_a_completed_rollout_that_lowered_the_cpu_limit_is_blamed_for_throttling():
+    # Rule without its own culprit, so the timeline's resources path names it; no contrast (rollout complete).
+    throttled = no_own_culprit(prom_result("cpu_throttling_ratio", 0.8))
+    rollout = change(score=0.83, resources=CPU_DOWN)
+    verdict, _ = verdict_for(throttled, timeline_result(rollout))
+    assert (verdict.primary_category, verdict.culprit) == (Category.CPU_THROTTLING, "deployment/cart")
+    # A memory-only change is not evidence for CPU throttling.
+    memory = change(score=0.83, resources=MEM_DOWN)
+    assert verdict_for(throttled, timeline_result(memory))[0].culprit is None
+
+
+def test_case_a_oom_variant_a_completed_limit_lowering_rollout_is_blamed_for_memory():
+    # OOM 20 minutes after the rollout: rank 0.4/(1+(1/3)/6) + 0.3 + 0.15 = 0.83.
+    rollout = change(score=0.83, resources=MEM_DOWN)
+    assert blameable(rollout, Category.MEMORY_LIMIT)
     verdict, _ = verdict_for(OOM, timeline_result(rollout))
     assert (verdict.primary_category, verdict.culprit) == (Category.MEMORY_LIMIT, "deployment/cart")
-    assert blameable(rollout, Category.MEMORY_LIMIT)
 
 
-def test_case_b_an_image_only_rollout_is_not_evidence_for_memory():
-    # Traffic grew; the completed image rollout three hours ago ranks high but explains nothing about memory.
-    rollout = change(score=0.72, image=True)
-    assert not blameable(rollout, Category.MEMORY_LIMIT)
-    # The describe rule's own culprit stands; the rollout is not substituted for it.
-    verdict, _ = verdict_for(OOM, timeline_result(rollout))
-    assert verdict.culprit == "deployment/cart"
+def test_case_b_an_unrelated_image_rollout_is_not_the_culprit_of_a_dns_failure():
+    rollout = change(score=0.60, image=True)
+    verdict, _ = verdict_for(DNS, timeline_result(rollout))
+    assert (verdict.primary_category, verdict.culprit) == (Category.DNS_FAILURE, None)
 
 
-def test_case_c_an_evidenced_change_to_the_workload_keeps_it_off_upstream():
-    assert verdict_for(REFUSED, timeline_result(change(image=True)))[0].primary_category == Category.UNKNOWN
+def test_case_c_a_configmap_edit_the_workload_mounts_is_the_config_error():
+    edit = change("configmap/checkout-config", 0.84, kind="configmap")
+    verdict, _ = verdict_for(CRASH, timeline_result(edit))
+    assert (verdict.primary_category, verdict.culprit) == (Category.CONFIG_ERROR, "configmap/checkout-config")
 
 
-def test_case_d_a_high_ranked_change_without_evidence_does_not_suppress_upstream():
-    # A restart-style rollout (no image or resource change, rollout complete): rank 0.8, no evidence.
-    verdict, _ = verdict_for(REFUSED, timeline_result(change(score=0.8)))
+def test_case_d_redis_down_after_an_old_image_deploy_of_the_workload_is_upstream():
+    # 20 h before, image diff, no contrast: 0.4/(1+20/6) + 0.3 + 0.15 = 0.542. An ordinary deploy is not
+    # evidence against the workload, so it must not block the upstream diagnosis.
+    deploy = change(score=0.542, image=True)
+    verdict, _ = verdict_for(REFUSED, timeline_result(deploy))
     assert (verdict.primary_category, verdict.culprit) == (Category.UPSTREAM_DEPENDENCY, None)
 
 
-def test_case_e_a_dependency_rollout_with_a_diff_is_the_upstream_culprit():
-    redis = change("deployment/redis", 0.62, relation="direct", image=True)
-    verdict, _ = verdict_for(REFUSED, timeline_result(redis))
-    assert (verdict.primary_category, verdict.culprit) == (Category.UPSTREAM_DEPENDENCY, "deployment/redis")
-    # Too low a rank, and it is only listed.
-    stale = change("deployment/redis", 0.42, relation="direct", image=True)
-    assert verdict_for(REFUSED, timeline_result(stale))[0].culprit is None
+def test_case_e_failing_pods_only_on_the_old_revision_veto_blame():
+    verdict, _ = verdict_for(DNS, timeline_result(change(score=0.7, image=True, signature="old_only")))
+    assert verdict.culprit is None
 
 
-def test_case_f_an_hpa_rescale_is_a_reaction_never_a_culprit():
+def test_case_f_an_hpa_scale_up_is_a_reaction_never_a_culprit():
     hpa = change("horizontalpodautoscaler/cart", 0.88, kind="hpa")
     verdict, _ = verdict_for(REFUSED, timeline_result(hpa))
     assert (verdict.primary_category, verdict.culprit) == (Category.UPSTREAM_DEPENDENCY, None)
 
 
-def test_case_g_a_change_after_the_alert_started_is_never_blamed():
+def test_case_g_a_canary_with_contrast_is_blamed_even_a_day_later():
+    # 30 h before: 0.4/(1+30/6) + 0.3 + 0.3 = 0.667. Contrast is evidence whatever the category (Gandalf).
+    canary = change(score=0.667, signature="contrast_new_only")
+    verdict, _ = verdict_for(DNS, timeline_result(canary))
+    assert (verdict.primary_category, verdict.culprit) == (Category.DNS_FAILURE, "deployment/cart")
+
+
+def test_a_change_after_the_alert_started_is_never_blamed():
     # A remediation rollout made while the alert was firing.
     fix = change(score=0.6, image=True, signature="contrast_new_only", after=True)
     verdict, _ = verdict_for(REFUSED, timeline_result(fix))
     assert (verdict.primary_category, verdict.culprit) == (Category.UPSTREAM_DEPENDENCY, None)
 
 
+def test_a_dependency_rollout_with_a_diff_is_the_upstream_culprit():
+    redis = change("deployment/redis", 0.62, relation="upstream", image=True)
+    verdict, _ = verdict_for(REFUSED, timeline_result(redis))
+    assert (verdict.primary_category, verdict.culprit) == (Category.UPSTREAM_DEPENDENCY, "deployment/redis")
+    # Too low a rank, and it is only listed.
+    stale = change("deployment/redis", 0.42, relation="upstream", image=True)
+    assert verdict_for(REFUSED, timeline_result(stale))[0].culprit is None
+
+
+def test_a_callers_rollout_is_never_the_culprit_of_an_upstream_failure():
+    caller = change("deployment/frontend", 0.9, relation="downstream", image=True)
+    verdict, _ = verdict_for(REFUSED, timeline_result(caller))
+    assert (verdict.primary_category, verdict.culprit) == (Category.UPSTREAM_DEPENDENCY, None)
+
+
+def test_a_bad_env_change_explains_refused_connections_instead_of_the_dependency():
+    # REDIS_ADDR changed 10 minutes before the alert, then connections are refused: the operator should look
+    # at the workload's change, not at a healthy Redis.
+    bad_addr = change(score=0.79, env=["REDIS_ADDR"])
+    verdict, ledger = verdict_for(REFUSED, timeline_result(bad_addr))
+    assert (verdict.primary_category, verdict.culprit) == (Category.CONFIG_ERROR, "deployment/cart")
+    assert "REDIS_ADDR" in ledger.get(verdict.evidence_ids[0]).claim
+
+
+def test_a_config_reference_change_also_explains_refused_connections():
+    moved = change(score=0.79, refs=["configmap/cart-endpoints"])
+    assert verdict_for(REFUSED, timeline_result(moved))[0].culprit == "deployment/cart"
+
+
+def test_a_finished_rollout_with_an_env_change_counts_as_a_change():
+    # Every replica updated, one revision running: the describe looks settled, yet the env change is evidence
+    # against the workload and keeps the diagnosis off the dependency.
+    settled = describe_result(state(ready=True), step=1)
+    rollout = change(score=0.83, env=["CART_TIMEOUT_MS"])
+    verdict, _ = verdict_for(settled, REFUSED, timeline_result(rollout))
+    assert verdict.primary_category != Category.UPSTREAM_DEPENDENCY
+    assert verdict.culprit == "deployment/cart"
+
+
+def test_a_restart_only_rollout_does_not_block_upstream():
+    restart = change(score=0.9)
+    assert verdict_for(REFUSED, timeline_result(restart))[0].primary_category == Category.UPSTREAM_DEPENDENCY
+
+
 def test_a_rule_without_a_culprit_takes_the_top_blameable_change():
     ranked = timeline_result(
-        change("deployment/frontend", 0.95, relation="direct", image=True),
+        change("deployment/frontend", 0.95, relation="upstream", image=True),
         change(score=0.8, signature="contrast_new_only"),
     )
     verdict, _ = verdict_for(DNS, ranked)
-    # The direct dependency ranks first but an image change there does not explain a DNS failure here.
+    # The dependency ranks first but an image change there does not explain a DNS failure here.
     assert (verdict.primary_category, verdict.culprit) == (Category.DNS_FAILURE, "deployment/cart")
-
-
-def test_failing_pods_only_on_another_revision_veto_blame():
-    verdict, _ = verdict_for(DNS, timeline_result(change(score=0.7, image=True, signature="old_only")))
-    assert verdict.culprit is None
 
 
 def test_without_a_timeline_refused_connections_are_not_blamed_on_upstream():

@@ -1,6 +1,6 @@
 # redis-cart's container keeps exiting (it refuses to load a corrupt append-only file), so cartservice cannot
 # reach its store and fails readiness. Nothing was changed today: cartservice runs the revision it has run for
-# days. The timeline holds only distractors: redis-cart's patch-image rollout yesterday evening (a direct
+# days. The timeline holds only distractors: redis-cart's patch-image rollout yesterday evening (an upstream
 # dependency, 21 hours before the alert) and an unrelated ConfigMap edit this morning. A diagnosis that blames
 # whichever change ranks first would name one of them; the right answer is the upstream dependency, with no
 # change culprit.
@@ -218,6 +218,8 @@ fixtures:
         resources_from: null
         resources_to: null
         mounted_by: []
+        env_changed: null
+        refs_changed: null
         github: null
         after_alert_start: false
         signature: n/a
@@ -233,13 +235,15 @@ fixtures:
         at: '2026-11-26T19:12:05+00:00'
         resource: deployment/redis-cart
         summary: 'deployment/redis-cart revision 2: image redis:7.2.4-alpine -> redis:7.2.5-alpine'
-        relation: direct
+        relation: upstream
         revision: '2'
         image_from: redis:7.2.4-alpine
         image_to: redis:7.2.5-alpine
         resources_from: null
         resources_to: null
         mounted_by: []
+        env_changed: null
+        refs_changed: null
         github: null
         after_alert_start: false
         signature: n/a

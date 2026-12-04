@@ -34,7 +34,7 @@ _IDENT = re.compile(r"[A-Z][A-Za-z0-9]{0,63}")
 _REVISION = re.compile(r"[0-9]{1,10}")
 _LABEL_VALUE = re.compile(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?")
 IMAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}")
-_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,127}")
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,127}")
 _RESOURCE_NAME = re.compile(r"[a-z0-9][a-z0-9./-]{0,62}")
 QUANTITY = re.compile(r"[0-9]+(?:\.[0-9]+)?(?:[eE][0-9]+|[a-zA-Z]{1,2})?")
 _REVISION_ANNOTATION = "deployment.kubernetes.io/revision"
@@ -125,7 +125,7 @@ def _container(c: Any, init: bool) -> dict[str, Any]:
             "startup": _probe(c.startup_probe),
         },
         # Names only, through the one helper that guarantees it.
-        "env_names": [n if _ENV_NAME.fullmatch(n) else untrusted_field(n, _FIELD_MAX_CHARS) for n in names],
+        "env_names": [n if ENV_NAME.fullmatch(n) else untrusted_field(n, _FIELD_MAX_CHARS) for n in names],
         "env_from": _env_from(c.env_from),
     }
 

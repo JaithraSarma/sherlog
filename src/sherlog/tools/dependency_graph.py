@@ -10,7 +10,7 @@ The namespace graph is cached for 60 s on the tool context, since `deploy_timeli
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -77,13 +77,12 @@ class NamespaceGraph:
     def downstream(self, resource: str) -> list[dict[str, str]]:
         return sorted(({"resource": s, "via": v} for s, d, v in self.edges if d == resource), key=_order)
 
-    def neighbours(self, resource: str) -> frozenset[str]:
-        """Everything one edge away from `resource`, in either direction."""
-        return frozenset(
-            other
-            for s, d, _ in self.edges
-            for other in ((d,) if s == resource else (s,) if d == resource else ())
-        )
+    def neighbours(self, resource: str, direction: Literal["upstream", "downstream"]) -> frozenset[str]:
+        """Everything one edge away from `resource`: what it calls or is controlled by (upstream), or what
+        calls or routes to it (downstream)."""
+        if direction == "upstream":
+            return frozenset(d for s, d, _ in self.edges if s == resource)
+        return frozenset(s for s, d, _ in self.edges if d == resource)
 
 
 def _order(edge: dict[str, str]) -> tuple[str, str]:
@@ -92,6 +91,27 @@ def _order(edge: dict[str, str]) -> tuple[str, str]:
 
 def _name(value: str | None) -> str | None:
     return value if value and len(value) <= 253 and OBJECT_NAME.fullmatch(value) else None
+
+
+def secrets_of(obj: Any) -> frozenset[str]:
+    """Secret names a workload's pod template references (volumes, projected volumes, envFrom, env
+    `secretKeyRef`). Names only, from the template: no Secret is read."""
+    spec = obj.spec.template.spec
+    if spec is None:
+        return frozenset()
+    names: set[str | None] = set()
+    for volume in spec.volumes or []:
+        if volume.secret is not None:
+            names.add(volume.secret.secret_name)
+        if volume.projected is not None:
+            names.update(s.secret.name for s in volume.projected.sources or [] if s.secret is not None)
+    for c in (spec.init_containers or []) + (spec.containers or []):
+        names.update(s.secret_ref.name for s in c.env_from or [] if s.secret_ref is not None)
+        for e in c.env or []:
+            ref = e.value_from.secret_key_ref if e.value_from is not None else None
+            if ref is not None:
+                names.add(ref.name)
+    return frozenset(n for n in map(_name, names) if n is not None)
 
 
 def configmaps_of(obj: Any) -> frozenset[str]:

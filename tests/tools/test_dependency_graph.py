@@ -227,3 +227,48 @@ def test_digest_lists_both_directions():
         "upstream: service/db (env)\n"
         "downstream: -"
     )
+
+
+async def test_neighbours_have_a_direction():
+    ctx, _, _ = shop()
+    graph = await namespace_graph(ctx, ctx.kube, "shop")
+    assert graph.neighbours("deployment/cart", "upstream") == frozenset(
+        {
+            "deployment/db",
+            "rollout/cart-rollout",
+            "service/db",
+            "service/redis-cart",
+            "statefulset/redis-cart",
+        }
+    )
+    assert graph.neighbours("deployment/cart", "downstream") == frozenset(
+        {"deployment/frontend", "ingress/api", "service/cart"}
+    )
+
+
+def test_secrets_referenced_by_a_workload():
+    from kubernetes.client import (
+        V1EnvFromSource,
+        V1SecretEnvSource,
+        V1SecretKeySelector,
+        V1SecretProjection,
+        V1SecretVolumeSource,
+    )
+
+    from sherlog.tools.dependency_graph import secrets_of
+
+    obj = with_env(
+        deployment("checkout"),
+        V1EnvVar(name="P", value_from=V1EnvVarSource(secret_key_ref=V1SecretKeySelector(name="db", key="p"))),
+        volumes=[
+            V1Volume(name="tls", secret=V1SecretVolumeSource(secret_name="tls")),
+            V1Volume(
+                name="all",
+                projected=V1ProjectedVolumeSource(
+                    sources=[V1VolumeProjection(secret=V1SecretProjection(name="api"))]
+                ),
+            ),
+        ],
+        env_from=[V1EnvFromSource(secret_ref=V1SecretEnvSource(name="env-secret"))],
+    )
+    assert secrets_of(obj) == frozenset({"db", "tls", "api", "env-secret"})

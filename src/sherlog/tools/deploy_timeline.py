@@ -24,9 +24,15 @@ from sherlog.correlate import MAX_RANKED, Change, PodRevision, Ranked, Relation,
 from sherlog.errors import FrameworkError, ToolError
 from sherlog.integrations.github import GitHubClient
 from sherlog.k8s_names import OBJECT_NAME, Namespace, ObjectName
-from sherlog.tools.dependency_graph import NamespaceGraph, WorkloadNode, namespace_graph
+from sherlog.tools.dependency_graph import (
+    NamespaceGraph,
+    WorkloadNode,
+    configmaps_of,
+    namespace_graph,
+    secrets_of,
+)
 from sherlog.tools.kube import Kube
-from sherlog.tools.kube_describe import IMAGE, QUANTITY, annotation_revision, revision_hash_of
+from sherlog.tools.kube_describe import ENV_NAME, IMAGE, QUANTITY, annotation_revision, revision_hash_of
 from sherlog.tools.kube_events import last_seen
 
 if TYPE_CHECKING:
@@ -55,6 +61,10 @@ NODE_REASONS = frozenset(
 _NEW_SIZE = re.compile(r"New size: ([0-9]{1,6})")
 _SCALED = re.compile(r"^Scaled (up|down) replica set \S+ (?:from [0-9]{1,6} )?to ([0-9]{1,6})")
 _REPO_SLUG = re.compile(r"[^a-z0-9.-]+")
+_NAME_MAX_CHARS = 64
+# What `kubectl rollout restart` changes: a new template, nothing that alters what runs.
+_RESTARTED_AT = "kubectl.kubernetes.io/restartedAt"
+_TEMPLATE_HASH = "pod-template-hash"
 _DIGEST_CHANGES = 10
 
 
@@ -75,11 +85,25 @@ def _iso(at: datetime) -> str:
     return at.astimezone(UTC).isoformat()
 
 
+_MANAGERS = frozenset(
+    {
+        "kubectl-edit",
+        "kubectl-client-side-apply",
+        "kubectl-patch",
+        "kubectl-create",
+        "kubectl-label",
+        "kubectl-annotate",
+        "kube-controller-manager",
+        "helm",
+    }
+)
+
+
 def field_manager(manager: object) -> str:
     """Who wrote a ConfigMap, reduced to a known tool: the field manager is free text any client sets."""
     if not isinstance(manager, str):
         return "other"
-    if manager in ("kubectl-edit", "kubectl-client-side-apply", "kube-controller-manager", "helm"):
+    if manager in _MANAGERS:
         return manager
     if manager == "kubectl":
         # kubectl's server-side apply records itself under its bare name.
@@ -97,15 +121,22 @@ class _Relations:
     def __init__(self, graph: NamespaceGraph, target: WorkloadNode | None, nodes: frozenset[str]) -> None:
         self.graph = graph
         self.target = target
-        self.neighbours = graph.neighbours(target.resource) if target else frozenset()
+        self.upstream = graph.neighbours(target.resource, "upstream") if target else frozenset()
+        self.downstream = graph.neighbours(target.resource, "downstream") if target else frozenset()
         self.nodes = nodes
+
+    def _side(self, resources: set[str]) -> Relation:
+        # Upstream first: a cycle's other end is something the workload calls, which can explain it.
+        if self.upstream & resources:
+            return "upstream"
+        return "downstream" if self.downstream & resources else "same_namespace"
 
     def of(self, resource: str) -> Relation:
         if self.target is None:
             return "same_namespace"
         if resource == self.target.resource:
             return "same_workload"
-        return "direct" if resource in self.neighbours else "same_namespace"
+        return self._side({resource})
 
     def mounted_by(self, configmap: str) -> tuple[str, ...]:
         return tuple(sorted(r for r, node in self.graph.workloads.items() if configmap in node.configmaps))
@@ -114,14 +145,15 @@ class _Relations:
         # A ConfigMap the failing pods mount or read env from is an input of the workload itself.
         if self.target is not None and self.target.resource in readers:
             return "same_workload"
-        return "direct" if self.neighbours & set(readers) else "same_namespace"
+        return self._side(set(readers))
 
     def hpa(self, name: str) -> Relation:
         # Not read: an HPA is conventionally named after the workload it scales (docs/ideas.md).
         return "same_workload" if self.target is not None and name == self.target.name else "same_namespace"
 
     def node(self, name: str) -> Relation:
-        return "direct" if name in self.nodes else "other"
+        # The workload runs on it: something it depends on.
+        return "upstream" if name in self.nodes else "other"
 
 
 def _containers(rs: Any) -> dict[str, Any]:
@@ -148,12 +180,53 @@ def _resources(c: Any) -> dict[str, str]:
     return found
 
 
+def _env_name(name: str) -> str:
+    return name if ENV_NAME.fullmatch(name) else untrusted_field(name, _NAME_MAX_CHARS)
+
+
+def _env_changed(before: Any, after: Any) -> list[str]:
+    """Names of env vars added, removed, or given another value or source. Values are compared here and
+    dropped: only names leave this function."""
+
+    def sources(c: Any) -> dict[str, Any]:
+        return {
+            e.name: (e.value, e.value_from.to_dict() if e.value_from is not None else None)
+            for e in c.env or []
+            if e.name
+        }
+
+    was, now = sources(before), sources(after)
+    return sorted(_env_name(n) for n in was.keys() | now.keys() if was.get(n) != now.get(n))
+
+
+def _refs(rs: Any) -> set[str]:
+    return {f"configmap/{n}" for n in configmaps_of(rs)} | {f"secret/{n}" for n in secrets_of(rs)}
+
+
+def _restart_only(rs: Any, previous: Any) -> bool:
+    """Whether two pod templates differ only in `kubectl rollout restart`'s annotation (and the hash label
+    every ReplicaSet gets). Compared in code; nothing of either template is kept."""
+
+    def comparable(r: Any) -> dict[str, Any]:
+        template = r.spec.template.to_dict() if r.spec and r.spec.template else {}
+        metadata = template.get("metadata") or {}
+        metadata["labels"] = {k: v for k, v in (metadata.get("labels") or {}).items() if k != _TEMPLATE_HASH}
+        metadata["annotations"] = {
+            k: v for k, v in (metadata.get("annotations") or {}).items() if k != _RESTARTED_AT
+        }
+        template["metadata"] = metadata
+        return template
+
+    return comparable(rs) == comparable(previous)
+
+
 def _rollout(deploy: str, revision: str, rs: Any, previous: Any | None, relation: Relation) -> Change:
     """One revision of `deploy`, diffed against the revision before it."""
     diffs = []
     image_from = image_to = None
     res_from: dict[str, dict[str, str]] = {}
     res_to: dict[str, dict[str, str]] = {}
+    env_changed: set[str] = set()
     old = _containers(previous) if previous is not None else {}
     for name, c in sorted(_containers(rs).items()):
         before = old.get(name)
@@ -170,11 +243,19 @@ def _rollout(deploy: str, revision: str, rs: Any, previous: Any | None, relation
             res_from[name] = {k: was.get(k, "-") for k in changed}
             res_to[name] = {k: now.get(k, "-") for k in changed}
             diffs.extend(f"{k.replace('.', ' ')} {was.get(k, '-')} -> {now.get(k, '-')}" for k in changed)
-    detail = (
-        "; ".join(diffs)
-        if diffs
-        else ("first revision" if previous is None else "no image or resource change")
-    )
+        env_changed.update(_env_changed(before, c))
+    refs_changed = sorted(_refs(rs) ^ _refs(previous)) if previous is not None else []
+    if env_changed:
+        diffs.append("env changed: " + ",".join(sorted(env_changed)))
+    if refs_changed:
+        diffs.append("refs changed: " + ",".join(refs_changed))
+    if diffs:
+        detail = "; ".join(diffs)
+    elif previous is None:
+        detail = "first revision"
+    else:
+        detail = "restart only" if _restart_only(rs, previous) else "other template fields changed"
+
     return Change(
         id=f"rollout:{rs.metadata.name}",
         kind="rollout",
@@ -189,6 +270,8 @@ def _rollout(deploy: str, revision: str, rs: Any, previous: Any | None, relation
         image_to=image_to,
         resources_from=res_from or None,
         resources_to=res_to or None,
+        env_changed=tuple(sorted(env_changed)),
+        refs_changed=tuple(refs_changed),
     )
 
 
@@ -433,6 +516,8 @@ def _row(r: Ranked, alert_start: datetime) -> dict[str, Any]:
         "resources_from": c.resources_from,
         "resources_to": c.resources_to,
         "mounted_by": list(c.mounted_by),
+        "env_changed": list(c.env_changed) or None,
+        "refs_changed": list(c.refs_changed) or None,
         "github": c.github,
         "after_alert_start": c.at > alert_start,
         "signature": r.signature,
@@ -501,6 +586,10 @@ def _diff_text(c: dict[str, Any]) -> str | None:
     for container, before in sorted((c["resources_from"] or {}).items()):
         after = c["resources_to"][container]
         parts.extend(f"{container} {key} {value} -> {after[key]}" for key, value in sorted(before.items()))
+    if c["env_changed"]:
+        parts.append("env " + ",".join(c["env_changed"]))
+    if c["refs_changed"]:
+        parts.append("refs " + ",".join(c["refs_changed"]))
     if c["mounted_by"]:
         parts.append("read by " + ",".join(c["mounted_by"]))
     return "; ".join(parts) or None

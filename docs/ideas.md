@@ -49,3 +49,12 @@ These gaps in the text rules are known and accepted for now:
 - **Release note:** `SHERLOG_GITHUB_REPOS` entries are now validated as `owner/name` (and `.`/`..` names are
   refused); a malformed entry fails settings validation at startup instead of producing an API error later.
   Workflow runs count as deploys only for workflows named in `SHERLOG_GITHUB_DEPLOY_WORKFLOWS`.
+- **StatefulSet and DaemonSet changes are invisible.** Only Deployments have ReplicaSet revisions; a
+  StatefulSet dependency such as a Redis or a database rolls out through ControllerRevisions, which the
+  timeline does not read, so its rollouts never appear (and can never be the upstream culprit).
+- **An upstream's own ConfigMap edit is never eligible.** ConfigMap evidence requires that the failing
+  workload reads it; a ConfigMap read only by a dependency is listed with relation `upstream` but cannot be
+  blamed, even for an upstream failure.
+- **Contrast fits any category (Gandalf).** A rollout whose new pods fail while old ones serve is blamed for
+  whatever category the rules diagnose. The trade-off: a DNS failure that only the freshly scheduled pods hit
+  (new node, stale resolver) is blamed on the rollout, which is correlation through scheduling, not cause.

@@ -16,10 +16,12 @@ Blame needs evidence beyond timing (`eligibility`, `blameable`): a change made a
 cause; HPA rescales and scale changes are reactions to load, not causes; a GitHub deploy is not a cluster
 object, so it can support a rollout but never be the culprit. Otherwise a change is blameable when it ranks
 at least `BLAME_SCORE` and either shows the revision contrast, or its structured diff fits the diagnosed
-category (a resources diff for memory, an image diff for a pull failure, a ConfigMap the failing workload
-reads for a config error).
+category: a memory (CPU) decrease for memory (CPU) trouble, an image diff for a pull failure or a crash, an
+env or config-ref change or an edited ConfigMap the failing workload reads for a config error, and a change
+to something the workload calls (upstream, never its callers) for an upstream failure.
 """
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -28,13 +30,15 @@ from typing import Any, Literal
 from sherlog.vocab import Category
 
 ChangeKind = Literal["rollout", "configmap", "hpa", "node", "github_deploy", "scale"]
-Relation = Literal["same_workload", "direct", "same_namespace", "other"]
+# `upstream`: something the failing workload calls (or runs on); `downstream`: one of its callers.
+Relation = Literal["same_workload", "upstream", "downstream", "same_namespace", "other"]
 Signature = Literal["contrast_new_only", "no_contrast", "old_only", "none_failing", "n/a"]
 
 WEIGHTS = {"proximity": 0.4, "blast_radius": 0.3, "new_revision": 0.3}
 BLAST_RADIUS: dict[Relation, float] = {
     "same_workload": 1.0,
-    "direct": 0.6,
+    "upstream": 0.6,
+    "downstream": 0.6,
     "same_namespace": 0.3,
     "other": 0.1,
 }
@@ -51,9 +55,28 @@ MAX_RANKED = 10
 # The rank a change needs before its evidence is considered at all.
 BLAME_SCORE = 0.5
 _REACTIONS = frozenset({"hpa", "scale"})
-_RESOURCE_CATEGORIES = frozenset({Category.MEMORY_LIMIT, Category.CPU_THROTTLING})
+# Which resource a category is about; only a decrease of it can cause the category.
+_RESOURCE_OF = {Category.MEMORY_LIMIT: "memory", Category.CPU_THROTTLING: "cpu"}
 _IMAGE_CATEGORIES = frozenset({Category.IMAGE_PULL, Category.APP_CRASH, Category.CODE_REGRESSION})
 _CONFIG_CATEGORIES = frozenset({Category.CONFIG_ERROR, Category.MISSING_SECRET})
+_ENV_CATEGORIES = frozenset({Category.CONFIG_ERROR, Category.APP_CRASH})
+_QUANTITY = re.compile(r"([0-9]+(?:\.[0-9]+)?)(?:[eE]([0-9]+)|(Ki|Mi|Gi|Ti|Pi|Ei|m|k|M|G|T|P|E))?")
+_SUFFIX = {
+    None: 1.0,
+    "m": 1e-3,
+    "k": 1e3,
+    "M": 1e6,
+    "G": 1e9,
+    "T": 1e12,
+    "P": 1e15,
+    "E": 1e18,
+    "Ki": 2.0**10,
+    "Mi": 2.0**20,
+    "Gi": 2.0**30,
+    "Ti": 2.0**40,
+    "Pi": 2.0**50,
+    "Ei": 2.0**60,
+}
 
 
 @dataclass(frozen=True)
@@ -77,6 +100,10 @@ class Change:
     resources_to: dict[str, dict[str, str]] | None = None
     # Workloads that mount or read a changed ConfigMap.
     mounted_by: tuple[str, ...] = ()
+    # Env var names whose value or source changed (values are compared in code, never kept), and the
+    # ConfigMaps/Secrets the pod template started or stopped referencing, as `kind/name`.
+    env_changed: tuple[str, ...] = ()
+    refs_changed: tuple[str, ...] = ()
     # The GitHub deploy that triggered a rollout, when one matched it.
     github: str | None = None
 
@@ -148,9 +175,47 @@ def rank(
     return ranked[:MAX_RANKED]
 
 
-def _diffs(row: Mapping[str, Any]) -> tuple[bool, bool]:
-    """(image changed, resources changed) for a rollout row."""
-    return row.get("image_to") is not None, bool(row.get("resources_to"))
+def quantity(text: str) -> float | None:
+    """A Kubernetes quantity (`128Mi`, `500m`, `1e3`) as a number, or None when it is not one."""
+    m = _QUANTITY.fullmatch(text)
+    if m is None:
+        return None
+    number, exponent, suffix = m.groups()
+    return float(number) * (10.0 ** int(exponent) if exponent else _SUFFIX[suffix])
+
+
+def _decreased(row: Mapping[str, Any], resource: str) -> bool:
+    """Whether any container's request or limit of `resource` went down. A limit added where there was none
+    (`-`) is a decrease from unlimited; one removed is an increase."""
+    before, after = row.get("resources_from") or {}, row.get("resources_to") or {}
+    for container, keys in before.items():
+        for key, was in keys.items():
+            if key.rpartition(".")[2] != resource:
+                continue
+            now = after.get(container, {}).get(key, "-")
+            old_value = float("inf") if was == "-" else quantity(was)
+            new_value = float("inf") if now == "-" else quantity(now)
+            if old_value is not None and new_value is not None and new_value < old_value:
+                return True
+    return False
+
+
+def _evidence(row: Mapping[str, Any]) -> str | None:
+    """What a rollout or ConfigMap row shows beyond timing, or None."""
+    if row["signature"] == "contrast_new_only":
+        return "fault only on the new revision"
+    if row["kind"] == "rollout":
+        if row.get("image_to") is not None:
+            return "image changed"
+        if row.get("resources_to"):
+            return "resources changed"
+        if row.get("env_changed"):
+            return "env changed"
+        if row.get("refs_changed"):
+            return "config refs changed"
+    if row["kind"] == "configmap" and row["relation"] == "same_workload":
+        return "read by the failing workload"
+    return None
 
 
 def eligibility(row: Mapping[str, Any]) -> tuple[bool, str]:
@@ -166,17 +231,19 @@ def eligibility(row: Mapping[str, Any]) -> tuple[bool, str]:
         return False, "failing pods only on another revision"
     if row["score"] < BLAME_SCORE:
         return False, f"rank score below {BLAME_SCORE}"
-    if row["signature"] == "contrast_new_only":
-        return True, "fault only on the new revision"
-    if row["kind"] == "rollout":
-        image, resources = _diffs(row)
-        if image:
-            return True, "image changed"
-        if resources:
-            return True, "resources changed"
-    if row["kind"] == "configmap" and row["relation"] == "same_workload":
-        return True, "read by the failing workload"
-    return False, "no evidence beyond timing"
+    evidence = _evidence(row)
+    return (True, evidence) if evidence is not None else (False, "no evidence beyond timing")
+
+
+def points_at_workload(row: Mapping[str, Any]) -> bool:
+    """Whether an eligible change is evidence against the failing workload's own configuration or build:
+    the revision contrast, a changed env var or config reference, or an edited ConfigMap it reads. An image
+    or resources diff alone is an ordinary deploy, not evidence that a dependency is fine."""
+    if row["relation"] != "same_workload" or not eligibility(row)[0]:
+        return False
+    if row["signature"] == "contrast_new_only" or row["kind"] == "configmap":
+        return True
+    return bool(row.get("env_changed") or row.get("refs_changed"))
 
 
 def blameable(row: Mapping[str, Any], category: Category | str) -> bool:
@@ -188,10 +255,15 @@ def blameable(row: Mapping[str, Any], category: Category | str) -> bool:
         return True
     if row["kind"] == "configmap":
         return category in _CONFIG_CATEGORIES
-    image, resources = _diffs(row)
-    if row["relation"] == "direct":
-        # A dependency's own change explains a failure to reach it, not anything else here.
+    if row["relation"] == "upstream":
+        # Something the workload calls changed: that explains failing to reach it, nothing else here.
         return category == Category.UPSTREAM_DEPENDENCY
     if row["relation"] != "same_workload":
         return False
-    return (resources and category in _RESOURCE_CATEGORIES) or (image and category in _IMAGE_CATEGORIES)
+    resource = _RESOURCE_OF.get(Category(category))
+    return (
+        (resource is not None and _decreased(row, resource))
+        or (row.get("image_to") is not None and category in _IMAGE_CATEGORIES)
+        or (bool(row.get("env_changed")) and category in _ENV_CATEGORIES)
+        or (bool(row.get("refs_changed")) and category in _CONFIG_CATEGORIES)
+    )

@@ -262,6 +262,8 @@ fixtures:
         resources_to: null
         mounted_by:
         - deployment/checkoutservice
+        env_changed: null
+        refs_changed: null
         github: null
         after_alert_start: false
         signature: n/a
@@ -277,13 +279,15 @@ fixtures:
         at: '2026-11-26T08:41:17+00:00'
         resource: deployment/frontend
         summary: 'deployment/frontend revision 4: image frontend:v0.10.1 -> frontend:v0.10.2'
-        relation: direct
+        relation: downstream
         revision: '4'
         image_from: us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.1
         image_to: us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.2
         resources_from: null
         resources_to: null
         mounted_by: []
+        env_changed: null
+        refs_changed: null
         github: null
         after_alert_start: false
         signature: n/a
