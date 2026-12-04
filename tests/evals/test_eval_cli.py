@@ -132,6 +132,24 @@ def test_compare_checks_the_base_too():
     assert problems == ["a: base scored n=3 < expected n=20"]
 
 
+def unrecorded(scenario_id: str) -> dict:
+    return scenario_summary(scenario_id, None, 0) | {"framework_errors": 0, "not_recorded": 20}
+
+
+def test_compare_skips_scenarios_neither_side_recorded(tmp_path, capsys):
+    base = summary(scenario_summary("a", 1.0, 20), unrecorded("b"))
+    new = summary(scenario_summary("a", 1.0, 20), unrecorded("b"), unrecorded("c"))
+    assert gate(tmp_path, base, new) == 0
+    assert "compare: ok" in capsys.readouterr().out
+
+
+def test_compare_fails_when_a_recording_is_lost(tmp_path, capsys):
+    base = summary(scenario_summary("a", 1.0, 20))
+    new = summary(unrecorded("a"))
+    assert gate(tmp_path, base, new) == 1
+    assert "a: recorded in base, not recorded in new" in capsys.readouterr().out
+
+
 def test_compare_fails_when_a_scenario_disappears(tmp_path, capsys):
     base = summary(scenario_summary("a", 1.0, 20), scenario_summary("b", 1.0, 20))
     new = summary(scenario_summary("a", 1.0, 20))
@@ -171,10 +189,47 @@ def test_run_smoke_selects_by_tag(tmp_path):
     assert [s["scenario_id"] for s in data["scenarios"]] == ["one"]
 
 
-def test_run_rejects_the_unbuilt_llm_arm(tmp_path, capsys):
-    args = ["run", "--arm", "sherlog", "--scenarios", "all", "--out", str(tmp_path)]
+def test_sherlog_arm_without_cassettes_reports_scenarios_not_recorded(tmp_path, capsys):
+    out = tmp_path / "out"
+    args = ["run", "--arm", "sherlog", "--scenarios", "upstream-*", "--out", str(out)]
+    code = main([*args, "--scenario-dir", str(SCENARIO_DIR), "--cassette-dir", str(tmp_path / "none")])
+    assert code == 0
+    assert "not recorded (not scored): upstream-redis-down" in capsys.readouterr().out
+    [only] = json.loads((out / "summary.json").read_text(encoding="utf-8"))["scenarios"]
+    assert (only["not_recorded"], only["n_scored"], only["framework_errors"]) == (1, 0, 0)
+    markdown = (out / "summary.md").read_text(encoding="utf-8")
+    assert "1 not recorded" in markdown
+    assert "Not recorded (no LLM cassette, so not scored): upstream-redis-down." in markdown
+
+
+def test_a_stale_llm_cassette_fails_the_eval_command(tmp_path, capsys):
+    cassettes = tmp_path / "cassettes"
+    (cassettes / "upstream-redis-down").mkdir(parents=True)
+    response = {
+        "content": None,
+        "tool_calls": [],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 1,
+        "completion_tokens": 1,
+    }
+    stale = {
+        "scenario_id": "upstream-redis-down",
+        "run": 0,
+        "entries": [{"turn": 0, "role": "reasoning", "prompt_sha256": "0" * 64, "response": response}],
+    }
+    (cassettes / "upstream-redis-down" / "run-0.json").write_text(json.dumps(stale), encoding="utf-8")
+    args = ["run", "--arm", "sherlog", "--scenarios", "upstream-*", "--out", str(tmp_path / "out")]
+    code = main([*args, "--scenario-dir", str(SCENARIO_DIR), "--cassette-dir", str(cassettes)])
+    assert code == 1
+    assert "re-record required" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+def test_record_only_applies_to_the_sherlog_arm(tmp_path, capsys):
+    args = ["run", "--arm", "baseline", "--record", "--out", str(tmp_path)]
     assert main([*args, "--scenario-dir", str(SCENARIO_DIR)]) == 2
-    assert "sherlog arm is not available yet" in capsys.readouterr().err
+    assert "--record only applies to the sherlog arm" in capsys.readouterr().err
 
 
 def test_run_reports_an_empty_selection(tmp_path, capsys):

@@ -22,6 +22,8 @@ class RunRecord(BaseModel):
     # Infrastructure failures (429 exhaustion, timeouts, provider down, LLM cassette miss): not scored.
     framework_error: bool
     framework_error_reason: str | None
+    # The sherlog arm had no LLM cassette for this run in replay: neither scored nor an error.
+    not_recorded: bool = False
     verdict: Verdict | None
     findings: list[dict[str, Any]]
     score: Score | None
@@ -44,6 +46,8 @@ class ScenarioSummary(BaseModel):
     n_scored: int
     framework_errors: int
     framework_error_reasons: list[str]
+    # Runs with no LLM cassette to replay (sherlog arm); they are not scored.
+    not_recorded: int = 0
     # Capability metrics, over scored runs only; None when nothing was scored.
     mean_overall: float | None
     # None below two scored runs: one value has no spread to estimate.
@@ -93,6 +97,7 @@ def summarise_scenario(runs: Sequence[RunRecord], n_expected: int) -> ScenarioSu
         n_scored=len(scored),
         framework_errors=len(errors),
         framework_error_reasons=sorted({r.framework_error_reason or "" for r in errors}),
+        not_recorded=sum(r.not_recorded for r in runs),
         mean_overall=_mean(overall),
         ci95=bootstrap_ci(overall) if len(overall) >= 2 else None,
         accuracy=_mean([1.0 if s.diagnosed == 1 else 0.0 for s in scores]),
@@ -149,6 +154,8 @@ def render_markdown(summary: Summary) -> str:
         flags = [f for f, on in (("synthetic", s.synthetic), ("fixtures stale?", s.fixtures_stale)) if on]
         if s.framework_errors:
             flags.append(f"{s.framework_errors} framework error(s)")
+        if s.not_recorded:
+            flags.append(f"{s.not_recorded} not recorded")
         lines.append(
             f"| {s.scenario_id} | {s.arm} | {s.n_scored}/{s.n_expected} | {_num(s.mean_overall)}{ci} "
             f"| {_num(s.accuracy)} | {_num(s.near_miss_rate)} "
@@ -156,6 +163,9 @@ def render_markdown(summary: Summary) -> str:
             f"| {_num(s.mean_total_tokens, 0)} | {s.cassette_wildcard_hits}/{s.cassette_misses} "
             f"| {', '.join(flags) or '-'} |"
         )
+    unrecorded = [s.scenario_id for s in summary.scenarios if s.not_recorded]
+    if unrecorded:
+        lines += ["", f"Not recorded (no LLM cassette, so not scored): {', '.join(unrecorded)}."]
     errored = [s for s in summary.scenarios if s.framework_errors]
     if errored:
         lines += ["", "## Framework errors", ""]

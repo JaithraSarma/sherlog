@@ -17,7 +17,8 @@ def compare(base: Summary, new: Summary) -> list[str]:
     """Problems that fail the gate; empty means `new` may replace `base`.
 
     New results are held to the base's planned n as well as their own, so a smaller run cannot pass by
-    planning fewer runs.
+    planning fewer runs. A scenario with no LLM recording in new is left out only when base has none either
+    (absent or not recorded): recordings can be added, never lost.
     """
     problems: list[str] = []
     if base.arm != new.arm:
@@ -29,6 +30,11 @@ def compare(base: Summary, new: Summary) -> list[str]:
         n = new_by_id.get(b.scenario_id)
         if n is None:
             problems.append(f"{b.scenario_id}: missing from new results")
+            continue
+        if n.not_recorded and b.not_recorded:
+            continue
+        if n.not_recorded:
+            problems.append(f"{b.scenario_id}: recorded in base, not recorded in new")
             continue
         planned = max(b.n_expected, n.n_expected)
         short = [p for p in (_short("base", b, b.n_expected), _short("new", n, planned)) if p]
@@ -46,6 +52,8 @@ def compare(base: Summary, new: Summary) -> list[str]:
     # A scenario only in new has no accuracy to hold, but its runs must still be complete.
     base_ids = {s.scenario_id for s in base.scenarios}
     for s in new.scenarios:
-        if s.scenario_id not in base_ids and (p := _short("new", s, s.n_expected)):
+        if s.scenario_id in base_ids or s.not_recorded:
+            continue
+        if p := _short("new", s, s.n_expected):
             problems.append(p)
     return problems

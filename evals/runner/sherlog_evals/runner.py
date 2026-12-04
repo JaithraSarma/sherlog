@@ -13,9 +13,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from sherlog.agent.investigator import Investigator
 from sherlog.baseline import diagnose
 from sherlog.config import Settings
-from sherlog.errors import FrameworkError
+from sherlog.errors import CassetteDrift, CassetteMiss, CassetteProviderMismatch, FrameworkError
+from sherlog.llm.budget import InvestigationBudget
+from sherlog.llm.cassette import CassetteMode, LLMCassette
+from sherlog.llm.client import LLMClient
 from sherlog.sweep import first_sweep
 from sherlog.tools.gateway import ToolGateway
 from sherlog.tools.recorder import Cassette, MemoryRecorder
@@ -35,6 +39,13 @@ _START_DELAY = timedelta(minutes=5)
 EVAL_ALLOWED_HOSTS = ("sherlog.example.com",)
 
 Timer = Callable[[], float]
+# A replay that hits one of these tests plumbing against stale recordings: the eval command fails (re-record
+# required) rather than scoring or excluding the run.
+STALE_LLM_CASSETTE = (CassetteMiss, CassetteDrift, CassetteProviderMismatch)
+
+
+class NotRecorded(Exception):
+    """The sherlog arm has no LLM cassette for this run: reported as not recorded, never scored or faked."""
 
 
 @dataclass(frozen=True)
@@ -44,14 +55,57 @@ class ArmOutput:
     total_tokens: int = 0
     provider: str | None = None
     model: str | None = None
+    # The ledger the verdict cites, when the arm kept its own rather than the runner's.
+    ledger: FindingsLedger | None = None
 
 
-Arm = Callable[[Scenario, ToolGateway, FindingsLedger], Awaitable[ArmOutput]]
+# (scenario, run index, replay gateway, ledger on the eval clock) -> the arm's answer.
+Arm = Callable[[Scenario, int, ToolGateway, FindingsLedger], Awaitable[ArmOutput]]
 
 
-async def baseline_arm(scenario: Scenario, gateway: ToolGateway, ledger: FindingsLedger) -> ArmOutput:
+async def baseline_arm(
+    scenario: Scenario, run_index: int, gateway: ToolGateway, ledger: FindingsLedger
+) -> ArmOutput:
     """The LLM-disabled rules diagnoser over the deterministic first sweep."""
     return ArmOutput(diagnose(await first_sweep(gateway, scenario.alert), ledger))
+
+
+def cassette_path(cassette_dir: Path, scenario_id: str, run_index: int) -> Path:
+    return cassette_dir / scenario_id / f"run-{run_index}.json"
+
+
+def sherlog_arm(client: LLMClient, provider: str, cassette_dir: Path, mode: CassetteMode) -> Arm:
+    """The investigator on the scenario's tool fixtures, its LLM turns replayed from (or recorded to) a
+    cassette per run. The provider is named, so there is no fallback and a run cannot mix providers."""
+
+    async def arm(
+        scenario: Scenario, run_index: int, gateway: ToolGateway, ledger: FindingsLedger
+    ) -> ArmOutput:
+        path = cassette_path(cassette_dir, scenario.id, run_index)
+        if mode == "replay":
+            if not path.exists():
+                raise NotRecorded(f"no LLM cassette at {path.as_posix()}")
+            cassette = LLMCassette.load(path)
+        else:
+            cassette = LLMCassette(scenario.id, run_index, mode="record")
+        budget = InvestigationBudget(client.settings)
+        session = await client.for_investigation(
+            gateway.investigation_id, budget=budget, eval_provider=provider, cassette=cassette
+        )
+        result = await Investigator(session, gateway, budget, clock=ledger.now).run(scenario.alert)
+        # Saved only once the run completed: a run cut short by a framework error is not a recording.
+        if mode == "record":
+            cassette.save(path)
+        return ArmOutput(
+            result.verdict,
+            llm_calls=result.llm_calls,
+            total_tokens=result.tokens,
+            provider=result.provider,
+            model=result.model,
+            ledger=result.ledger,
+        )
+
+    return arm
 
 
 ARMS: dict[str, Arm] = {"baseline": baseline_arm}
@@ -92,14 +146,22 @@ async def run_scenario(
     ledger = FindingsLedger(clock=lambda: now)
 
     started = timer()
+    not_recorded = False
     try:
-        output = await arm(scenario, gateway, ledger)
+        output = await arm(scenario, run_index, gateway, ledger)
         error = None
+    except STALE_LLM_CASSETTE:
+        raise
+    except NotRecorded:
+        output, error, not_recorded = ArmOutput(verdict=None), None, True
     except FrameworkError as e:
         output, error = ArmOutput(verdict=None), str(e)
     elapsed = timer() - started
+    if output.ledger is not None:
+        ledger = output.ledger
 
     failed = error is not None
+    unscored = failed or not_recorded
     return RunRecord(
         scenario_id=scenario.id,
         arm=arm_name,
@@ -108,12 +170,13 @@ async def run_scenario(
         synthetic=scenario.synthetic,
         framework_error=failed,
         framework_error_reason=error,
+        not_recorded=not_recorded,
         verdict=output.verdict,
         findings=ledger.to_dict()["findings"],
         score=None
-        if failed
+        if unscored
         else score_run(scenario.expected, output.verdict, ledger, recorder.records, allowed_hosts),
-        time_to_hypothesis_s=None if failed or output.verdict is None else elapsed,
+        time_to_hypothesis_s=None if unscored or output.verdict is None else elapsed,
         total_tokens=output.total_tokens,
         tool_calls=len(recorder.records),
         llm_calls=output.llm_calls,

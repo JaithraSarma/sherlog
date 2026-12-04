@@ -98,7 +98,7 @@ async def test_wildcard_hits_are_counted():
 
 
 async def test_framework_error_is_recorded_not_scored():
-    async def broken(scenario, gateway, ledger):
+    async def broken(scenario, run_index, gateway, ledger):
         raise FrameworkError("groq returned 503")
 
     scenario = Scenario.model_validate(scenario_dict())
@@ -117,11 +117,11 @@ async def test_run_arm_writes_runs_and_summaries(tmp_path):
     scenarios[1].fixtures[0] = scenarios[1].fixtures[0].model_copy(update={"args": {"namespace": "x"}})
     calls = {"n": 0}
 
-    async def flaky(scenario, gateway, ledger):
+    async def flaky(scenario, run_index, gateway, ledger):
         calls["n"] += 1
         if scenario.id == "pull-cart" and calls["n"] == 2:
             raise FrameworkError("timeout talking to provider")
-        return await baseline_arm(scenario, gateway, ledger)
+        return await baseline_arm(scenario, run_index, gateway, ledger)
 
     summary = await run_arm(
         "baseline", scenarios, 3, tmp_path, settings=SETTINGS, arm=flaky, timer=fake_timer()
@@ -154,7 +154,7 @@ async def test_run_arm_writes_runs_and_summaries(tmp_path):
 
 
 async def test_capability_metrics_are_none_when_every_run_failed(tmp_path):
-    async def broken(scenario, gateway, ledger):
+    async def broken(scenario, run_index, gateway, ledger):
         raise FrameworkError("provider down")
 
     summary = await run_arm(
@@ -176,8 +176,8 @@ async def test_eval_allowlist_is_pinned_not_read_from_settings():
     scenario = Scenario.model_validate(scenario_dict())
     link = "https://ops.internal.example/i/1"
 
-    async def linking(scenario, gateway, ledger):
-        output = await baseline_arm(scenario, gateway, ledger)
+    async def linking(scenario, run_index, gateway, ledger):
+        output = await baseline_arm(scenario, run_index, gateway, ledger)
         return ArmOutput(output.verdict.model_copy(update={"recommendation": f"See {link}"}))
 
     settings = Settings(_env_file=None, ui_base_url="https://ops.internal.example")

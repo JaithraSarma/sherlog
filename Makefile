@@ -18,4 +18,9 @@ eval-smoke:
 eval:
 	uv run sherlog-eval run --arm baseline --scenarios all --runs 1
 
-.PHONY: test test-security lint eval-smoke eval
+# Replays the committed LLM cassettes (evals/cassettes/); no network. Re-recording calls Groq live:
+#   uv run --env-file .env sherlog-eval run --arm sherlog --scenarios all --runs 1 --record
+eval-sherlog:
+	uv run sherlog-eval run --arm sherlog --scenarios all --runs 1
+
+.PHONY: test test-security lint eval-smoke eval eval-sherlog
