@@ -1,4 +1,4 @@
-"""The one LLM client: any OpenAI-compatible endpoint, with the provider pinned per investigation (§27).
+"""The one LLM client: any OpenAI-compatible endpoint, with the provider pinned per investigation (Â§27).
 
 Providers differ only in data (`ProviderConfig`), never in code paths, so there is no provider hierarchy.
 Every call is bounded before it is sent (prompt size, investigation budget, per-model rate limit) and
@@ -14,6 +14,7 @@ import openai
 from openai import AsyncOpenAI
 
 from sherlog.config import ProviderConfig, Settings
+from sherlog.context.sanitize import untrusted_field
 from sherlog.errors import CassetteProviderMismatch, LLMUnavailable, PromptTooLarge
 from sherlog.llm.budget import BudgetKind, DailyBudget, InvestigationBudget
 from sherlog.llm.cassette import LLMCassette, prompt_sha256
@@ -29,6 +30,9 @@ CHARS_PER_TOKEN = 3.5
 MAX_ATTEMPTS = 3
 # One meaning of "too long to wait" for a provider's retry-after and the limiter's blocks.
 MAX_RETRY_AFTER_S = MAX_BLOCK_S
+# Groq's error code for a model-written tool call that breaks the schema it was given.
+TOOL_USE_FAILED = "tool_use_failed"
+_REFUSAL_MAX_CHARS = 300
 # OpenAI's SDK refuses to build a client without a key and would otherwise fall back to OPENAI_API_KEY from
 # the environment, which must never be sent to some other provider. Keyless endpoints (Ollama) ignore it.
 _NO_KEY = "unused"
@@ -281,6 +285,12 @@ class LLMClient:
                 continue
             except (openai.AuthenticationError, openai.PermissionDeniedError) as e:
                 raise LLMUnavailable(f"{where}: credentials rejected (HTTP {e.status_code})") from e
+            except openai.BadRequestError as e:
+                if e.code != TOOL_USE_FAILED:
+                    raise
+                # Groq checks tool-call arguments against the schema server-side and refuses a call that
+                # breaks it. That is the model's mistake, which it can correct, not an outage or a bug here.
+                return await self._tool_use_failed(session, model, reserved, estimate, e)
             except (openai.APIConnectionError, openai.InternalServerError) as e:
                 self.limiter.settle(model, reserved=reserved, actual=0)
                 if attempt == MAX_ATTEMPTS:
@@ -305,6 +315,35 @@ class LLMClient:
         reset = _header_reset(headers, "x-ratelimit-reset-requests")
         if _header_int(headers, "x-ratelimit-remaining-requests") == 0 and reset is not None:
             self.limiter.block(model, reset)
+
+    async def _tool_use_failed(
+        self, session: LLMSession, model: str, reserved: int, estimate: int, error: openai.BadRequestError
+    ) -> LLMResponse:
+        # The refusal carries no usage: the prompt is counted at its estimate, and the limiter keeps the whole
+        # reservation because the provider may have metered a generation we never see.
+        self.limiter.settle(model, reserved=reserved, actual=reserved)
+        LLM_TOKENS.labels(model=model).inc(estimate)
+        provider = session.provider.name
+        await self.daily_budget.record(
+            model=model,
+            provider=provider,
+            prompt_tokens=estimate,
+            completion_tokens=0,
+            investigation_id=session.investigation_id,
+        )
+        body = error.body if isinstance(error.body, dict) else {}
+        # The message only: `failed_generation` is the model's raw output, which may echo cluster text.
+        message = str(body.get("message") or "tool call refused by the provider")
+        return LLMResponse(
+            content=None,
+            tool_calls=[],
+            model=model,
+            provider=provider,
+            prompt_tokens=estimate,
+            completion_tokens=0,
+            finish_reason=TOOL_USE_FAILED,
+            error=untrusted_field(message, _REFUSAL_MAX_CHARS),
+        )
 
     async def _account(self, session: LLMSession, model: str, reserved: int, completion: Any) -> LLMResponse:
         provider = session.provider.name

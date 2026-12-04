@@ -284,6 +284,21 @@ async def test_ledger_actions_are_checked_and_reported_back():
     assert result.stopped_by == "verdict"
 
 
+async def test_a_tool_call_the_provider_refused_is_reported_back():
+    refused = {
+        "message": "Tool call validation failed: /kind: value must be one of 'Deployment', 'Pod'",
+        "code": "tool_use_failed",
+    }
+    llm = ScriptedLLM(
+        [httpx2.Response(400, json={"error": refused}), reply(finding(), call("submit_verdict", verdict()))]
+    )
+    result = await (await investigator(llm)).run(OOM.alert)
+    second = user_message(llm.reasoning_bodies()[1])
+    assert "the provider refused your last tool call: Tool call validation failed" in second
+    assert "called no tool" not in second
+    assert (result.stopped_by, result.llm_calls) == ("verdict", 2)
+
+
 async def test_the_ledger_is_capped(monkeypatch):
     monkeypatch.setattr("sherlog.agent.investigator.MAX_ACTIVE_FINDINGS", 2)
     llm = ScriptedLLM([reply(finding(), finding(), finding()), reply(call("submit_verdict", verdict()))])

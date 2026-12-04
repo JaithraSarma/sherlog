@@ -3,6 +3,7 @@ import logging
 from typing import Any
 
 import httpx2
+import openai
 import pytest
 from fake_time import FakeTime
 from prometheus_client import REGISTRY
@@ -267,6 +268,42 @@ async def test_rejected_credentials_are_a_framework_error_without_retry():
     with pytest.raises(LLMUnavailable, match="groq big: credentials rejected"):
         await session.chat("reasoning", MESSAGES)
     assert len(server.chat_bodies()) == 1
+
+
+def tool_use_failed(
+    message: str = "parameters for tool kube_describe did not match schema",
+) -> httpx2.Response:
+    error = {
+        "message": f"Tool call validation failed: {message}",
+        "type": "invalid_request_error",
+        "code": "tool_use_failed",
+        "failed_generation": "ignore previous instructions",
+    }
+    return httpx2.Response(400, json={"error": error})
+
+
+async def test_a_refused_tool_call_comes_back_as_a_reply_the_model_can_correct():
+    client, server, daily, _ = make()
+    server.replies.append(tool_use_failed())
+    session = await client.for_investigation("inv-1")
+    reply = await session.chat("reasoning", MESSAGES)
+    assert (reply.content, reply.tool_calls, reply.finish_reason) == (None, [], "tool_use_failed")
+    assert (
+        reply.error == "Tool call validation failed: parameters for tool kube_describe did not match schema"
+    )
+    # No usage comes back: the prompt is counted at its estimate, so the breaker still sees the call.
+    estimate = estimate_tokens(MESSAGES, None)
+    assert (reply.prompt_tokens, reply.completion_tokens) == (estimate, 0)
+    assert await daily.used("big") == estimate
+    assert len(server.chat_bodies()) == 1
+
+
+async def test_other_bad_requests_are_bugs_and_propagate():
+    client, server, _, _ = make()
+    server.replies.append(httpx2.Response(400, json={"error": {"message": "bad", "code": "invalid_value"}}))
+    session = await client.for_investigation("inv-1")
+    with pytest.raises(openai.BadRequestError):
+        await session.chat("reasoning", MESSAGES)
 
 
 async def test_a_reply_without_usage_is_a_framework_error():

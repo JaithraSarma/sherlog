@@ -25,4 +25,7 @@ class LLMResponse(BaseModel):
     prompt_tokens: int
     completion_tokens: int
     # "length" means the reply hit the completion cap and is cut off; callers parsing it must not trust it.
+    # "tool_use_failed" means the provider refused the model's tool call (see `error`) and nothing came back.
     finish_reason: str | None = None
+    # Why the provider refused the reply, for the model to correct; redacted, whitelisted and capped.
+    error: str | None = None

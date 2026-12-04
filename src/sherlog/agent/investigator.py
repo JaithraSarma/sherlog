@@ -1,4 +1,4 @@
-"""The investigator: a hand-rolled state machine whose working memory is the findings ledger (Â§17).
+"""The investigator: a hand-rolled state machine whose working memory is the findings ledger (Ã‚Â§17).
 
 TOOL_CALL runs queued investigation tools (the first sweep's calls open the queue); EVIDENCE_EVAL indexes
 what came back; HYPOTHESIS_UPDATE applies the model's ledger actions and judges its verdict; PLAN rebuilds the
@@ -246,7 +246,9 @@ class Investigator:
         calls = [Action(name=c.name, arguments=c.arguments) for c in response.tool_calls]
         self.actions = [a for a in calls if a.name in LOCAL_TOOLS]
         self.queue = [] if self.forced else [a for a in calls if a.name not in LOCAL_TOOLS]
-        if not calls:
+        if response.error is not None:
+            self._note(f"the provider refused your last tool call: {response.error}")
+        elif not calls:
             self._note("your last reply called no tool; call a tool, record findings or submit_verdict")
         return Phase.TOOL_CALL
 
