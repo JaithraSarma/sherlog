@@ -1,16 +1,17 @@
-"""`deploy_timeline`: recent changes in a namespace, ranked by how likely each caused the incident.
+"""`deploy_timeline`: recent changes in a namespace, ranked, each marked eligible for blame or not.
 
 Sources (ADR 0007): ReplicaSet revisions for rollouts (Helm upgrades show up here too), ConfigMaps through a
 metadata-only list (their data is never fetched), HPA rescales, scale changes and node events from the
-event stream (which keeps about an hour), and GitHub deployments and workflow runs for the configured
-repos. Secrets are never read, so a Secret change is invisible. Every change names its object as
-`kind/name`, the form verdict culprits take, and every summary is code-built from validated fields or
-whitelisted. `correlate.rank` does the scoring.
+event stream (which keeps about an hour), and GitHub deployments for the configured repos. Secrets are never
+read, so a Secret change is invisible. Every change names its object as `kind/name`, the form verdict
+culprits take, and every summary is code-built from validated fields or whitelisted. `correlate` ranks the
+changes and decides eligibility; the rank score is an ordering, not a probability.
 
-A source that refuses us (RBAC on the `default` namespace's node events, a GitHub rate limit) is reported
-in `skipped` rather than failing the whole timeline.
+A source that fails or refuses us (RBAC on the `default` namespace's node events, a GitHub outage or rate
+limit) is reported in `skipped` rather than failing the whole timeline.
 """
 
+import dataclasses
 import re
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -19,7 +20,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from sherlog.context.digest import cap_digest, digest_fields, join_capped
 from sherlog.context.sanitize import untrusted_field
-from sherlog.correlate import MAX_RANKED, Change, Ranked, Relation, rank
+from sherlog.correlate import MAX_RANKED, Change, PodRevision, Ranked, Relation, eligibility, rank
 from sherlog.errors import FrameworkError, ToolError
 from sherlog.integrations.github import GitHubClient
 from sherlog.k8s_names import OBJECT_NAME, Namespace, ObjectName
@@ -32,16 +33,14 @@ if TYPE_CHECKING:
     from sherlog.tools.registry import ToolContext
 
 DESCRIPTION = (
-    "Changes in a namespace over the last `lookback_hours` (default 24): rollouts (ReplicaSet revisions, "
-    "with image and resource diffs), ConfigMap edits, HPA rescales, scale changes, node events and GitHub "
-    "deployments, ranked by likelihood of causing the incident: score = 0.4 proximity to `alert_start` + "
-    "0.3 blast radius (same workload, direct dependency, same namespace) + 0.3 whether the failing pods run "
-    "only the new revision. Top 10. Secret changes are not visible."
+    "Recent changes in a namespace (rollouts with image/resource diffs, ConfigMap edits, HPA, scale, node "
+    "and GitHub deploy events), ranked. Each says whether evidence makes it eligible for blame, and why."
 )
 SUMMARY_MAX = 160
 # A Deployment scales its ReplicaSets while it rolls out; scaling within this long of a new ReplicaSet is
-# that rollout, not a scale change of its own.
-ROLLOUT_SCALING = timedelta(minutes=15)
+# that rollout, not a scale change of its own. Also how close a GitHub deploy must be to the rollout it
+# triggered to be folded into it.
+ROLLOUT_WINDOW = timedelta(minutes=15)
 NODE_REASONS = frozenset(
     {
         "NodeNotReady",
@@ -53,7 +52,6 @@ NODE_REASONS = frozenset(
         "EvictionThresholdMet",
     }
 )
-_MANAGER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
 _NEW_SIZE = re.compile(r"New size: ([0-9]{1,6})")
 _SCALED = re.compile(r"^Scaled (up|down) replica set \S+ (?:from [0-9]{1,6} )?to ([0-9]{1,6})")
 _REPO_SLUG = re.compile(r"[^a-z0-9.-]+")
@@ -63,15 +61,10 @@ _DIGEST_CHANGES = 10
 class DeployTimelineArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    namespace: Namespace = Field(description="Namespace to read changes from.")
-    workload: ObjectName | None = Field(
-        default=None,
-        description="The failing Deployment, StatefulSet or DaemonSet, for blast radius and revision faults.",
-    )
-    lookback_hours: int = Field(default=24, ge=1, le=72, description="How far back to look for changes.")
-    alert_start: AwareDatetime | None = Field(
-        default=None, description="When the alert started (default now); later changes get no proximity."
-    )
+    namespace: Namespace
+    workload: ObjectName | None = Field(default=None, description="The failing workload.")
+    lookback_hours: int = Field(default=24, ge=1, le=72)
+    alert_start: AwareDatetime | None = Field(default=None, description="Default now.")
 
 
 def _name(value: str | None) -> str | None:
@@ -82,15 +75,29 @@ def _iso(at: datetime) -> str:
     return at.astimezone(UTC).isoformat()
 
 
+def field_manager(manager: object) -> str:
+    """Who wrote a ConfigMap, reduced to a known tool: the field manager is free text any client sets."""
+    if not isinstance(manager, str):
+        return "other"
+    if manager in ("kubectl-edit", "kubectl-client-side-apply", "kube-controller-manager", "helm"):
+        return manager
+    if manager == "kubectl":
+        # kubectl's server-side apply records itself under its bare name.
+        return "kubectl-apply/server-side"
+    if manager.startswith("argocd"):
+        return "argocd"
+    if manager in ("kustomize-controller", "helm-controller") or manager.startswith("flux"):
+        return "flux/kustomize-controller"
+    return "other"
+
+
 class _Relations:
     """How a changed object relates to the failing workload: the blast-radius tier."""
 
     def __init__(self, graph: NamespaceGraph, target: WorkloadNode | None, nodes: frozenset[str]) -> None:
+        self.graph = graph
         self.target = target
         self.neighbours = graph.neighbours(target.resource) if target else frozenset()
-        self.neighbour_configmaps = frozenset(
-            cm for r in self.neighbours if r in graph.workloads for cm in graph.workloads[r].configmaps
-        )
         self.nodes = nodes
 
     def of(self, resource: str) -> Relation:
@@ -100,14 +107,17 @@ class _Relations:
             return "same_workload"
         return "direct" if resource in self.neighbours else "same_namespace"
 
-    def configmap(self, name: str) -> Relation:
+    def mounted_by(self, configmap: str) -> tuple[str, ...]:
+        return tuple(sorted(r for r, node in self.graph.workloads.items() if configmap in node.configmaps))
+
+    def configmap(self, readers: tuple[str, ...]) -> Relation:
         # A ConfigMap the failing pods mount or read env from is an input of the workload itself.
-        if self.target is not None and name in self.target.configmaps:
+        if self.target is not None and self.target.resource in readers:
             return "same_workload"
-        return "direct" if name in self.neighbour_configmaps else self.of(f"configmap/{name}")
+        return "direct" if self.neighbours & set(readers) else "same_namespace"
 
     def hpa(self, name: str) -> Relation:
-        # Not read: an HPA is conventionally named after the workload it scales.
+        # Not read: an HPA is conventionally named after the workload it scales (docs/ideas.md).
         return "same_workload" if self.target is not None and name == self.target.name else "same_namespace"
 
     def node(self, name: str) -> Relation:
@@ -124,7 +134,7 @@ def _image(c: Any) -> str:
     return image if IMAGE.fullmatch(image) else untrusted_field(image, SUMMARY_MAX)
 
 
-def _limits(c: Any) -> dict[str, str]:
+def _resources(c: Any) -> dict[str, str]:
     resources = c.resources
     found = {}
     for kind, values in (
@@ -134,7 +144,7 @@ def _limits(c: Any) -> dict[str, str]:
         for key in ("cpu", "memory"):
             value = str((values or {}).get(key, ""))
             if QUANTITY.fullmatch(value):
-                found[f"{kind} {key}"] = value
+                found[f"{kind}.{key}"] = value
     return found
 
 
@@ -142,6 +152,8 @@ def _rollout(deploy: str, revision: str, rs: Any, previous: Any | None, relation
     """One revision of `deploy`, diffed against the revision before it."""
     diffs = []
     image_from = image_to = None
+    res_from: dict[str, dict[str, str]] = {}
+    res_to: dict[str, dict[str, str]] = {}
     old = _containers(previous) if previous is not None else {}
     for name, c in sorted(_containers(rs).items()):
         before = old.get(name)
@@ -152,12 +164,12 @@ def _rollout(deploy: str, revision: str, rs: Any, previous: Any | None, relation
             diffs.append(f"image {_image(before).rsplit('/', 1)[-1]} -> {_image(c).rsplit('/', 1)[-1]}")
             if image_to is None:
                 image_from, image_to = _image(before), _image(c)
-        was, now = _limits(before), _limits(c)
-        diffs.extend(
-            f"{key} {was.get(key, '-')} -> {now.get(key, '-')}"
-            for key in sorted(was.keys() | now.keys())
-            if was.get(key) != now.get(key)
-        )
+        was, now = _resources(before), _resources(c)
+        changed = sorted(k for k in was.keys() | now.keys() if was.get(k) != now.get(k))
+        if changed:
+            res_from[name] = {k: was.get(k, "-") for k in changed}
+            res_to[name] = {k: now.get(k, "-") for k in changed}
+            diffs.extend(f"{k.replace('.', ' ')} {was.get(k, '-')} -> {now.get(k, '-')}" for k in changed)
     detail = (
         "; ".join(diffs)
         if diffs
@@ -175,6 +187,8 @@ def _rollout(deploy: str, revision: str, rs: Any, previous: Any | None, relation
         revision=revision,
         image_from=image_from,
         image_to=image_to,
+        resources_from=res_from or None,
+        resources_to=res_to or None,
     )
 
 
@@ -220,7 +234,8 @@ def _time(value: object) -> datetime | None:
 
 
 def _configmaps(items: list[dict[str, Any]], since: datetime, rel: _Relations) -> list[Change]:
-    """ConfigMaps last written since `since`: the newest of creation and every managed-fields write."""
+    """ConfigMaps last written since `since`: the newest of creation and every managed-fields write. Only
+    metadata is read; a list item's data, should a server send one, is never looked at."""
     changes = []
     for item in items:
         metadata = item.get("metadata")
@@ -238,12 +253,8 @@ def _configmaps(items: list[dict[str, Any]], since: datetime, rel: _Relations) -
         at, manager = max([(created, None), *writes], key=lambda w: w[0])
         if at < since:
             continue
-        if at == created:
-            what = "created"
-        else:
-            what = "modified" + (
-                f" by {manager}" if isinstance(manager, str) and _MANAGER.fullmatch(manager) else ""
-            )
+        what = "created" if at == created else f"modified by {field_manager(manager)}"
+        readers = rel.mounted_by(name)
         changes.append(
             Change(
                 id=f"configmap:{name}:{int(at.timestamp())}",
@@ -251,7 +262,8 @@ def _configmaps(items: list[dict[str, Any]], since: datetime, rel: _Relations) -
                 at=at,
                 resource=f"configmap/{name}",
                 summary=f"configmap/{name} {what}",
-                relation=rel.configmap(name),
+                relation=rel.configmap(readers),
+                mounted_by=readers,
             )
         )
     return changes
@@ -285,7 +297,7 @@ def _event_changes(
         elif ref.kind == "Deployment" and ev.reason == "ScalingReplicaSet":
             scaled = _SCALED.match(message)
             first = ev.first_timestamp or at
-            if scaled is None or any(c <= first <= c + ROLLOUT_SCALING for c in rs_created.get(name, [])):
+            if scaled is None or any(c <= first <= c + ROLLOUT_WINDOW for c in rs_created.get(name, [])):
                 continue
             changes.append(
                 Change(
@@ -329,6 +341,7 @@ def repo_slug(repo: str) -> str | None:
 
 async def _github(ctx: "ToolContext", since: datetime, rel: _Relations, skipped: list[str]) -> list[Change]:
     client = GitHubClient(ctx.settings.github_token)
+    workflows = frozenset(ctx.settings.github_deploy_workflows)
     changes = []
     for repo in ctx.settings.github_repos:
         slug = repo_slug(repo)
@@ -336,8 +349,9 @@ async def _github(ctx: "ToolContext", since: datetime, rel: _Relations, skipped:
             skipped.append(f"github {repo}: repo name cannot name a resource")
             continue
         try:
-            found = await client.recent_changes(repo, since)
-        except ToolError as e:
+            found = await client.recent_changes(repo, since, deploy_workflows=workflows)
+        # GitHub is a supporting source: refusing us or being down loses its deploys, not the timeline.
+        except (ToolError, FrameworkError) as e:
             skipped.append(str(e))
             continue
         # One repo per service is the common layout: a repo named after the workload deploys it.
@@ -358,6 +372,31 @@ async def _github(ctx: "ToolContext", since: datetime, rel: _Relations, skipped:
     return changes
 
 
+def _fold_github(changes: list[Change]) -> list[Change]:
+    """A GitHub deploy and the rollout it triggered are one change: keep the rollout (the cluster object
+    that changed) and note the deploy on it."""
+    rollouts = [c for c in changes if c.kind == "rollout"]
+    folded: dict[str, Change] = {c.id: c for c in rollouts}
+    kept = []
+    for c in changes:
+        if c.kind != "github_deploy":
+            continue
+        name = c.resource.partition("/")[2]
+        match = next(
+            (
+                r
+                for r in rollouts
+                if r.resource == f"deployment/{name}" and abs(r.at - c.at) <= ROLLOUT_WINDOW
+            ),
+            None,
+        )
+        if match is None:
+            kept.append(c)
+        elif folded[match.id].github is None:
+            folded[match.id] = dataclasses.replace(folded[match.id], github=c.id.removeprefix("github:"))
+    return [folded.get(c.id, c) for c in changes if c.kind != "github_deploy"] + kept
+
+
 def _failing(pod: Any) -> bool:
     status = pod.status
     if status is None or status.phase == "Succeeded":
@@ -368,18 +407,20 @@ def _failing(pod: Any) -> bool:
     return ready is None or ready.status != "True"
 
 
-async def _pods(kube: Kube, namespace: str, target: WorkloadNode) -> tuple[list[str], frozenset[str]]:
-    """(revision hash of each failing pod, nodes running any of the workload's pods)."""
+async def _pods(kube: Kube, namespace: str, target: WorkloadNode) -> tuple[list[PodRevision], frozenset[str]]:
+    """(revision and health of each of the workload's pods, nodes running any of them)."""
     kind, obj = await kube.read_workload(namespace, target.name, target.kind)
     _, pods = await kube.owned(kind, obj, namespace)
-    failing = [h for p in pods if _failing(p) and (h := revision_hash_of(p.metadata.labels)) is not None]
+    revisions = [
+        PodRevision(h, _failing(p)) for p in pods if (h := revision_hash_of(p.metadata.labels)) is not None
+    ]
     nodes = frozenset(n for p in pods if p.spec is not None and (n := _name(p.spec.node_name)) is not None)
-    return failing, nodes
+    return revisions, nodes
 
 
-def _row(r: Ranked) -> dict[str, Any]:
+def _row(r: Ranked, alert_start: datetime) -> dict[str, Any]:
     c = r.change
-    return {
+    row: dict[str, Any] = {
         "id": c.id,
         "kind": c.kind,
         "at": _iso(c.at),
@@ -389,77 +430,99 @@ def _row(r: Ranked) -> dict[str, Any]:
         "revision": c.revision,
         "image_from": c.image_from,
         "image_to": c.image_to,
+        "resources_from": c.resources_from,
+        "resources_to": c.resources_to,
+        "mounted_by": list(c.mounted_by),
+        "github": c.github,
+        "after_alert_start": c.at > alert_start,
+        "signature": r.signature,
         "score": round(r.score, 3),
         "components": {k: round(v, 3) for k, v in r.components.items()},
     }
+    row["eligible"], row["eligibility"] = eligibility(row)
+    return row
 
 
 async def handle(args: DeployTimelineArgs, ctx: "ToolContext") -> dict[str, Any]:
-    """Changes since `lookback_hours` ago, scored against the alert start and the failing workload."""
-    if ctx.kube is None:
+    """Changes since `lookback_hours` ago, ranked against the alert start and the failing workload."""
+    kube = ctx.kube
+    if kube is None:
         raise FrameworkError("deploy_timeline needs Kubernetes access and none is configured")
     now = ctx.clock()
     since = now - timedelta(hours=args.lookback_hours)
     alert_start = min(args.alert_start, now) if args.alert_start is not None else now
-    graph = await namespace_graph(ctx, args.namespace)
+    graph = await namespace_graph(ctx, kube, args.namespace)
     target = graph.find(args.workload) if args.workload else None
     if args.workload and target is None:
         raise ToolError(
             f"no Deployment, StatefulSet or DaemonSet named {args.workload} in namespace {args.namespace}"
         )
-    failing, nodes = await _pods(ctx.kube, args.namespace, target) if target else ([], frozenset())
+    pods, nodes = await _pods(kube, args.namespace, target) if target else ([], frozenset())
     rel = _Relations(graph, target, nodes)
 
     skipped: list[str] = []
-    rollouts, rs_created = _rollouts(await ctx.kube.list_replicasets(args.namespace), since, rel)
-    events = await ctx.kube.list_events(args.namespace)
+    rollouts, rs_created = _rollouts(await kube.list_replicasets(args.namespace), since, rel)
+    events = await kube.list_events(args.namespace)
     if args.namespace == "default":
         node_events = events
     else:
         try:
-            node_events = await ctx.kube.list_events("default")
+            node_events = await kube.list_events("default")
         except ToolError as e:
             skipped.append(f"node events: {e}")
             node_events = []
-    changes = [
-        *rollouts,
-        *_configmaps(await ctx.kube.list_configmap_metadata(args.namespace), since, rel),
-        *_event_changes(events, since, rel, rs_created),
-        *_node_changes(node_events, since, rel),
-        *await _github(ctx, since, rel, skipped),
-    ]
-    ranked = rank(changes, alert_start=alert_start, failing_hashes=failing)
+    changes = _fold_github(
+        [
+            *rollouts,
+            *_configmaps(await kube.list_configmap_metadata(args.namespace), since, rel),
+            *_event_changes(events, since, rel, rs_created),
+            *_node_changes(node_events, since, rel),
+            *await _github(ctx, since, rel, skipped),
+        ]
+    )
+    ranked = rank(changes, alert_start=alert_start, pods=pods)
     return {
         "namespace": args.namespace,
         "workload": args.workload,
         "lookback_hours": args.lookback_hours,
         "alert_start": _iso(alert_start),
-        "failing_pods": len(failing),
+        "failing_pods": sum(p.failing for p in pods),
         "total": len(changes),
         "truncated": len(changes) > MAX_RANKED,
         "skipped": skipped,
-        "changes": [_row(r) for r in ranked],
+        "changes": [_row(r, alert_start) for r in ranked],
     }
 
 
+def _diff_text(c: dict[str, Any]) -> str | None:
+    parts = []
+    if c["image_to"] is not None:
+        parts.append(f"image {c['image_from'].rsplit('/', 1)[-1]} -> {c['image_to'].rsplit('/', 1)[-1]}")
+    for container, before in sorted((c["resources_from"] or {}).items()):
+        after = c["resources_to"][container]
+        parts.extend(f"{container} {key} {value} -> {after[key]}" for key, value in sorted(before.items()))
+    if c["mounted_by"]:
+        parts.append("read by " + ",".join(c["mounted_by"]))
+    return "; ".join(parts) or None
+
+
 def digest(data: dict[str, Any]) -> str:
-    """Header, any skipped sources, then the ranked changes with their score components."""
+    """Header, any skipped sources, then each ranked change: rank score, signature, structured diff and
+    whether it is eligible for blame (with the reason)."""
     header = (
         f"deploy_timeline namespace={data['namespace']} workload={data['workload'] or '-'} "
         f"last {data['lookback_hours']}h before {data['alert_start']}: {data['total']} changes, "
-        f"{data['failing_pods']} failing pods"
+        f"{data['failing_pods']} failing pods; rank score orders changes and is not a probability"
     )
     if data["total"] > len(data["changes"]):
         header += f" (top {len(data['changes'])})"
     lines = [header] + [f"skipped {s}" for s in data["skipped"]]
     for c in data["changes"][:_DIGEST_CHANGES]:
-        parts = c["components"]
-        fields = digest_fields(
-            at=c["at"],
-            rev=c["revision"],
-            prox=parts["proximity"],
-            blast=parts["blast_radius"],
-            newrev=parts["new_revision"],
+        fields = digest_fields(at=c["at"], rev=c["revision"], signature=c["signature"], github=c["github"])
+        eligible = f"eligible: {'yes' if c['eligible'] else 'no'} ({c['eligibility']})"
+        diff = _diff_text(c)
+        lines.append(
+            f"rank {c['score']:.2f} {c['kind']} {c['resource']} {fields} {eligible}"
+            + (f" diff: {diff}" if diff else f": {c['summary']}")
         )
-        lines.append(f"score={c['score']:.2f} {c['kind']} {c['resource']} {fields}: {c['summary']}")
     return join_capped(lines)

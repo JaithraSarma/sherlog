@@ -254,8 +254,16 @@ fixtures:
         revision: '2'
         image_from: us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.2
         image_to: us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.22
+        resources_from: null
+        resources_to: null
+        mounted_by: []
+        github: null
+        after_alert_start: false
+        signature: contrast_new_only
         score: 0.984
         components:
           proximity: 0.959
           blast_radius: 1.0
           new_revision: 1.0
+        eligible: true
+        eligibility: fault only on the new revision

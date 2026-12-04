@@ -258,11 +258,20 @@ fixtures:
         revision: null
         image_from: null
         image_to: null
+        resources_from: null
+        resources_to: null
+        mounted_by:
+        - deployment/checkoutservice
+        github: null
+        after_alert_start: false
+        signature: n/a
         score: 0.837
         components:
           proximity: 0.968
           blast_radius: 1.0
           new_revision: 0.5
+        eligible: true
+        eligibility: read by the failing workload
       - id: rollout:frontend-5c8d6f9b47
         kind: rollout
         at: '2026-11-26T08:41:17+00:00'
@@ -272,8 +281,16 @@ fixtures:
         revision: '4'
         image_from: us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.1
         image_to: us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.2
+        resources_from: null
+        resources_to: null
+        mounted_by: []
+        github: null
+        after_alert_start: false
+        signature: n/a
         score: 0.608
         components:
           proximity: 0.694
           blast_radius: 0.6
           new_revision: 0.5
+        eligible: true
+        eligibility: image changed

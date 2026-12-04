@@ -324,8 +324,22 @@ fixtures:
         revision: '2'
         image_from: null
         image_to: null
+        resources_from:
+          server:
+            limits.memory: 128Mi
+            requests.memory: 64Mi
+        resources_to:
+          server:
+            limits.memory: 32Mi
+            requests.memory: 32Mi
+        mounted_by: []
+        github: null
+        after_alert_start: false
+        signature: contrast_new_only
         score: 0.984
         components:
           proximity: 0.96
           blast_radius: 1.0
           new_revision: 1.0
+        eligible: true
+        eligibility: fault only on the new revision

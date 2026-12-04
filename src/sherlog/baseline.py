@@ -15,9 +15,9 @@ or recent (finished within the sweep's hour): a pod OOM-killed days ago and heal
 OOMKilled reason is memory; a bare exit code 137 is SIGKILL, which is memory unless the events show the
 kubelet killing the container for a failed liveness probe, in which case it is the probe.
 
-The culprit is change-aware: with a deploy_timeline result, it is the top-ranked change's object when that
-change scores at least `CHANGE_SCORE`, and none otherwise (no change explains the incident well enough to
-blame one). Without a timeline (the call failed), a rule names the object its own evidence points at.
+The culprit is the object a rule's own evidence points at (the described workload, the event's object, the
+changed ConfigMap). When a rule has none (log rules), it is the highest-ranked change that is blameable for
+the diagnosed category (`correlate.blameable`: evidence beyond timing, never rank alone), else none.
 """
 
 import re
@@ -27,6 +27,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sherlog.context.logmine import RATE_FACTOR, Signal
+from sherlog.correlate import blameable, eligibility
 from sherlog.tools.gateway import ToolResult
 from sherlog.verdict import CULPRIT, FindingsLedger, Verdict
 from sherlog.vocab import Category
@@ -46,10 +47,6 @@ _SECRET_WORDING = re.compile(r'^secret "|\bin Secret |\bSecret "[^"]*" not found
 _RECENT = timedelta(hours=1)
 _CPU_THROTTLED = 0.5
 _UNKNOWN_CONFIDENCE = 0.1
-# The score at which a ranked change counts as a recent change worth blaming. With a neutral revision
-# signal that is within ~42 h of the alert for the workload itself or a ConfigMap it reads, ~8 h for a
-# direct dependency and ~3 h for anything else in the namespace.
-CHANGE_SCORE = 0.5
 _OBSERVED_MAX = 280
 
 
@@ -242,17 +239,17 @@ def _signal(signal: Signal) -> Callable[[Record, Context], bool]:
     return lambda t, _: t["signal"] == signal and _rising(t)
 
 
-def _no_recent_change(ctx: Context) -> bool:
-    """Whether the timeline shows no change likely enough to be the cause. Without a timeline there is no
-    evidence either way, which is not the same as no change."""
+def _no_eligible_change_here(ctx: Context) -> bool:
+    """Whether the timeline shows no change to the failing workload (or a ConfigMap it reads) with evidence
+    for blame. Without a timeline there is no evidence either way, which is not the same as no change."""
     if ctx.changes is None:
         return False
-    return not ctx.changes or ctx.changes[0]["score"] < CHANGE_SCORE
+    return not any(c["relation"] == "same_workload" and eligibility(c)[0] for c in ctx.changes)
 
 
 def _upstream(t: Record, ctx: Context) -> bool:
-    # A dependency refusing connections with no recent change here points away from this workload.
-    return t["signal"] == Signal.CONN_REFUSED and t["is_new"] and _no_recent_change(ctx)
+    # A dependency refusing connections with no evidenced change here points away from this workload.
+    return t["signal"] == Signal.CONN_REFUSED and t["is_new"] and _no_eligible_change_here(ctx)
 
 
 # deploy_timeline
@@ -263,7 +260,7 @@ def _timeline(results: Results) -> list[dict[str, Any]] | None:
     return list(data["changes"]) if data is not None else None
 
 
-def _app_crash_event(e: Event, _: Context | None = None) -> bool:
+def _app_crash_event(e: Event) -> bool:
     return e["reason"] == "BackOff" and not e["message"].startswith(_PULL_BACKOFF)
 
 
@@ -273,18 +270,14 @@ def _changed_config(result: ToolResult, ctx: Context) -> Match | None:
     if data is None:
         return None
     change = next(
-        (
-            c
-            for c in data["changes"]
-            if c["kind"] == "configmap" and c["relation"] == "same_workload" and c["score"] >= CHANGE_SCORE
-        ),
+        (c for c in data["changes"] if c["kind"] == "configmap" and blameable(c, Category.CONFIG_ERROR)),
         None,
     )
     crash = next((e for r in ctx.results for e in _events(r) if _app_crash_event(e)), None)
     if change is None or crash is None:
         return None
     observed = (
-        f"deploy_timeline: {change['resource']} changed at {change['at']} score={change['score']:.2f}, "
+        f"deploy_timeline: {change['resource']} changed at {change['at']} rank={change['score']:.2f}, "
         f"read by the workload whose {crash['object']} shows {crash['reason']}"
     )
     kind, _, name = change["resource"].partition("/")
@@ -423,7 +416,7 @@ RULES: tuple[Rule, ...] = (
     Rule(
         Category.APP_CRASH,
         0.5,
-        _on_events(_app_crash_event),
+        _on_events(lambda e, _: _app_crash_event(e)),
         "Wrong if the container's exits are caused by an OOM kill, a probe or a missing dependency.",
         "Read the crashing container's previous logs and exit code, and compare with the latest rollout.",
     ),
@@ -470,10 +463,12 @@ def _matches(ctx: Context) -> Iterator[tuple[Rule, ToolResult, Match]]:
                 yield rule, result, found
 
 
-def _change_culprit(changes: list[dict[str, Any]]) -> str | None:
-    if not changes or changes[0]["score"] < CHANGE_SCORE:
+def _blamed(changes: list[dict[str, Any]], category: Category) -> str | None:
+    """The highest-ranked change blameable for `category`, as a culprit."""
+    change = next((c for c in changes if blameable(c, category)), None)
+    if change is None:
         return None
-    kind, _, name = changes[0]["resource"].partition("/")
+    kind, _, name = change["resource"].partition("/")
     return _as_culprit(kind, name)
 
 
@@ -487,7 +482,9 @@ def diagnose(results: Results, ledger: FindingsLedger) -> Verdict:
     if first is None:
         return _unknown(results, ledger)
     rule, result, found = first
-    culprit = found.culprit if changes is None else _change_culprit(changes)
+    # The rule's own evidence names the object first; a ranked change only fills the gap, and only with
+    # evidence for this category.
+    culprit = found.culprit if found.culprit is not None else _blamed(changes or [], rule.category)
     # Capped so the longest valid object name still fits a finding's claim.
     observed = found.observed[:_OBSERVED_MAX]
     finding = ledger.add(observed, result.ref)

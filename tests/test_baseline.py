@@ -6,6 +6,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from sherlog.baseline import RULES, diagnose
+from sherlog.correlate import blameable
 from sherlog.tools.gateway import ToolResult
 from sherlog.verdict import FindingsLedger
 from sherlog.vocab import Category
@@ -326,9 +327,15 @@ def change(
     *,
     kind: str = "rollout",
     relation: str = "same_workload",
+    signature: str = "no_contrast",
+    image: bool = False,
+    resources: bool = False,
+    after: bool = False,
     at: str = "2026-12-01T11:30:00+00:00",
 ) -> dict[str, Any]:
-    return {
+    from sherlog.correlate import eligibility
+
+    row = {
         "id": f"{kind}:{resource}",
         "kind": kind,
         "at": at,
@@ -336,11 +343,19 @@ def change(
         "summary": f"{resource} changed",
         "relation": relation,
         "revision": None,
-        "image_from": None,
-        "image_to": None,
+        "image_from": "cart:v1" if image else None,
+        "image_to": "cart:v2" if image else None,
+        "resources_from": {"server": {"limits.memory": "128Mi"}} if resources else None,
+        "resources_to": {"server": {"limits.memory": "32Mi"}} if resources else None,
+        "mounted_by": ["deployment/cart"] if kind == "configmap" and relation == "same_workload" else [],
+        "github": None,
+        "after_alert_start": after,
+        "signature": signature if kind == "rollout" else "n/a",
         "score": score,
         "components": {"proximity": 0.9, "blast_radius": 1.0, "new_revision": 0.5},
     }
+    row["eligible"], row["eligibility"] = eligibility(row)
+    return row
 
 
 def timeline_result(*changes: dict[str, Any], step: int = 5) -> ToolResult:
@@ -505,67 +520,110 @@ def test_log_rules_need_a_new_or_rising_template(overrides, matches):
         assert "rate x5.0" in ledger.get(verdict.evidence_ids[0]).claim
 
 
-def test_refused_connections_blame_upstream_only_without_a_recent_change():
-    refused = loki_result(template("conn-refused"))
-    assert verdict_for(refused, NO_CHANGE)[0].primary_category == Category.UPSTREAM_DEPENDENCY
-    # The top change scores under CHANGE_SCORE: nothing changed recently enough to explain it.
-    stale = timeline_result(change("deployment/redis", 0.42, relation="direct"))
-    verdict, _ = verdict_for(refused, stale)
+REFUSED = loki_result(template("conn-refused"))
+DNS = loki_result(template("dns-error"))
+OOM = describe_result(
+    state(last_terminated_reason="OOMKilled", last_exit_code=137, waiting_reason="CrashLoopBackOff")
+)
+
+
+# The cases a score threshold got wrong (fix round 1): rank orders, evidence decides blame.
+
+
+def test_case_a_a_rollout_that_lowered_the_limit_with_contrast_is_blamed_for_memory():
+    rollout = change(resources=True, signature="contrast_new_only")
+    verdict, _ = verdict_for(OOM, timeline_result(rollout))
+    assert (verdict.primary_category, verdict.culprit) == (Category.MEMORY_LIMIT, "deployment/cart")
+    assert blameable(rollout, Category.MEMORY_LIMIT)
+
+
+def test_case_b_an_image_only_rollout_is_not_evidence_for_memory():
+    # Traffic grew; the completed image rollout three hours ago ranks high but explains nothing about memory.
+    rollout = change(score=0.72, image=True)
+    assert not blameable(rollout, Category.MEMORY_LIMIT)
+    # The describe rule's own culprit stands; the rollout is not substituted for it.
+    verdict, _ = verdict_for(OOM, timeline_result(rollout))
+    assert verdict.culprit == "deployment/cart"
+
+
+def test_case_c_an_evidenced_change_to_the_workload_keeps_it_off_upstream():
+    assert verdict_for(REFUSED, timeline_result(change(image=True)))[0].primary_category == Category.UNKNOWN
+
+
+def test_case_d_a_high_ranked_change_without_evidence_does_not_suppress_upstream():
+    # A restart-style rollout (no image or resource change, rollout complete): rank 0.8, no evidence.
+    verdict, _ = verdict_for(REFUSED, timeline_result(change(score=0.8)))
     assert (verdict.primary_category, verdict.culprit) == (Category.UPSTREAM_DEPENDENCY, None)
-    # A recent change to the workload points at it instead, whatever the logs say.
-    recent = timeline_result(change("deployment/cart", 0.85))
-    assert verdict_for(refused, recent)[0].primary_category == Category.UNKNOWN
-    # A refused connection that was already there yesterday is not the news.
-    old = loki_result(template("conn-refused", is_new=False, rate_change=4.0))
-    assert verdict_for(old, NO_CHANGE)[0].primary_category == Category.UNKNOWN
+
+
+def test_case_e_a_dependency_rollout_with_a_diff_is_the_upstream_culprit():
+    redis = change("deployment/redis", 0.62, relation="direct", image=True)
+    verdict, _ = verdict_for(REFUSED, timeline_result(redis))
+    assert (verdict.primary_category, verdict.culprit) == (Category.UPSTREAM_DEPENDENCY, "deployment/redis")
+    # Too low a rank, and it is only listed.
+    stale = change("deployment/redis", 0.42, relation="direct", image=True)
+    assert verdict_for(REFUSED, timeline_result(stale))[0].culprit is None
+
+
+def test_case_f_an_hpa_rescale_is_a_reaction_never_a_culprit():
+    hpa = change("horizontalpodautoscaler/cart", 0.88, kind="hpa")
+    verdict, _ = verdict_for(REFUSED, timeline_result(hpa))
+    assert (verdict.primary_category, verdict.culprit) == (Category.UPSTREAM_DEPENDENCY, None)
+
+
+def test_case_g_a_change_after_the_alert_started_is_never_blamed():
+    # A remediation rollout made while the alert was firing.
+    fix = change(score=0.6, image=True, signature="contrast_new_only", after=True)
+    verdict, _ = verdict_for(REFUSED, timeline_result(fix))
+    assert (verdict.primary_category, verdict.culprit) == (Category.UPSTREAM_DEPENDENCY, None)
+
+
+def test_a_rule_without_a_culprit_takes_the_top_blameable_change():
+    ranked = timeline_result(
+        change("deployment/frontend", 0.95, relation="direct", image=True),
+        change(score=0.8, signature="contrast_new_only"),
+    )
+    verdict, _ = verdict_for(DNS, ranked)
+    # The direct dependency ranks first but an image change there does not explain a DNS failure here.
+    assert (verdict.primary_category, verdict.culprit) == (Category.DNS_FAILURE, "deployment/cart")
+
+
+def test_failing_pods_only_on_another_revision_veto_blame():
+    verdict, _ = verdict_for(DNS, timeline_result(change(score=0.7, image=True, signature="old_only")))
+    assert verdict.culprit is None
 
 
 def test_without_a_timeline_refused_connections_are_not_blamed_on_upstream():
     # No timeline is no evidence of "no change"; the baseline does not guess.
-    assert verdict_for(loki_result(template("conn-refused")))[0].primary_category == Category.UNKNOWN
-
-
-def test_a_finished_but_broken_rollout_counts_as_a_change():
-    # Every replica updated and one revision running: the describe looks settled, yet the timeline's
-    # rollout 20 minutes ago (score 0.83 with nothing failing on another revision) is a change.
-    settled = describe_result(state(ready=True), step=1)
-    rollout = timeline_result(change("deployment/cart", 0.829))
-    verdict, _ = verdict_for(settled, loki_result(template("conn-refused")), rollout)
-    assert verdict.primary_category == Category.UNKNOWN
-
-
-def test_the_culprit_is_the_top_change_when_it_scores_enough():
-    oom = describe_result(
-        state(last_terminated_reason="OOMKilled", last_exit_code=137, waiting_reason="CrashLoopBackOff")
-    )
-    ranked = timeline_result(change("deployment/cart", 0.98), change("configmap/cfg", 0.6, kind="configmap"))
-    verdict, _ = verdict_for(oom, ranked)
-    assert (verdict.primary_category, verdict.culprit) == (Category.MEMORY_LIMIT, "deployment/cart")
-    weak = timeline_result(change("deployment/cart", 0.49))
-    assert verdict_for(oom, weak)[0].culprit is None
-    assert verdict_for(oom, NO_CHANGE)[0].culprit is None
-    # A failed timeline leaves the rule's own culprit.
-    assert verdict_for(oom)[0].culprit == "deployment/cart"
+    assert verdict_for(REFUSED)[0].primary_category == Category.UNKNOWN
+    old = loki_result(template("conn-refused", is_new=False, rate_change=4.0))
+    assert verdict_for(old, timeline_result())[0].primary_category == Category.UNKNOWN
+    assert verdict_for(OOM)[0].culprit == "deployment/cart"
 
 
 def test_a_change_resource_that_is_not_a_valid_culprit_is_dropped():
-    oom = describe_result(
-        state(last_terminated_reason="OOMKilled", last_exit_code=137, waiting_reason="CrashLoopBackOff")
-    )
-    assert verdict_for(oom, timeline_result(change("Deployment/Cart", 0.9)))[0].culprit is None
+    bad = change("Deployment/Cart", 0.9, signature="contrast_new_only")
+    assert verdict_for(DNS, timeline_result(bad))[0].culprit is None
 
 
 CRASH = events_result([ev("BackOff", "Back-off restarting failed container server in pod cart")], step=1)
+CONFIG = change("configmap/checkout-config", 0.84, kind="configmap")
 
 
 def test_a_changed_configmap_the_crashing_workload_reads_is_a_config_error():
-    cfg = change("configmap/checkout-config", 0.84, kind="configmap")
-    verdict, ledger = verdict_for(CRASH, timeline_result(cfg))
+    verdict, ledger = verdict_for(CRASH, timeline_result(CONFIG))
     assert (verdict.primary_category, verdict.culprit) == (Category.CONFIG_ERROR, "configmap/checkout-config")
     assert ledger.get(verdict.evidence_ids[0]).claim == (
-        "deploy_timeline: configmap/checkout-config changed at 2026-12-01T11:30:00+00:00 score=0.84, read by "
+        "deploy_timeline: configmap/checkout-config changed at 2026-12-01T11:30:00+00:00 rank=0.84, read by "
         "the workload whose Pod/cart-5d4f7b8c9-x2kqz shows BackOff"
     )
+
+
+def test_the_config_rules_own_culprit_beats_a_higher_ranked_rollout():
+    # Reviewer's case: the workload rolled out two hours before the ConfigMap edit and ranks first.
+    rollout = change(score=0.9, image=True)
+    verdict, _ = verdict_for(CRASH, timeline_result(rollout, CONFIG))
+    assert (verdict.primary_category, verdict.culprit) == (Category.CONFIG_ERROR, "configmap/checkout-config")
 
 
 @pytest.mark.parametrize(
@@ -573,7 +631,7 @@ def test_a_changed_configmap_the_crashing_workload_reads_is_a_config_error():
     [
         # Not read by the failing workload.
         change("configmap/other", 0.7, kind="configmap", relation="same_namespace"),
-        # Too old or too far to explain it.
+        # Ranked too low to be considered.
         change("configmap/checkout-config", 0.49, kind="configmap"),
         # Not a ConfigMap.
         change("deployment/cart", 0.9),
@@ -584,8 +642,7 @@ def test_other_changes_leave_a_crash_loop_an_app_crash(cfg):
 
 
 def test_a_config_change_without_a_crash_is_not_a_config_error():
-    cfg = change("configmap/checkout-config", 0.84, kind="configmap")
-    assert verdict_for(timeline_result(cfg))[0].primary_category == Category.UNKNOWN
+    assert verdict_for(timeline_result(CONFIG))[0].primary_category == Category.UNKNOWN
 
 
 @pytest.mark.parametrize(

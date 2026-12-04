@@ -12,20 +12,19 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 from sherlog.context.digest import join_capped
 from sherlog.errors import FrameworkError, ToolError
 from sherlog.k8s_names import OBJECT_NAME, Namespace, ObjectName
+from sherlog.tools.kube import Kube
 
 if TYPE_CHECKING:
     from sherlog.tools.registry import ToolContext
 
 DESCRIPTION = (
-    "A workload's direct dependencies within its namespace: upstream (Services and workloads it calls, "
-    "found from env vars naming a Service, and its owners) and downstream (Services selecting its pods, "
-    "Ingresses routing to it, workloads calling it). Each edge says how it was found. Env values are never "
-    "returned."
+    "A workload's direct upstream and downstream dependencies in its namespace, from env vars, Service "
+    "selectors, Ingresses and owners."
 )
 GRAPH_TTL = timedelta(seconds=60)
 _KIND = re.compile(r"[A-Z][A-Za-z0-9]{0,63}")
@@ -40,8 +39,8 @@ _WORKLOAD_ORDER = ("Deployment", "StatefulSet", "DaemonSet")
 class DependencyGraphArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    namespace: Namespace = Field(description="Namespace of the workload.")
-    workload: ObjectName = Field(description="Deployment, StatefulSet or DaemonSet name.")
+    namespace: Namespace
+    workload: ObjectName
 
 
 @dataclass(frozen=True)
@@ -162,10 +161,7 @@ def _ingress_backends(ing: Any) -> set[str]:
     return {b.service.name for b in backends if b is not None and b.service is not None}
 
 
-async def _build(ctx: "ToolContext", namespace: str) -> NamespaceGraph:
-    kube = ctx.kube
-    if kube is None:
-        raise FrameworkError("the dependency graph needs Kubernetes access and none is configured")
+async def _build(kube: Kube, namespace: str) -> NamespaceGraph:
     nodes: dict[str, WorkloadNode] = {}
     objects: dict[str, Any] = {}
     for kind, obj in await kube.list_workloads(namespace):
@@ -206,13 +202,14 @@ async def _build(ctx: "ToolContext", namespace: str) -> NamespaceGraph:
     return NamespaceGraph(namespace, nodes, frozenset(edges))
 
 
-async def namespace_graph(ctx: "ToolContext", namespace: str) -> NamespaceGraph:
-    """The dependency graph of `namespace`, rebuilt at most once a minute per tool context."""
+async def namespace_graph(ctx: "ToolContext", kube: Kube, namespace: str) -> NamespaceGraph:
+    """The dependency graph of `namespace` read through `kube` (the context's, already checked), rebuilt at
+    most once a minute per tool context."""
     now: datetime = ctx.clock()
     cached = ctx.graph_cache.get(namespace)
     if cached is not None and now < cached[0]:
         return cached[1]
-    graph = await _build(ctx, namespace)
+    graph = await _build(kube, namespace)
     ctx.graph_cache[namespace] = (now + GRAPH_TTL, graph)
     return graph
 
@@ -221,7 +218,7 @@ async def handle(args: DependencyGraphArgs, ctx: "ToolContext") -> dict[str, Any
     """The workload's direct upstream and downstream edges, sorted by resource."""
     if ctx.kube is None:
         raise FrameworkError("dependency_graph needs Kubernetes access and none is configured")
-    graph = await namespace_graph(ctx, args.namespace)
+    graph = await namespace_graph(ctx, ctx.kube, args.namespace)
     node = graph.find(args.workload)
     if node is None:
         raise ToolError(

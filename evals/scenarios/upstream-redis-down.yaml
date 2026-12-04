@@ -215,11 +215,19 @@ fixtures:
         revision: null
         image_from: null
         image_to: null
+        resources_from: null
+        resources_to: null
+        mounted_by: []
+        github: null
+        after_alert_start: false
+        signature: n/a
         score: 0.453
         components:
           proximity: 0.531
           blast_radius: 0.3
           new_revision: 0.5
+        eligible: false
+        eligibility: rank score below 0.5
       - id: rollout:redis-cart-7b9d5c8f64
         kind: rollout
         at: '2026-11-26T19:12:05+00:00'
@@ -229,8 +237,16 @@ fixtures:
         revision: '2'
         image_from: redis:7.2.4-alpine
         image_to: redis:7.2.5-alpine
+        resources_from: null
+        resources_to: null
+        mounted_by: []
+        github: null
+        after_alert_start: false
+        signature: n/a
         score: 0.419
         components:
           proximity: 0.223
           blast_radius: 0.6
           new_revision: 0.5
+        eligible: false
+        eligibility: rank score below 0.5

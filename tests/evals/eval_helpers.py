@@ -100,8 +100,16 @@ TIMELINE: dict[str, Any] = {
             "revision": "4",
             "image_from": "cart:v1",
             "image_to": "cart:v1.1",
+            "resources_from": None,
+            "resources_to": None,
+            "mounted_by": [],
+            "github": None,
+            "after_alert_start": False,
+            "signature": "contrast_new_only",
             "score": 0.984,
             "components": {"proximity": 0.96, "blast_radius": 1.0, "new_revision": 1.0},
+            "eligible": True,
+            "eligibility": "fault only on the new revision",
         }
     ],
 }

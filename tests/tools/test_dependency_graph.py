@@ -207,7 +207,7 @@ async def test_configmaps_referenced_by_a_workload():
         FakeCore(), FakeApps(objects={("Deployment", "checkout"): cfg}), FakeNetworking(), timeout=(5, 20)
     )
     graph = await namespace_graph(
-        ToolContext(settings=Settings(_env_file=None), kube=kube, clock=lambda: NOW), "shop"
+        ToolContext(settings=Settings(_env_file=None), kube=kube, clock=lambda: NOW), kube, "shop"
     )
     assert graph.workloads["deployment/checkout"].configmaps == frozenset(
         {"checkout-config", "shared", "env-cfg", "levels"}
