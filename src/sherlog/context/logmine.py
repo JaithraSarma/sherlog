@@ -6,7 +6,6 @@ templates. Every value below is computed by code; the quarantined summariser onl
 """
 
 import hashlib
-import math
 import re
 import uuid
 from collections.abc import Iterable, Sequence
@@ -24,6 +23,10 @@ from sherlog.context.redact import redact
 MAX_LINES = 5000
 # A rate change at least this large, either way, makes a template worth showing.
 RATE_FACTOR = 3.0
+# A fall in rate (or a template vanishing) counts only when the baseline rate predicts at least this many
+# incident lines: absence of a Poisson count with mean 5 happens by chance about 0.7% of the time, while a
+# line seen once an hour is absent from most 5-minute windows and means nothing.
+MIN_EXPECTED_FOR_DROP = 5.0
 # A window whose lines all share one timestamp still spans this long, so rates stay finite.
 _MIN_SPAN_S = 1.0
 
@@ -159,8 +162,20 @@ class TemplateDelta(BaseModel):
     vanished: bool = False
     # Incident rate over baseline rate, both per second of covered span; None for a new template.
     rate_change: float | None
+    # Incident lines the baseline rate predicts over the incident's covered span; None for a new template.
+    expected_count: float | None = None
     is_error: bool
     signal: Signal
+
+
+def significant_drop(rate_change: float | None, expected_count: float | None, rate_factor: float) -> bool:
+    """Whether a fall in rate (to zero included) is more than chance: see `MIN_EXPECTED_FOR_DROP`."""
+    return (
+        rate_change is not None
+        and expected_count is not None
+        and rate_change <= 1 / rate_factor
+        and expected_count >= MIN_EXPECTED_FOR_DROP
+    )
 
 
 def _config() -> TemplateMinerConfig:
@@ -298,10 +313,12 @@ def diff(
     deltas: list[TemplateDelta] = []
     for t in incident.templates:
         old = before.pop(t.id, None)
-        rate_change = None
+        rate_change = expected = None
         if old is not None:
-            rate_change = (t.count / incident_span) / (old.count / baseline_span)
-        moved = rate_change is not None and (rate_change >= rate_factor or rate_change <= 1 / rate_factor)
+            expected = old.count * incident_span / baseline_span
+            rate_change = t.count / expected
+        rose = rate_change is not None and rate_change >= rate_factor
+        moved = rose or significant_drop(rate_change, expected, rate_factor)
         if old is not None and not t.is_error and not moved:
             continue
         deltas.append(
@@ -314,12 +331,16 @@ def diff(
                 last_seen=t.last_seen,
                 is_new=old is None,
                 rate_change=rate_change,
+                expected_count=expected,
                 is_error=t.is_error,
                 signal=t.signal,
             )
         )
     # What is left of the baseline did not occur in the incident at all.
     for old in before.values():
+        expected = old.count * incident_span / baseline_span
+        if not significant_drop(0.0, expected, rate_factor):
+            continue
         deltas.append(
             TemplateDelta(
                 template_id=old.id,
@@ -331,6 +352,7 @@ def diff(
                 is_new=False,
                 vanished=True,
                 rate_change=0.0,
+                expected_count=expected,
                 is_error=old.is_error,
                 signal=old.signal,
             )
@@ -340,7 +362,8 @@ def diff(
         if d.rate_change is None:
             magnitude = 0.0
         elif d.rate_change == 0:
-            magnitude = math.inf
+            # No ratio exists; rank by how many lines went missing, as though one had been seen.
+            magnitude = d.expected_count or 0.0
         else:
             magnitude = max(d.rate_change, 1 / d.rate_change)
         # A vanished error template is not an error happening now, so it sorts with the rate changes.

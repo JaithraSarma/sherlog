@@ -318,3 +318,60 @@ def test_a_vanished_baseline_template_is_reported_after_new_and_error_ones():
     gone = deltas[1]
     assert (gone.count, gone.baseline_count, gone.rate_change) == (0, 50, 0.0)
     assert (gone.first_seen, gone.last_seen) == (at(0), at(49))
+
+
+def test_rare_baseline_lines_are_not_reported_as_vanished():
+    # A one-off line in an hour-long baseline is expected 0.08 times in a 5-minute incident: its absence
+    # says nothing, and 14 such false "vanished" templates would push the real 120x rise out of triage.
+    rare = [
+        "leader election renewed", "config reloaded from disk", "tls certificate rotated successfully",
+        "garbage collection finished early", "metrics flushed", "starting periodic snapshot of state",
+        "pruned old entries from the index table now", "nightly report generated", "schema check passed",
+        "shutting down idle worker pool gracefully", "warming product catalog", "feature flags refreshed",
+        "rebalance done", "compaction of segment finished without issues",
+    ]  # fmt: skip
+    baseline = (
+        [(at(i * 250), text) for i, text in enumerate(rare)]
+        + [(at(i * 3.6), "GET /cart ok") for i in range(1000)]
+        + [(at(i * 36), "cache refresh slow") for i in range(100)]
+    )
+    incident = (
+        [(at(4000 + i * 0.3), "GET /cart ok") for i in range(1000)]
+        + [(at(4000 + i * 0.3), "cache refresh slow") for i in range(1000)]
+        + [(at(4100), "redis connection refused")]
+    )
+    inc, base = mine_pair(
+        incident, baseline, incident_window=(at(4000), at(4300)), baseline_window=(at(0), at(3600))
+    )
+    deltas = diff(inc, base)
+    # The steady endpoint's 12x rise is real too; only the one-offs must be absent.
+    assert [d.template for d in deltas] == ["redis connection refused", "cache refresh slow", "GET /cart ok"]
+    assert deltas[1].rate_change == pytest.approx(120.0)
+    assert deltas[1].expected_count == pytest.approx(100 * 300 / 3600)
+
+
+def test_a_drop_is_reported_only_when_the_baseline_rate_predicts_enough_lines():
+    # Expected 8.3 lines at baseline rate, 1 seen: a real drop. Expected 0.8, 0 seen or 1: noise.
+    baseline = [(at(i * 36), "orders flushed") for i in range(100)] + [
+        (at(i * 360), "cache swept") for i in range(10)
+    ]
+    incident = [(at(4000), "orders flushed")]
+    inc, base = mine_pair(
+        incident, baseline, incident_window=(at(4000), at(4300)), baseline_window=(at(0), at(3600))
+    )
+    deltas = diff(inc, base)
+    assert [(d.template, d.vanished) for d in deltas] == [("orders flushed", False)]
+    assert deltas[0].expected_count == pytest.approx(100 * 300 / 3600)
+
+
+def test_vanished_templates_rank_by_expected_count_not_above_every_rise():
+    baseline = [(at(i * 3.6), "checkout ok") for i in range(1000)] + [
+        (at(i * 36), "slow query") for i in range(100)
+    ]
+    incident = [(at(4000 + i * 0.3), "slow query") for i in range(1000)]
+    inc, base = mine_pair(
+        incident, baseline, incident_window=(at(4000), at(4300)), baseline_window=(at(0), at(3600))
+    )
+    deltas = diff(inc, base)
+    # 120x rise vs a vanished template expected ~83 times: the rise ranks first.
+    assert [(d.template, d.vanished) for d in deltas] == [("slow query", False), ("checkout ok", True)]

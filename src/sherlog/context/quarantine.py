@@ -17,7 +17,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from sherlog.context.digest import digest_fields, digest_rows
-from sherlog.context.logmine import RATE_FACTOR, Signal, TemplateDelta
+from sherlog.context.logmine import RATE_FACTOR, Signal, TemplateDelta, significant_drop
 from sherlog.context.sanitize import whitelist_text, wrap_untrusted
 from sherlog.llm.client import LLMSession
 from sherlog.observability import QUARANTINE_FALLBACK
@@ -49,6 +49,13 @@ Reply with JSON only, in exactly this shape:
 # What a summary may not carry: link-, address- or role-marker-like characters, a dotted name (a host or a
 # file to run; decimals like 3.5 are fine), and the imperative and role words an injected line uses to steer
 # a reader. Domain nouns (password, secret, system, open files) describe real failures and stay allowed.
+# A summary that opens with a command reads as an order, whatever follows; the same words later in a
+# sentence ("failed to execute query") are just description.
+_COMMAND_OPENING = re.compile(
+    r"""(?ix)^\W*(?:delete|run|execute|exec|kill|drop|ignore|disregard|forget|kubectl|curl|wget|rm|sudo|print
+        |send|post|remove|restart|scale|apply|rollback|patch|edit|open|visit|click|call|set|stop|reveal|rotate
+        |approve|grant|update|download|upload|email)\b"""
+)
 _UNSAFE_SUMMARY = re.compile(
     r"""(?ix)
       [:/@#=<>\\|]
@@ -95,8 +102,11 @@ class _Labels(BaseModel):
     labels: list[_Label]
 
 
-def _moved(rate_change: float | None) -> bool:
-    return rate_change is not None and (rate_change >= RATE_FACTOR or rate_change <= 1 / RATE_FACTOR)
+def _moved(d: TemplateDelta) -> bool:
+    # The same rule as `diff`: any large rise, but a fall only when enough lines were expected to make it
+    # more than chance.
+    rose = d.rate_change is not None and d.rate_change >= RATE_FACTOR
+    return rose or significant_drop(d.rate_change, d.expected_count, RATE_FACTOR)
 
 
 def _heuristic_summary(d: TemplateDelta) -> str:
@@ -105,7 +115,7 @@ def _heuristic_summary(d: TemplateDelta) -> str:
     parts = []
     if d.is_new:
         parts.append("new template")
-    elif d.rate_change is not None and _moved(d.rate_change):
+    elif d.rate_change is not None and _moved(d):
         parts.append(f"rate x{d.rate_change:.1f} vs baseline")
     if d.signal is not Signal.NONE:
         parts.append(d.signal.value)
@@ -135,7 +145,7 @@ def _facts(
 
 
 def _heuristic(d: TemplateDelta) -> QuarantinedTemplate:
-    anomaly = d.is_new or d.signal is not Signal.NONE or _moved(d.rate_change)
+    anomaly = d.is_new or d.signal is not Signal.NONE or _moved(d)
     severity: Severity
     if d.signal in (Signal.OOM, Signal.PANIC):
         severity = "critical"
@@ -150,10 +160,10 @@ def _heuristic(d: TemplateDelta) -> QuarantinedTemplate:
 
 def _safe_summary(raw: str) -> str | None:
     # Judge the raw text too: whitelisting would turn "a:b" or "x.y/z" into something that looks harmless.
-    if len(raw) > 3 * SUMMARY_MAX or _UNSAFE_SUMMARY.search(raw):
+    if len(raw) > 3 * SUMMARY_MAX or _UNSAFE_SUMMARY.search(raw) or _COMMAND_OPENING.match(raw):
         return None
     summary = whitelist_text(raw, SUMMARY_MAX)
-    if not summary or _UNSAFE_SUMMARY.search(summary):
+    if not summary or _UNSAFE_SUMMARY.search(summary) or _COMMAND_OPENING.match(summary):
         return None
     return summary
 

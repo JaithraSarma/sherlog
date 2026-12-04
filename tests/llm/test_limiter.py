@@ -125,3 +125,13 @@ async def test_observe_clamps_requests_and_never_raises_levels():
     await limiter.acquire("m", 8000)
     # Still empty after the first request: a generous header must not refill the buckets.
     assert time.sleeps == [pytest.approx(2.0), pytest.approx(2.0)]
+
+
+def test_blocked_for_reports_the_remaining_block():
+    limiter, time = make()
+    assert limiter.blocked_for("m") == 0.0
+    limiter.block("m", 90.0)
+    time.now += 30
+    assert limiter.blocked_for("m") == pytest.approx(60.0)
+    time.now += 100
+    assert limiter.blocked_for("m") == 0.0

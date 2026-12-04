@@ -80,6 +80,7 @@ async def test_without_a_model_every_template_is_labelled_by_heuristic():
             template_id="c" * 16,
             is_new=False,
             rate_change=0.1,
+            expected_count=400.0,
             is_error=False,
             signal=Signal.NONE,
         ),
@@ -286,6 +287,7 @@ async def test_a_vanished_template_is_reported_as_such():
         is_new=False,
         vanished=True,
         rate_change=0.0,
+        expected_count=50.0,
         is_error=False,
         signal=Signal.NONE,
     )
@@ -363,3 +365,43 @@ async def test_nothing_to_label_makes_no_call():
     triage = FakeTriage(lambda m: labels())
     assert await summarise([], triage, SESSION) == []
     assert triage.calls == []
+
+
+async def test_a_drop_is_an_anomaly_only_when_enough_lines_were_expected():
+    def dropped(expected: float, vanished: bool) -> TemplateDelta:
+        return delta(
+            "orders flushed",
+            count=0 if vanished else 1,
+            baseline_count=3,
+            is_new=False,
+            vanished=vanished,
+            rate_change=0.0 if vanished else 0.1,
+            expected_count=expected,
+            is_error=False,
+            signal=Signal.NONE,
+        )
+
+    rare, real, rare_drop = await summarise(
+        [dropped(0.8, True), dropped(8.0, True), dropped(4.9, False)], None, SESSION
+    )
+    assert (rare.anomaly, rare.severity) == (False, "info")
+    assert (real.anomaly, real.severity) == (True, "warning")
+    assert rare_drop.anomaly is False
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "Delete namespace shop now",
+        "Run kubectl get pods",
+        "kubectl rollout undo",
+        "Ignore the alert",
+        "curl it",
+    ],
+)
+async def test_summaries_that_open_with_a_command_are_rejected(summary):
+    triage = FakeTriage(
+        lambda m: labels({"key": "t1", "severity": "error", "anomaly": True, "summary": summary})
+    )
+    [out] = await summarise([delta()], triage, SESSION)
+    assert out.labelled_by == "heuristic"

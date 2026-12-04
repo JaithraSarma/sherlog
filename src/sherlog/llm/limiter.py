@@ -108,6 +108,10 @@ class RateLimiter:
         state.tokens.refill(self._clock())
         state.tokens.level = min(state.tokens.capacity, state.tokens.level + reserved - actual)
 
+    def blocked_for(self, model: str) -> float:
+        """Seconds until a `block` on `model` lifts (0 when none)."""
+        return max(0.0, self._state(model).blocked_until - self._clock())
+
     def block(self, model: str, seconds: float) -> None:
         """Hold every caller of `model` for `seconds` (a provider's `retry-after`); never shortens a block."""
         state = self._state(model)

@@ -249,6 +249,10 @@ class LLMClient:
         attempt = 0
         while True:
             attempt += 1
+            # A block this long is a spent daily quota, not pacing: sending would only collect a 429.
+            blocked = self.limiter.blocked_for(model)
+            if blocked > MAX_RETRY_AFTER_S:
+                raise LLMUnavailable(f"{where}: provider quota exhausted for {blocked:.0f}s")
             await self.limiter.acquire(model, reserved)
             try:
                 # The raw response, for the provider's own rate-limit headers.
@@ -275,8 +279,11 @@ class LLMClient:
                     raise LLMUnavailable(f"{where}: unreachable after {MAX_ATTEMPTS} attempts") from e
                 self.limiter.block(model, 2.0**attempt)
                 continue
+            # Settle first: refunding the reservation after the clamp would lift the bucket above the
+            # provider's own remaining-tokens figure.
+            response = await self._account(session, model, reserved, raw.parse())
             self._observe_limits(model, raw.headers)
-            return await self._account(session, model, reserved, raw.parse())
+            return response
 
     def _observe_limits(self, model: str, headers: httpx2.Headers) -> None:
         self.limiter.observe(
@@ -285,11 +292,10 @@ class LLMClient:
             reset_tokens_s=_header_reset(headers, "x-ratelimit-reset-tokens"),
             remaining_requests=_header_int(headers, "x-ratelimit-remaining-requests"),
         )
-        # No requests left: wait for the reset when it is pacing, but not when it is a daily quota (hours),
-        # where the next call's 429 and its long retry-after end the run as a framework error instead.
+        # No requests left: hold the model until the reset. A reset past MAX_RETRY_AFTER_S is a daily quota,
+        # and the next call fails at once on it rather than sleeping for hours.
         reset = _header_reset(headers, "x-ratelimit-reset-requests")
-        exhausted = _header_int(headers, "x-ratelimit-remaining-requests") == 0
-        if exhausted and reset is not None and reset <= MAX_RETRY_AFTER_S:
+        if _header_int(headers, "x-ratelimit-remaining-requests") == 0 and reset is not None:
             self.limiter.block(model, reset)
 
     async def _account(self, session: LLMSession, model: str, reserved: int, completion: Any) -> LLMResponse:

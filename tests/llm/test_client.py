@@ -416,13 +416,28 @@ async def test_provider_rate_limit_headers_clamp_the_limiter():
     assert time.sleeps and sum(time.sleeps) == pytest.approx(12.0)
 
 
-async def test_a_long_request_reset_is_left_to_the_next_429():
-    # Groq's request headers count the day; sleeping hours on them would hide the outage.
+async def test_an_exhausted_daily_request_quota_fails_without_sending():
+    # Groq's request headers count the day; sleeping hours on them would hide the outage, and sending
+    # anyway would only collect a 429.
     client, server, _, time = make()
     headers = {"x-ratelimit-remaining-requests": "0", "x-ratelimit-reset-requests": "2h3m"}
-    server.replies += [httpx2.Response(200, json=completion(), headers=headers), rate_limited("7380")]
+    server.replies.append(httpx2.Response(200, json=completion(), headers=headers))
     session = await client.for_investigation("inv-1")
     await session.chat("reasoning", MESSAGES)
-    with pytest.raises(LLMUnavailable, match="retry-after"):
+    with pytest.raises(LLMUnavailable, match="groq big: provider quota exhausted for 7380s"):
         await session.chat("reasoning", MESSAGES)
-    assert all(wait <= 60 for wait in time.sleeps)
+    assert len(server.chat_bodies()) == 1
+    assert time.sleeps == []
+
+
+async def test_usage_is_settled_before_the_provider_count_is_applied():
+    # Refunding the overestimate after clamping would lift the bucket above what the provider reported.
+    client, server, _, time = make()
+    server.replies.append(
+        httpx2.Response(200, json=completion(), headers={"x-ratelimit-remaining-tokens": "2000"})
+    )
+    session = await client.for_investigation("inv-1")
+    await session.chat("reasoning", MESSAGES)
+    await client.limiter.acquire("big", 3000)
+    # 1000 tokens short at 8000 TPM (133.3/s): 7.5 s.
+    assert time.sleeps == [pytest.approx(7.5)]
