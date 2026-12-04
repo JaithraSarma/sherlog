@@ -214,3 +214,72 @@ async def test_serve_records_to_postgres_when_a_database_is_configured(served, p
     assert isinstance(served[0].recorder, PgRecorder)
     # The pool is closed once the client disconnects.
     assert served[0].recorder.pool.closed
+
+
+# Per tool: arguments a model may send that the tool accepts, and ones it refuses. Pod and optional-enum
+# cases matter most: a provider that checks arguments against the compacted schema must accept every one of
+# the first and none of the second.
+CONTRACT = {
+    "kube_events": (
+        [{"namespace": "shop"}, {"namespace": "shop", "workload": "cart", "since_minutes": 30}],
+        [{}, {"namespace": "shop", "since_minutes": "soon"}, {"namespace": "shop", "extra": 1}],
+    ),
+    "kube_describe": (
+        [
+            {"namespace": "shop", "name": "cart"},
+            {"namespace": "shop", "name": "cart", "kind": None},
+            {"namespace": "shop", "name": "cart", "kind": "Deployment"},
+            {"namespace": "shop", "name": "cart-6f8d9c7b54-q7xkz", "kind": "Pod"},
+        ],
+        [
+            {"namespace": "shop", "name": "cart", "kind": "deployment"},
+            {"namespace": "shop", "name": "cart", "kind": "ReplicaSet"},
+            {"namespace": "shop"},
+        ],
+    ),
+    "dependency_graph": ([{"namespace": "shop", "workload": "cart"}], [{"namespace": "shop"}]),
+    "deploy_timeline": (
+        [
+            {"namespace": "shop"},
+            {"namespace": "shop", "workload": None, "alert_start": None},
+            {
+                "namespace": "shop",
+                "workload": "cart",
+                "alert_start": "2026-12-01T11:55:00Z",
+                "lookback_hours": 6,
+            },
+        ],
+        [{"namespace": "shop", "lookback_hours": 0}, {"namespace": "shop", "workload": 3}],
+    ),
+    "prom_query": (
+        [{"template": "oom_kills", "namespace": "shop", "workload": "cart", "window": "1h"}],
+        [
+            {"template": "free_form", "namespace": "shop", "workload": "cart", "window": "1h"},
+            {"template": "oom_kills", "namespace": "shop", "workload": "cart", "window": "2h"},
+        ],
+    ),
+    "loki_query": (
+        [
+            {"namespace": "shop", "workload": "cart", "window": "15m"},
+            {"namespace": "shop", "workload": "cart", "window": "1h", "compare_baseline": False},
+        ],
+        [
+            {"namespace": "shop", "workload": "cart"},
+            {"namespace": "shop", "workload": "cart", "window": "1d"},
+        ],
+    ),
+}
+
+
+def test_compacted_schemas_accept_what_the_tools_accept_and_refuse_the_rest():
+    tools = build_registry(Settings(_env_file=None))
+    assert set(CONTRACT) == set(tools)
+    for definition in tool_definitions(tools):
+        validator = Draft202012Validator(definition.input_schema)
+        args_model = tools[definition.name].args_model
+        valid, invalid = CONTRACT[definition.name]
+        for args in valid:
+            assert not list(validator.iter_errors(args)), (definition.name, args)
+            args_model.model_validate(args)
+        for args in invalid:
+            assert list(validator.iter_errors(args)), (definition.name, args)
