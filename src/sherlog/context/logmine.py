@@ -82,7 +82,14 @@ _SIGNALS: list[tuple[Signal, re.Pattern[str]]] = [
     (Signal.OOM, re.compile(r"(?i)OOMKilled|out of memory|OutOfMemory|oom[-_ ]kill|cannot allocate memory")),
     (Signal.PANIC, re.compile(r"(?i)\bpanic:|goroutine \d+ \[|SIGSEGV|unhandled exception|^traceback\b")),
     (Signal.PROBE_FAILED, re.compile(r"(?i)\b(?:readiness|liveness|startup) probe failed|probe failed")),
-    (Signal.TLS_ERROR, re.compile(r"(?i)x509:|tls: |certificate (?:has expired|signed by unknown)|ssl")),
+    # SSL failure forms only: a bare "ssl" also matches connection strings such as `ssl=false`.
+    (
+        Signal.TLS_ERROR,
+        re.compile(
+            r"(?i)x509:|tls: |certificate (?:has expired|signed by unknown)|ssl routines|\[ssl: "
+            r"|ssl[_ ]?(?:error|handshake)"
+        ),
+    ),
     (
         Signal.DNS_ERROR,
         re.compile(r"(?i)no such host|nxdomain|server misbehaving|temporary failure in name resolution"),

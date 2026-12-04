@@ -211,6 +211,11 @@ def test_diff_refuses_windows_from_different_miners():
         ("panic: runtime error: index out of range", Signal.PANIC),
         ("Readiness probe failed: dial tcp 10.0.0.1:8080: connect: connection refused", Signal.PROBE_FAILED),
         ("x509: certificate has expired or is not yet valid", Signal.TLS_ERROR),
+        ("error:1408F10B:SSL routines:ssl3_get_record:wrong version number", Signal.TLS_ERROR),
+        ("ssl.SSLError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed", Signal.TLS_ERROR),
+        ("javax.net.ssl.SSLHandshakeException: Remote host terminated the handshake", Signal.TLS_ERROR),
+        # A connection string that only mentions ssl is not a TLS failure (cartservice logs it at startup).
+        ("Connecting to Redis: redis-cart:6379,ssl=false,allowAdmin=true,abortConnect=false", Signal.NONE),
         ("dial tcp: lookup redis-cart on 10.96.0.10:53: no such host", Signal.DNS_ERROR),
         ("FATAL: remaining connection slots are reserved", Signal.POOL_EXHAUSTED),
         ("QueuePool limit of size 5 overflow 10 reached", Signal.POOL_EXHAUSTED),
