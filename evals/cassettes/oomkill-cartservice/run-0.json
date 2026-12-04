@@ -1,0 +1,231 @@
+{
+  "scenario_id": "oomkill-cartservice",
+  "run": 0,
+  "entries": [
+    {
+      "turn": 0,
+      "role": "reasoning",
+      "prompt_sha256": "f221f394a4bb51e1aa2e88204795f9f400f0acea5d600aee01a0ba01caf21ca9",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_fcd9b458-ccb3-42ba-b67c-1649434ce731",
+            "name": "record_finding",
+            "arguments": "{\"claim\":\"Memory limit for cartservice server container was reduced from 128Mi to 32Mi in revision 2\",\"evidence_ref\":\"tool_call://deploy_timeline/4\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2693,
+        "completion_tokens": 91,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 1,
+      "role": "reasoning",
+      "prompt_sha256": "1d81bffbaec9de75f492b25d648d5f7c7baafc6f30f697f22eda32065f11fe51",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_c10b7c3f-acbb-4096-be01-f7a1cacc486f",
+            "name": "kube_describe",
+            "arguments": "{\"kind\":\"Pod\",\"name\":\"cartservice-6f8d9c7b54-q7xkz\",\"namespace\":\"boutique\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 1579,
+        "completion_tokens": 75,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 2,
+      "role": "reasoning",
+      "prompt_sha256": "c7dd340413d286a08c7e503b664406aadddf3d877ad5bd049be9ede2836272a7",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_2a997733-514f-4c37-9c1c-918d518b64f2",
+            "name": "kube_describe",
+            "arguments": "{\"kind\":\"Deployment\",\"name\":\"cartservice\",\"namespace\":\"boutique\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 1656,
+        "completion_tokens": 57,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 3,
+      "role": "reasoning",
+      "prompt_sha256": "4892d511f2f0bfd8764ff1b741f501cb58f106cf999e53d9e88596e8499c9d35",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_9ad9f15f-5ca3-4f18-a631-4e0284cc89b9",
+            "name": "kube_describe",
+            "arguments": "{\"kind\":\"Pod\",\"name\":\"cartservice-6f8d9c7b54-q7xkz\",\"namespace\":\"boutique\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 1653,
+        "completion_tokens": 78,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 4,
+      "role": "reasoning",
+      "prompt_sha256": "a87b0812561e21ac4bb961c7f6669ebdda70630eba63c716a49ff92ffaec8614",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_344b4edb-2291-403e-88d5-81411792e12d",
+            "name": "prom_query",
+            "arguments": "{\"namespace\":\"boutique\",\"template\":\"oom_kills\",\"window\":\"1h\",\"workload\":\"cartservice\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 1680,
+        "completion_tokens": 80,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 5,
+      "role": "reasoning",
+      "prompt_sha256": "8a8ddb23d917b3b4a214ee1557f9ea9f87e136cdcb8aabdf78ca410dd46919b7",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_8cb5b4d3-a5f2-4d58-b643-9cb934657a45",
+            "name": "prom_query",
+            "arguments": "{\"namespace\":\"boutique\",\"template\":\"oom_kills\",\"window\":\"15m\",\"workload\":\"cartservice\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 1678,
+        "completion_tokens": 85,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 6,
+      "role": "reasoning",
+      "prompt_sha256": "dffa017d5926161ea6a89390030da5d9efa0a69e1906d8b3916fa5f7e09124ec",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_347bbaec-a902-4f0e-aff1-c7df0581770a",
+            "name": "prom_query",
+            "arguments": "{\"namespace\":\"boutique\",\"template\":\"oom_kills\",\"window\":\"1h\",\"workload\":\"cartservice\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 1688,
+        "completion_tokens": 86,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 7,
+      "role": "reasoning",
+      "prompt_sha256": "c3333c22c8e00f97b6bf750a2b95d924352a4e95d6c16ec2533e0689c0bc809a",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_e8982675-d033-445d-ab51-5bcc54f0c1a0",
+            "name": "prom_query",
+            "arguments": "{\"namespace\":\"boutique\",\"template\":\"memory_working_set_vs_limit\",\"window\":\"1h\",\"workload\":\"cartservice\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 1698,
+        "completion_tokens": 101,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 8,
+      "role": "reasoning",
+      "prompt_sha256": "eb1c08907a4f4034468f3c42bd73aee91690b73aed86e93d6224ea2bd9e9a16f",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_9ca701f0-b9a1-44c2-b6e5-15942cd37eeb",
+            "name": "kube_describe",
+            "arguments": "{\"kind\":\"Pod\",\"name\":\"cartservice-6f8d9c7b54-q7xkz\",\"namespace\":\"boutique\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 1711,
+        "completion_tokens": 107,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 9,
+      "role": "reasoning",
+      "prompt_sha256": "1b45b9dcc9fd18b497dfb887ba506ef8263c0150222fb5914ead31664ecf8a98",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_28213761-1a38-4be6-8b71-5dcacc2036ae",
+            "name": "prom_query",
+            "arguments": "{\"namespace\":\"boutique\",\"template\":\"oom_kills\",\"window\":\"1h\",\"workload\":\"cartservice\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 1732,
+        "completion_tokens": 80,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 10,
+      "role": "reasoning",
+      "prompt_sha256": "187e3852d1de8263a0bc27801b6115a64d54533d6851973afab48b0bb8914761",
+      "response": {
+        "content": null,
+        "tool_calls": [],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2481,
+        "completion_tokens": 0,
+        "finish_reason": "tool_use_failed",
+        "error": "Tool call validation failed: tool call validation failed: parameters for tool submit_verdict did not match schema: errors: /primary_category : value must be one of 'memory-limit', 'cpu-throttling', 'app-crash', 'image-pull', 'config-error', 'missing-secret', 'readiness-probe', 'liveness-probe',..."
+      }
+    }
+  ]
+}
