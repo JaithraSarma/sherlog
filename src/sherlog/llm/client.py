@@ -17,7 +17,7 @@ from sherlog.config import ProviderConfig, Settings
 from sherlog.errors import CassetteProviderMismatch, LLMUnavailable, PromptTooLarge
 from sherlog.llm.budget import BudgetKind, DailyBudget, InvestigationBudget
 from sherlog.llm.cassette import LLMCassette, prompt_sha256
-from sherlog.llm.limiter import RateLimiter, parse_reset
+from sherlog.llm.limiter import MAX_BLOCK_S, RateLimiter, parse_reset
 from sherlog.llm.response import LLMResponse, Role, ToolCall
 from sherlog.observability import LLM_TOKENS, RATE_LIMIT_HITS
 from sherlog.tools.recorder import canonical_json
@@ -27,9 +27,8 @@ logger = logging.getLogger("sherlog.llm")
 # The ratio in the global constraints; conservative for English and JSON, which is what prompts are.
 CHARS_PER_TOKEN = 3.5
 MAX_ATTEMPTS = 3
-# Longer waits than this are daily-quota or outage signals, not per-minute pacing: the TPM window is a
-# minute, and an investigation has 900 s in all. Failing fast lets the run end as a framework error.
-MAX_RETRY_AFTER_S = 60.0
+# One meaning of "too long to wait" for a provider's retry-after and the limiter's blocks.
+MAX_RETRY_AFTER_S = MAX_BLOCK_S
 # OpenAI's SDK refuses to build a client without a key and would otherwise fall back to OPENAI_API_KEY from
 # the environment, which must never be sent to some other provider. Keyless endpoints (Ollama) ignore it.
 _NO_KEY = "unused"
@@ -213,6 +212,10 @@ class LLMClient:
         for model in models:
             if await self.daily_budget.tripped(model):
                 return f"daily breaker tripped for {model}"
+            # A long block is a spent quota: pinning this provider would fail the whole investigation.
+            blocked = self.limiter.blocked_for(model)
+            if blocked > MAX_RETRY_AFTER_S:
+                return f"{model} rate limited for {blocked:.0f}s"
         try:
             page = await self._sdk_for(provider).models.list()
         except openai.APIConnectionError:

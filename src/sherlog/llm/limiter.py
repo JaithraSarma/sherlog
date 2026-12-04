@@ -14,12 +14,16 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from sherlog.config import Settings
+from sherlog.errors import LLMUnavailable
 
 Sleep = Callable[[float], Awaitable[None]]
 _RESET_PART = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
 _RESET_UNIT_S = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
 # The token bucket refills over a minute; a longer token reset is some other quota (daily), not TPM pacing.
 _MAX_TOKEN_RESET_S = 60.0
+# Longer blocks than this are daily-quota or outage signals, not per-minute pacing: the TPM window is a
+# minute, and an investigation has 900 s in all. Failing fast lets the run end as a framework error.
+MAX_BLOCK_S = 60.0
 
 
 def parse_reset(text: str) -> float | None:
@@ -77,7 +81,11 @@ class RateLimiter:
         return state
 
     async def acquire(self, model: str, est_tokens: int) -> None:
-        """Wait until `model` has room for one request of `est_tokens` tokens, then take it."""
+        """Wait until `model` has room for one request of `est_tokens` tokens, then take it.
+
+        Raises `LLMUnavailable` once `model` is blocked for longer than `MAX_BLOCK_S`, including a block that
+        lands while this caller is already waiting: sleeping through a spent daily quota helps no one.
+        """
         if est_tokens < 0:
             raise ValueError("token estimate cannot be negative")
         state = self._state(model)
@@ -90,6 +98,9 @@ class RateLimiter:
                 now = self._clock()
                 state.requests.refill(now)
                 state.tokens.refill(now)
+                blocked = state.blocked_until - now
+                if blocked > MAX_BLOCK_S:
+                    raise LLMUnavailable(f"{model}: blocked for {blocked:.0f}s")
                 wait = max(
                     state.requests.wait_for(1),
                     state.tokens.wait_for(tokens),

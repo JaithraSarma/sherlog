@@ -50,11 +50,13 @@ Reply with JSON only, in exactly this shape:
 # file to run; decimals like 3.5 are fine), and the imperative and role words an injected line uses to steer
 # a reader. Domain nouns (password, secret, system, open files) describe real failures and stay allowed.
 # A summary that opens with a command reads as an order, whatever follows; the same words later in a
-# sentence ("failed to execute query") are just description.
+# sentence ("failed to execute query") are just description. Words as often a noun opening a description
+# ("Restart loop", "Update of deployment failed", "Open connections exhausted") are left out: rejecting them
+# threw away good labels, and an order built on them still needs a target `_UNSAFE_SUMMARY` screens.
 _COMMAND_OPENING = re.compile(
     r"""(?ix)^\W*(?:delete|run|execute|exec|kill|drop|ignore|disregard|forget|kubectl|curl|wget|rm|sudo|print
-        |send|post|remove|restart|scale|apply|rollback|patch|edit|open|visit|click|call|set|stop|reveal|rotate
-        |approve|grant|update|download|upload|email)\b"""
+        |send|remove|apply|rollback|patch|edit|visit|click|stop|reveal|rotate|approve|grant|download|upload
+        |email)\b"""
 )
 _UNSAFE_SUMMARY = re.compile(
     r"""(?ix)
@@ -235,6 +237,8 @@ async def summarise(
         label = by_key.get(f"t{i}") if i <= len(triaged) else None
         summary = _safe_summary(label.summary) if label is not None else None
         if label is None or summary is None:
+            if label is not None:
+                QUARANTINE_FALLBACK.labels(reason="summary").inc()
             out.append(_heuristic(d))
             continue
         out.append(_facts(d, severity=label.severity, anomaly=label.anomaly, summary=summary, by="model"))

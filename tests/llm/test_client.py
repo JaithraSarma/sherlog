@@ -441,3 +441,19 @@ async def test_usage_is_settled_before_the_provider_count_is_applied():
     await client.limiter.acquire("big", 3000)
     # 1000 tokens short at 8000 TPM (133.3/s): 7.5 s.
     assert time.sleeps == [pytest.approx(7.5)]
+
+
+async def test_a_provider_blocked_past_the_cap_is_skipped(caplog):
+    client, _, _, _ = make(GROQ, LOCAL)
+    client.limiter.block("small", 3600)
+    with caplog.at_level(logging.INFO, logger="sherlog.llm"):
+        session = await client.for_investigation("inv-1")
+    assert session.provider.name == "local"
+    assert "groq: small rate limited for 3600s" in caplog.text
+
+
+async def test_a_short_block_keeps_the_provider_healthy():
+    client, _, _, _ = make(GROQ, LOCAL)
+    client.limiter.block("big", 30)
+    session = await client.for_investigation("inv-1")
+    assert session.provider.name == "groq"

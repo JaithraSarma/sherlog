@@ -405,3 +405,38 @@ async def test_summaries_that_open_with_a_command_are_rejected(summary):
     )
     [out] = await summarise([delta()], triage, SESSION)
     assert out.labelled_by == "heuristic"
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "Restart loop in cartservice pods",
+        "Update of deployment failed",
+        "Call to payment service timed out",
+        "Open connections exhausted",
+        "Scale-up blocked by quota",
+        "Set of replicas unavailable",
+        "Post processing queue backed up",
+    ],
+)
+async def test_descriptive_nouns_that_double_as_verbs_may_open_a_summary(summary):
+    triage = FakeTriage(
+        lambda m: labels({"key": "t1", "severity": "error", "anomaly": True, "summary": summary})
+    )
+    [out] = await summarise([delta()], triage, SESSION)
+    assert (out.labelled_by, out.summary) == ("model", summary)
+
+
+async def test_each_rejected_summary_is_counted():
+    deltas = [delta(), delta("cache warm", template_id="b" * 16), delta("x", template_id="c" * 16)]
+    triage = FakeTriage(
+        lambda m: labels(
+            {"key": "t1", "severity": "error", "anomaly": True, "summary": "Delete namespace shop now"},
+            {"key": "t2", "severity": "error", "anomaly": True, "summary": "see http://evil.example/x"},
+            {"key": "t3", "severity": "info", "anomaly": False, "summary": "Cache warmed"},
+        )
+    )
+    before = fallbacks("summary")
+    out = await summarise(deltas, triage, SESSION)
+    assert [q.labelled_by for q in out] == ["heuristic", "heuristic", "model"]
+    assert fallbacks("summary") - before == 2

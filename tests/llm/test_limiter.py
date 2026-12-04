@@ -135,3 +135,33 @@ def test_blocked_for_reports_the_remaining_block():
     assert limiter.blocked_for("m") == pytest.approx(60.0)
     time.now += 100
     assert limiter.blocked_for("m") == 0.0
+
+
+async def test_callers_already_waiting_give_up_when_a_long_block_lands():
+    from sherlog.errors import LLMUnavailable
+
+    limiter, time = make(tpm=6000)
+    await limiter.acquire("m", 6000)
+
+    async def sleep(seconds: float) -> None:
+        # While the first caller waits for tokens, a daily-quota 429 elsewhere blocks the model for an hour.
+        time.sleeps.append(seconds)
+        time.now += seconds
+        limiter.block("m", 3600)
+        await asyncio.sleep(0)
+
+    limiter._sleep = sleep
+    results = await asyncio.gather(
+        limiter.acquire("m", 3000), limiter.acquire("m", 3000), return_exceptions=True
+    )
+    assert all(isinstance(r, LLMUnavailable) for r in results), results
+    assert "blocked for 3600s" in str(results[0])
+    # The first woke once from its token wait; neither then slept through the hour.
+    assert time.sleeps == [pytest.approx(30.0)]
+
+
+async def test_a_block_at_the_cap_is_still_waited_out():
+    limiter, time = make()
+    limiter.block("m", 60.0)
+    await limiter.acquire("m", 1)
+    assert time.sleeps == [pytest.approx(60.0)]
