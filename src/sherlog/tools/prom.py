@@ -174,9 +174,11 @@ def _pod_regex(workload: str, kind: str, replicasets: Sequence[str]) -> str:
         return f"{_literal(workload)}-[0-9]+"
     if kind == "DaemonSet":
         return f"{_literal(_generated(workload + '-'))}{_K8S_HASH}{{5}}"
-    if replicasets:
+    # Names come from the API; held to the object-name grammar again before going into a PromQL regex.
+    valid = [rs for rs in replicasets if len(rs) <= 253 and OBJECT_NAME.fullmatch(rs)]
+    if valid:
         # Pods of every ReplicaSet the Deployment still owns, old revisions included.
-        prefixes = "|".join(_literal(_generated(rs + "-")) for rs in replicasets)
+        prefixes = "|".join(_literal(_generated(rs + "-")) for rs in valid)
         return f"(?:{prefixes}){_K8S_HASH}{{5}}"
     # No ReplicaSet means no pods; the generic shape keeps the query valid and matches no other workload's.
     return f"{_literal(workload)}-{_K8S_HASH}{{6,10}}-{_K8S_HASH}{{5}}"

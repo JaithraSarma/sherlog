@@ -300,7 +300,7 @@ async def test_digest_lists_code_facts_and_the_vetted_summary_only():
 
 
 @respx.mock
-async def test_long_lines_are_cut_before_redaction_and_counted(monkeypatch):
+async def test_long_lines_are_bounded_redacted_then_cut_and_counted(monkeypatch):
     seen: list[int] = []
     real = loki.redact
 
@@ -312,7 +312,8 @@ async def test_long_lines_are_cut_before_redaction_and_counted(monkeypatch):
     huge = [(NOW - timedelta(minutes=5), "x" * 50_000 + f" token={SECRET}")]
     respx.get(RANGE_URL).respond(json=streams(incident_lines()[:4] + huge))
     data = await run(make_ctx(), compare_baseline=False)
-    assert max(seen) == loki.MAX_LINE_CHARS
+    # Bounded before redaction (at MAX_RAW_LINE_CHARS), then cut to MAX_LINE_CHARS after it.
+    assert max(seen) == loki.MAX_RAW_LINE_CHARS
     assert data["incident"]["lines_cut"] == 1 and data["incident"]["lines"] == 5
     assert SECRET not in json.dumps(data)
 
@@ -340,3 +341,44 @@ async def test_facts_come_from_code_whatever_the_triage_model_says():
     ]
     assert {t["labelled_by"] for t in steered["templates"]} == {"model"}
     assert steered["templates_total"] == plain["templates_total"]
+
+
+GITHUB_TOKEN = "ghp_" + "Ab3XyZ9qWe7RtY1uIo5PaS2dF4gH6jK8lZ0x"
+JWT = (
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
+    "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0."
+    "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+)
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("secret", "offset"),
+    [
+        # The cut would leave "ghp_Ab3XyZ" (too short for the token rule) if lines were cut before redaction.
+        (GITHUB_TOKEN, 10),
+        # The cut would fall inside the JWT's payload.
+        (JWT, 50),
+    ],
+)
+async def test_a_secret_straddling_the_cut_is_redacted_whole(monkeypatch, secret, offset):
+    seen: list[str] = []
+    real = loki.mine_pair
+
+    def spy(incident, baseline, **kw):
+        seen.extend(line for _, line in [*incident, *baseline])
+        return real(incident, baseline, **kw)
+
+    monkeypatch.setattr(loki, "mine_pair", spy)
+    start = loki.MAX_LINE_CHARS - offset
+    line = "x" * (start - 1) + " " + secret + " trailing text"
+    respx.get(RANGE_URL).respond(json=streams([(NOW - timedelta(minutes=5), line)]))
+    triage = FakeTriage()
+    data = await run(make_ctx(triage=triage), compare_baseline=False)
+    body = secret.removeprefix("ghp_")
+    exposed = [*seen, *triage.prompts]
+    # No prefix of the secret, however short, survives into what the miner or the triage model reads.
+    assert not any(body[:6] in text for text in exposed)
+    assert all(len(text) <= loki.MAX_LINE_CHARS for text in seen)
+    assert "[REDACTED" in seen[0]
+    assert data["templates"]

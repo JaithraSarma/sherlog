@@ -600,3 +600,20 @@ def test_oom_killed_reason_is_memory_even_with_liveness_failures(events):
 def test_secret_wording_is_the_kubelets_not_an_object_name(message, expected):
     verdict, _ = verdict_for(describe_result(state(waiting_reason=CONFIG_ERROR, waiting_message=message)))
     assert verdict.primary_category == expected
+
+
+def test_recency_is_judged_safely_with_naive_timestamps():
+    # A naive clock or fixture timestamp is taken as UTC rather than failing the comparison.
+    naive_now = NOW.replace(tzinfo=None)
+    recent = state(
+        ready=True,
+        last_terminated_reason="OOMKilled",
+        last_exit_code=137,
+        last_finished_at="2026-12-01T11:40:00",
+    )
+    stale = recent | {"last_finished_at": "2026-11-28T11:40:00"}
+    for ledger_now in (NOW, naive_now):
+        ledger = FindingsLedger(clock=lambda ledger_now=ledger_now: ledger_now)
+        assert diagnose([describe_result(recent)], ledger).primary_category == Category.MEMORY_LIMIT
+        ledger = FindingsLedger(clock=lambda ledger_now=ledger_now: ledger_now)
+        assert diagnose([describe_result(stale)], ledger).primary_category == Category.UNKNOWN

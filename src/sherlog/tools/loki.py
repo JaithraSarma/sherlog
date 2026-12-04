@@ -33,6 +33,9 @@ DESCRIPTION = (
 TIMEOUT_S = 30.0
 # Loki's default max_entries_limit_per_query; a window that returns this many lines was cut off.
 LIMIT = 5000
+# Redaction sees up to MAX_RAW_LINE_CHARS of a line, and only its result is cut to MAX_LINE_CHARS: cutting
+# first could leave a secret's prefix too short for the redactor to recognise (a `ghp_` token, a JWT).
+MAX_RAW_LINE_CHARS = 8000
 MAX_LINE_CHARS = 2000
 MAX_TEMPLATES = 30
 _WINDOW_S = {"15m": 900, "1h": 3600}
@@ -66,7 +69,7 @@ class _Fetched:
     lines: Lines
     # Loki's line limit cut the answer short.
     truncated: bool
-    # Lines longer than MAX_LINE_CHARS, kept only up to it.
+    # Lines longer than MAX_LINE_CHARS after redaction (or MAX_RAW_LINE_CHARS before it), cut to fit.
     lines_cut: int
 
 
@@ -94,13 +97,14 @@ async def _fetch(url: str, query: str, start: datetime, end: datetime) -> _Fetch
         for stream in data["result"]:
             for entry in stream["values"]:
                 at = datetime.fromtimestamp(int(entry[0]) / 1e9, tz=UTC)
-                text = str(entry[1])
-                # Cut first: redaction and mining cost grows with line length, and 5,000 lines of a megabyte
-                # each would stall the worker. A template rarely needs more than the line's start.
-                if len(text) > MAX_LINE_CHARS:
+                raw = str(entry[1])
+                # Bounded first, because redaction and mining cost grows with line length and 5,000
+                # lines of a megabyte each would stall the worker; then redacted, before the miner or the
+                # triage model can read the line; then cut to what a template needs.
+                text = redact(raw[:MAX_RAW_LINE_CHARS])
+                if len(raw) > MAX_RAW_LINE_CHARS or len(text) > MAX_LINE_CHARS:
                     text, cut = text[:MAX_LINE_CHARS], cut + 1
-                # Redacted here, before the miner or the triage model can read a line.
-                lines.append((at, redact(text)))
+                lines.append((at, text))
     except (KeyError, TypeError, ValueError, IndexError):
         raise _unexpected() from None
     return _Fetched(lines, len(lines) >= LIMIT, cut)

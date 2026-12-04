@@ -333,3 +333,12 @@ async def test_digest_names_the_template_and_flags_no_data():
 
 def test_nan_and_inf_never_reach_stats():
     assert prom.summarise_values([math.nan, 1.0, math.inf, 3.0]) == (1.0, 3.0, 3.0, 2.0, "rising", 2)
+
+
+def test_replicaset_names_that_are_not_object_names_never_reach_promql():
+    # Names come from the API, but are validated again before going into a regex inside a PromQL string.
+    query = render(
+        "restarts", "shop", "cart", "Deployment", ["cart-6f8d9c7b54", 'x"} or vector(1) #', "Bad|.*"]
+    )
+    assert f'pod=~"(?:cart-6f8d9c7b54-){H}{{5}}"' in query
+    assert "vector(1)" not in query and "Bad" not in query

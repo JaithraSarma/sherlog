@@ -18,7 +18,7 @@ kubelet killing the container for a failed liveness probe, in which case it is t
 import re
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sherlog.context.logmine import RATE_FACTOR, Signal
@@ -157,11 +157,17 @@ def _on_containers(pred: Callable[[State, Context], str | None]) -> Matcher:
     return match
 
 
+def _utc(at: datetime) -> datetime:
+    # Tools write aware UTC times; a naive one (a hand-written fixture, a naive clock) is taken as UTC
+    # rather than failing the comparison.
+    return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
+
+
 def _termination_is_current(s: State, now: datetime) -> bool:
     if not s["ready"] or s["waiting_reason"]:
         return True
     finished = s["last_finished_at"]
-    return finished is not None and datetime.fromisoformat(finished) >= now - _RECENT
+    return finished is not None and _utc(datetime.fromisoformat(finished)) >= _utc(now) - _RECENT
 
 
 def _oom_killed(s: State, ctx: Context) -> str | None:
