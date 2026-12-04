@@ -64,6 +64,16 @@ def test_a_changed_prompt_is_drift():
         cassette.replay(0, "triage", prompt_sha256("reasoning", MESSAGES))
 
 
+def test_a_turn_replayed_as_the_other_kind_of_request_is_drift():
+    cassette = LLMCassette("s", 3, mode="record")
+    prompt = prompt_sha256("reasoning", MESSAGES)
+    cassette.record(0, "reasoning", prompt, response(), "structured")
+    assert cassette.entries[0].kind == "structured"
+    with pytest.raises(CassetteDrift, match="recorded a structured request, replay sent tools"):
+        cassette.replay(0, "reasoning", prompt, "tools")
+    assert cassette.replay(0, "reasoning", prompt, "structured") == response()
+
+
 def test_turns_must_be_recorded_in_order():
     cassette = LLMCassette("s", 0, mode="record")
     with pytest.raises(ValueError, match="turn 1 recorded out of order; expected 0"):

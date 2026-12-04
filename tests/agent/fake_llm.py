@@ -105,3 +105,8 @@ def client(llm: ScriptedLLM, config: Settings | None = None) -> LLMClient:
 
 def user_message(body: dict[str, Any]) -> str:
     return next(m["content"] for m in body["messages"] if m["role"] == "user")
+
+
+def structured(fields: dict[str, Any] | str) -> dict[str, Any]:
+    """A structured-output reply: the JSON object (or raw text) as content, no tool calls."""
+    return reply(content=fields if isinstance(fields, str) else json.dumps(fields))

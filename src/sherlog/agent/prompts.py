@@ -5,6 +5,11 @@ Findings replace chat history (§17): each turn is the system prompt plus one fr
 sweep's digests, pinned, and later calls' digests, newest first). No conversation accumulates, and
 `fit_messages` keeps the prompt inside Groq's 8K TPM in code before anything is sent, letting the oldest
 later digests give way first.
+
+The verdict is asked for apart from the tools: a request with no tools whose reply is held to
+`VERDICT_FORMAT` by the provider (structured output), with the category vocabulary spelled out in that
+prompt only. Forcing a submit_verdict tool call proved unreliable on gpt-oss: it answered in text or called
+another tool.
 """
 
 from collections.abc import Collection, Mapping, Sequence
@@ -20,6 +25,7 @@ from sherlog.llm.client import estimate_tokens
 from sherlog.tools.mcp_server import compact_schema, tool_definitions
 from sherlog.tools.registry import Tool
 from sherlog.verdict import Finding, Verdict
+from sherlog.vocab import Category
 
 SYSTEM_PROMPT = """\
 You are Sherlog, investigating a Kubernetes alert with read-only tools. Recommendations are advice for a \
@@ -106,7 +112,38 @@ def tool_payload(tools: Mapping[str, Tool], allowlist: Collection[str]) -> list[
     ]
 
 
-FORCE_VERDICT = {"type": "function", "function": {"name": "submit_verdict"}}
+# The allowed root-cause names as one line, shown in the verdict prompt only.
+VOCABULARY = " | ".join(c.value for c in Category)
+
+
+def verdict_json_schema() -> dict[str, Any]:
+    """The verdict as Groq's strict structured output accepts it: every field required, no other keys, an
+    optional field as a null union, and no length or range keywords. Those bounds, the id patterns and the
+    ledger checks are applied by `Verdict` and the investigator when the reply is parsed."""
+    text = {"type": "string"}
+    category = {"type": "string", "enum": [c.value for c in Category]}
+    properties = {
+        "primary_category": category,
+        "confidence": {"type": "number"},
+        "evidence_ids": {"type": "array", "items": text},
+        "falsifier": text,
+        "secondary_categories": {"type": "array", "items": category},
+        "culprit": {"type": ["string", "null"]},
+        "summary": text,
+        "recommendation": text,
+    }
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+VERDICT_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {"name": "verdict", "strict": True, "schema": verdict_json_schema()},
+}
 
 
 @dataclass(frozen=True)
@@ -142,7 +179,12 @@ def render(turn: Turn, session: str, *, recent: Sequence[Evidence], dropped: Seq
     parts = [
         _section("Alert:", wrap_untrusted(turn.alert, session, cap)),
         f"Budget left: {turn.budget}."
-        + (" The investigation is ending: call submit_verdict now." if turn.final else ""),
+        + (
+            " The investigation is ending: reply with your verdict as one JSON object, citing finding ids "
+            f"from the ledger.\ncategory: {VOCABULARY}"
+            if turn.final
+            else ""
+        ),
     ]
     if turn.notes:
         parts.append(_section("Last turn:", "\n".join(f"- {n}" for n in turn.notes)))
@@ -165,8 +207,9 @@ def render(turn: Turn, session: str, *, recent: Sequence[Evidence], dropped: Seq
     return "\n\n".join(parts)
 
 
-def fit_messages(turn: Turn, session: str, tools: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
-    """System prompt and user message within `limit` estimated tokens, tool schemas included.
+def fit_messages(turn: Turn, session: str, sent: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """System prompt and user message within `limit` estimated tokens, counting `sent`, whatever else goes
+    with the messages (the tool schemas, or the verdict's response format).
 
     Deterministic: drop the oldest recent digests (down to the newest one), then halve the cap on every
     fenced block, then drop the last recent digest too. The opening evidence is never dropped, only cut.
@@ -180,7 +223,7 @@ def fit_messages(turn: Turn, session: str, tools: list[dict[str, Any]], limit: i
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": render(turn, session, recent=recent, dropped=dropped, cap=cap)},
         ]
-        estimate = estimate_tokens(messages, tools)
+        estimate = estimate_tokens(messages, sent)
         if estimate <= limit:
             return messages
         if len(recent) > 1:

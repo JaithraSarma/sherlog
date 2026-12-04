@@ -18,6 +18,9 @@ from sherlog.llm.response import LLMResponse, Role
 from sherlog.tools.recorder import canonical_json
 
 CassetteMode = Literal["record", "replay"]
+# What a turn asked for: tool calls, or a reply in a given structure (`response_format`). Recorded so a replay
+# that asks for the other kind fails as drift with a message that says so.
+RequestKind = Literal["tools", "structured"]
 # Sentinel session ids vary per investigation, not per prompt; they must not turn a replay into drift.
 _SENTINEL_SESSION = re.compile(r"(<<<LOG_BEGIN session=)[A-Za-z0-9_-]{1,64}(>>>)")
 
@@ -46,6 +49,7 @@ def prompt_sha256(
 class CassetteEntry(BaseModel):
     turn: int
     role: Role
+    kind: RequestKind = "tools"
     prompt_sha256: str
     response: LLMResponse
 
@@ -88,12 +92,17 @@ class LLMCassette:
         data = _CassetteFile(scenario_id=self.scenario_id, run=self.run, entries=self.entries)
         path.write_text(data.model_dump_json(indent=2) + "\n", encoding="utf-8")
 
-    def replay(self, turn: int, role: Role, prompt_hash: str) -> LLMResponse:
-        """The recorded response for `turn`, if the same prompt produced it."""
+    def replay(self, turn: int, role: Role, prompt_hash: str, kind: RequestKind = "tools") -> LLMResponse:
+        """The recorded response for `turn`, if the same kind of request with the same prompt produced it."""
         where = f"{self.scenario_id} run {self.run}"
         if turn >= len(self.entries):
             raise CassetteMiss(f"{where}: no LLM turn {turn}; re-record required")
         entry = self.entries[turn]
+        if entry.kind != kind:
+            raise CassetteDrift(
+                f"{where} turn {turn}: recorded a {entry.kind} request, replay sent {kind}; "
+                "re-record required"
+            )
         if entry.role != role or entry.prompt_sha256 != prompt_hash:
             raise CassetteDrift(f"{where} turn {turn}: prompt changed, re-record required")
         self.replayed = max(self.replayed, turn + 1)
@@ -108,10 +117,14 @@ class LLMCassette:
                 f"{len(self.entries)} turns; re-record required"
             )
 
-    def record(self, turn: int, role: Role, prompt_hash: str, response: LLMResponse) -> None:
+    def record(
+        self, turn: int, role: Role, prompt_hash: str, response: LLMResponse, kind: RequestKind = "tools"
+    ) -> None:
         """Append `turn`; turns arrive in call order, so any gap or repeat is a caller bug."""
         if self.mode != "record":
             raise ValueError("a replay cassette cannot record")
         if turn != len(self.entries):
             raise ValueError(f"turn {turn} recorded out of order; expected {len(self.entries)}")
-        self.entries.append(CassetteEntry(turn=turn, role=role, prompt_sha256=prompt_hash, response=response))
+        self.entries.append(
+            CassetteEntry(turn=turn, role=role, kind=kind, prompt_sha256=prompt_hash, response=response)
+        )

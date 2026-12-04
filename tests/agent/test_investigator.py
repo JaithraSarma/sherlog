@@ -9,10 +9,10 @@ import httpx
 import httpx2
 import pytest
 import respx
-from fake_llm import ScriptedLLM, call, client, reply, settings, user_message
+from fake_llm import ScriptedLLM, call, client, reply, settings, structured, user_message
 
 from sherlog.agent.investigator import Investigator
-from sherlog.agent.prompts import tool_payload
+from sherlog.agent.prompts import SYSTEM_PROMPT, VERDICT_FORMAT, tool_payload
 from sherlog.errors import FrameworkError, LLMUnavailable, MixedProviderRun
 from sherlog.llm.budget import InvestigationBudget
 from sherlog.llm.client import LLMClient, estimate_tokens
@@ -40,7 +40,6 @@ OOM_EVENTS_ARGS = {"namespace": "boutique", "workload": "cartservice", "since_mi
 NS_EVENTS_ARGS = {"namespace": "boutique"}
 # A call no fixture answers: it comes back as an error result.
 UNANSWERED = {"namespace": "boutique", "kind": "StatefulSet", "name": "cartservice"}
-FINAL = {"type": "function", "function": {"name": "submit_verdict"}}
 
 
 def verdict(**overrides) -> dict:
@@ -222,19 +221,21 @@ async def test_a_repeated_call_is_not_run_again_and_costs_no_budget():
 async def test_two_turns_without_progress_start_the_verdict_phase():
     llm = ScriptedLLM(
         [
+            reply(call("kube_describe", UNANSWERED), finding()),
             # Only an error result: no progress.
-            reply(call("kube_describe", UNANSWERED)),
-            # No tool call at all: nudged, and no progress again.
-            reply(content="I think it is memory."),
-            reply(finding(), call("submit_verdict", verdict())),
+            reply(call("kube_describe", {**UNANSWERED, "kind": "DaemonSet"})),
+            # Only a repeat of the sweep's call: no progress again.
+            reply(call("kube_events", OOM_EVENTS_ARGS)),
+            structured(verdict()),
         ]
     )
     result = await (await investigator(llm)).run(OOM.alert)
-    second, third = (b for b in llm.reasoning_bodies()[1:])
-    assert "tool_choice" not in second
-    assert "your last reply called no tool; call a tool or submit_verdict" in user_message(third)
-    assert third["tool_choice"] == FINAL
-    assert "The investigation is ending: call submit_verdict now." in user_message(third)
+    bodies = llm.reasoning_bodies()
+    assert all("tools" in b and "response_format" not in b for b in bodies[:3])
+    final = bodies[3]
+    assert final["response_format"] == VERDICT_FORMAT
+    assert "tools" not in final and "tool_choice" not in final
+    assert "The investigation is ending: reply with your verdict as one JSON object" in user_message(final)
     assert (result.stopped_by, result.verdict.source) == ("no_progress", "agent")
 
 
@@ -242,13 +243,39 @@ async def test_a_turn_with_a_finding_is_progress():
     llm = ScriptedLLM(
         [
             reply(call("kube_describe", UNANSWERED), finding()),
-            reply(content="thinking"),
+            reply(call("kube_describe", {**UNANSWERED, "kind": "DaemonSet"})),
             reply(call("submit_verdict", verdict())),
         ]
     )
     result = await (await investigator(llm)).run(OOM.alert)
-    assert "tool_choice" not in llm.reasoning_bodies()[2]
+    assert "response_format" not in llm.reasoning_bodies()[2]
     assert result.stopped_by == "verdict"
+
+
+async def test_a_reply_in_text_goes_straight_to_the_verdict_phase_without_parsing_it():
+    llm = ScriptedLLM(
+        [
+            reply(finding()),
+            # A conclusion written as text, even one shaped like a verdict, is not taken as the verdict.
+            reply(content=json.dumps(verdict(primary_category="app-crash"))),
+            structured(verdict()),
+        ]
+    )
+    result = await (await investigator(llm)).run(OOM.alert)
+    assert llm.reasoning_bodies()[2]["response_format"] == VERDICT_FORMAT
+    assert (result.stopped_by, result.verdict.primary_category) == ("concluded", Category.MEMORY_LIMIT)
+    assert result.llm_calls == 3
+
+
+async def test_the_category_vocabulary_is_in_the_verdict_prompt_only():
+    llm = ScriptedLLM([reply(finding()), reply(content="done"), structured(verdict())])
+    await (await investigator(llm)).run(OOM.alert)
+    vocabulary = "category: " + " | ".join(c.value for c in Category)
+    tool_turns, verdict_turn = llm.reasoning_bodies()[:2], llm.reasoning_bodies()[2]
+    assert vocabulary in user_message(verdict_turn)
+    for body in tool_turns:
+        assert "memory-limit | cpu-throttling" not in json.dumps(body["messages"])
+    assert "memory-limit | cpu-throttling" not in SYSTEM_PROMPT
 
 
 async def test_an_invalid_verdict_is_fed_back_once_then_the_baseline_takes_over():
@@ -412,45 +439,43 @@ async def test_a_spent_tool_budget_starts_the_verdict_phase():
                 call("kube_events", NS_EVENTS_ARGS),
                 finding(),
             ),
-            reply(call("submit_verdict", verdict())),
+            structured(verdict()),
         ]
     )
     result = await (await investigator(llm, max_tool_calls=5)).run(OOM.alert)
-    forced = llm.reasoning_bodies()[1]
-    assert forced["tool_choice"] == FINAL
-    message = user_message(forced)
-    assert "The investigation is ending: call submit_verdict now." in message
+    final = llm.reasoning_bodies()[1]
+    assert final["response_format"] == VERDICT_FORMAT and "tools" not in final
+    message = user_message(final)
+    assert "The investigation is ending" in message
     assert "kube_describe not run: the tool_calls budget is spent" in message
     assert "kube_events not run: duplicate of tool_call://kube_events/5" in message
     assert (result.stopped_by, result.verdict.source, result.tool_calls) == ("budget_tool_calls", "agent", 5)
 
 
-async def test_a_refused_final_verdict_gets_one_retry_with_the_reason():
-    refused = {
-        "message": "Tool call validation failed: parameters for tool submit_verdict did not match schema: "
-        "/primary_category: value must be one of 'memory-limit', 'cpu-throttling', 'app-crash'",
-        "code": "tool_use_failed",
-    }
+async def test_an_invalid_structured_verdict_gets_one_retry_with_the_reasons():
     llm = ScriptedLLM(
         [
             reply(call("kube_events", NS_EVENTS_ARGS), finding()),
-            httpx2.Response(400, json={"error": refused}),
-            reply(call("submit_verdict", verdict())),
+            structured(verdict(primary_category="ResourceExhaustion")),
+            structured(verdict()),
         ]
     )
     result = await (await investigator(llm, max_tool_calls=5)).run(OOM.alert)
     retry = llm.reasoning_bodies()[2]
-    assert retry["tool_choice"] == FINAL
-    assert "value must be one of 'memory-limit', 'cpu-throttling', 'app-crash'" in user_message(retry)
+    assert retry["response_format"] == VERDICT_FORMAT
+    assert "submit_verdict rejected; fix and resubmit: primary_category: Input should be" in user_message(
+        retry
+    )
+    assert "ResourceExhaustion" not in user_message(retry)
     assert (result.stopped_by, result.verdict.source, result.llm_calls) == ("budget_tool_calls", "agent", 3)
 
 
-async def test_an_invalid_final_verdict_gets_one_retry_then_the_baseline():
+async def test_an_invalid_structured_verdict_twice_falls_back_to_the_baseline():
     llm = ScriptedLLM(
         [
             reply(call("kube_events", NS_EVENTS_ARGS)),
-            reply(call("submit_verdict", verdict(evidence_ids=["f_9"]))),
-            reply(content="no"),
+            structured(verdict(evidence_ids=["f_9"])),
+            structured("not json"),
         ]
     )
     result = await (await investigator(llm, max_tool_calls=5)).run(OOM.alert)
@@ -461,10 +486,10 @@ async def test_an_invalid_final_verdict_gets_one_retry_then_the_baseline():
 
 
 async def test_tokens_start_the_verdict_phase_while_its_two_calls_still_fit():
-    llm = ScriptedLLM([reply(finding()), reply(call("submit_verdict", verdict()))])
+    llm = ScriptedLLM([reply(finding()), structured(verdict())])
     result = await (await investigator(llm, max_tokens_per_investigation=14500)).run(OOM.alert)
-    assert "tool_choice" not in llm.reasoning_bodies()[0]
-    assert "tool_choice" in llm.reasoning_bodies()[1]
+    assert "response_format" not in llm.reasoning_bodies()[0]
+    assert llm.reasoning_bodies()[1]["response_format"] == VERDICT_FORMAT
     assert (result.stopped_by, result.verdict.source) == ("budget_tokens", "agent")
 
 
@@ -480,20 +505,18 @@ async def test_no_room_for_even_one_call_ends_with_the_baseline_and_no_call():
 
 async def test_the_llm_call_budget_and_wall_clock_start_the_verdict_phase():
     # Two LLM calls are reserved for the verdict phase, so with two in all it starts at once.
-    llm = ScriptedLLM(
-        [reply(call("submit_verdict", verdict(evidence_ids=["f_9"]))), reply(content="no verdict")]
-    )
+    llm = ScriptedLLM([structured(verdict(evidence_ids=["f_9"])), structured("no verdict")])
     result = await (await investigator(llm, max_llm_calls=2)).run(OOM.alert)
-    assert all(b["tool_choice"] == FINAL for b in llm.reasoning_bodies())
+    assert all(b["response_format"] == VERDICT_FORMAT for b in llm.reasoning_bodies())
     assert (result.stopped_by, result.verdict.source, result.llm_calls) == (
         "budget_llm_calls",
         "baseline_fallback",
         2,
     )
 
-    llm = ScriptedLLM([reply(finding(), call("submit_verdict", verdict()))])
+    llm = ScriptedLLM([structured(verdict(evidence_ids=["f_9"])), structured(verdict(evidence_ids=["f_8"]))])
     result = await (await investigator(llm, max_wall_clock_s=60)).run(OOM.alert)
-    assert (result.stopped_by, result.verdict.source) == ("budget_wall_clock", "agent")
+    assert (result.stopped_by, result.verdict.source) == ("budget_wall_clock", "baseline_fallback")
 
 
 async def test_a_reply_from_another_model_voids_the_run(monkeypatch):
@@ -598,7 +621,7 @@ async def test_resume_refuses_a_gateway_that_would_reuse_steps():
 @pytest.mark.parametrize("scenario_id", sorted(SCENARIOS))
 async def test_every_prompt_fits_the_limit_on_every_scenario(scenario_id):
     """The worst a turn gets: pinned opening evidence, a full ledger of maximum-length claims, recent
-    evidence, notes for rejected actions, and the verdict phase's refusal note."""
+    evidence, notes for rejected actions, a provider refusal, and the verdict phase with its vocabulary."""
     scenario = SCENARIOS[scenario_id]
     claims = [
         call("record_finding", {"claim": "x" * 300, "evidence_ref": SWEEP_REFS[i % 4]}) for i in range(12)
@@ -607,17 +630,20 @@ async def test_every_prompt_fits_the_limit_on_every_scenario(scenario_id):
     llm = ScriptedLLM(
         [
             reply(call("kube_events", NS_EVENTS_ARGS), call("kube_describe", UNANSWERED), *claims),
-            reply(call("submit_verdict", verdict(evidence_ids=["f_99"]))),
-            reply(content="nothing"),
             httpx2.Response(400, json={"error": refused}),
-            reply(call("submit_verdict", verdict(evidence_ids=["f_98"]))),
+            # Refused, then an invalid verdict: two turns without progress start the verdict phase.
+            reply(call("submit_verdict", verdict(evidence_ids=["f_99"]))),
+            structured("not json"),
+            structured(verdict(evidence_ids=["f_98"])),
         ]
     )
     await (await investigator(llm, scenario)).run(scenario.alert)
     limit = settings().prompt_token_limit
-    assert len(llm.reasoning_bodies()) == 5
-    for body in llm.reasoning_bodies():
-        assert estimate_tokens(body["messages"], body["tools"]) <= limit
+    bodies = llm.reasoning_bodies()
+    assert [("response_format" in b) for b in bodies] == [False] * 3 + [True] * 2
+    for body in bodies:
+        sent = body.get("tools") or [body["response_format"]]
+        assert estimate_tokens(body["messages"], sent) <= limit
         assert "Opening evidence:" in user_message(body)
 
 

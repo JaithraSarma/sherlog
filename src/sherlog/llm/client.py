@@ -17,7 +17,7 @@ from sherlog.config import ProviderConfig, Settings
 from sherlog.context.sanitize import untrusted_field
 from sherlog.errors import CassetteProviderMismatch, LLMUnavailable, PromptTooLarge
 from sherlog.llm.budget import BudgetKind, DailyBudget, InvestigationBudget
-from sherlog.llm.cassette import LLMCassette, prompt_sha256
+from sherlog.llm.cassette import LLMCassette, RequestKind, prompt_sha256
 from sherlog.llm.limiter import MAX_BLOCK_S, RateLimiter, parse_reset
 from sherlog.llm.response import LLMResponse, Role, ToolCall
 from sherlog.observability import LLM_TOKENS, RATE_LIMIT_HITS
@@ -113,8 +113,9 @@ class LLMSession:
         prompt_hash = prompt_sha256(
             role, messages, tools=tools, tool_choice=tool_choice, response_format=response_format
         )
+        kind: RequestKind = "structured" if response_format is not None else "tools"
         if self._cassette is not None and self._cassette.mode == "replay":
-            response = self._cassette.replay(turn, role, prompt_hash)
+            response = self._cassette.replay(turn, role, prompt_hash, kind)
             if (response.provider, response.model) != (self.provider.name, model):
                 raise CassetteProviderMismatch(
                     f"{self._cassette.scenario_id} run {self._cassette.run} turn {turn}: recorded "
@@ -131,7 +132,7 @@ class LLMSession:
                     request[name] = value
             response = await self._client._send(self, role, request, estimate)
             if self._cassette is not None:
-                self._cassette.record(turn, role, prompt_hash, response)
+                self._cassette.record(turn, role, prompt_hash, response, kind)
 
         if self._budget is not None:
             self._budget.spend("llm_calls")

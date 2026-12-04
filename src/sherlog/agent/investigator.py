@@ -5,12 +5,13 @@ what came back; HYPOTHESIS_UPDATE applies the model's ledger actions and judges 
 prompt from state (never from chat history) and asks the reasoning model for its next actions; STOP ends it.
 
 Budgets are enforced here and in the LLM session, not in the prompt. The investigation moves to its verdict
-phase while two LLM calls are still left: when a budget runs low, or after two turns in a row that gathered
-nothing new (a call that repeats an executed one is not run again). In that phase submit_verdict is forced,
-and a refused or invalid verdict is fed back for one retry. Outside it, an invalid verdict is fed back once.
-Either way, a verdict that still fails ends with the rules baseline over the same results
-(`baseline_fallback`). FrameworkErrors propagate: the worker retries the attempt, and the next attempt
-resumes from the checkpoint saved after every tool call.
+phase while two LLM calls are still left: when a budget runs low, when the model replies in text without a
+tool call (it has concluded), or after two turns in a row that gathered nothing new (a call that repeats an
+executed one is not run again). In that phase the verdict is a structured-output reply (no tools,
+`VERDICT_FORMAT`), and an invalid one is fed back for one retry. Outside it, a submit_verdict call is judged
+the same way and fed back once. Either way, a verdict that still fails ends with the rules baseline over the
+same results (`baseline_fallback`). FrameworkErrors propagate: the worker retries the attempt, and the next
+attempt resumes from the checkpoint saved after every tool call.
 """
 
 import json
@@ -24,9 +25,9 @@ from typing import Any
 from pydantic import BaseModel, ValidationError
 
 from sherlog.agent.prompts import (
-    FORCE_VERDICT,
     LOCAL_TOOLS,
     MAX_ACTIVE_FINDINGS,
+    VERDICT_FORMAT,
     Evidence,
     RecordFindingArgs,
     RetractFindingArgs,
@@ -49,7 +50,7 @@ from sherlog.verdict import FindingsLedger, Verdict
 
 log = logging.getLogger(__name__)
 
-CHECKPOINT_VERSION = 2
+CHECKPOINT_VERSION = 3
 CheckpointSink = Callable[[dict[str, Any]], Awaitable[bool]]
 # Notes shown back to the model per turn: bounded in number and in total size so a reply full of bad calls
 # cannot crowd the evidence out of the next prompt. One note fits a provider refusal that lists the enum.
@@ -139,9 +140,11 @@ class Investigator:
         self.opening: list[str] = []
         self.notes: list[str] = []
         self.verdict_failures = 0
-        # Why the verdict phase started (`budget_<kind>` or `no_progress`), once it has, and its turns so far.
+        # Why the verdict phase started (`budget_<kind>`, `concluded` or `no_progress`), once it has, its
+        # turns so far, and whether the turn being judged was one of them.
         self.ending: str | None = None
         self.final_turns = 0
+        self.verdict_turn = False
         self.stalled = 0
         # Whether the model's current turn has gathered anything new; None outside a model turn (the sweep).
         self.progress: bool | None = None
@@ -243,16 +246,16 @@ class Investigator:
                 )
             else:
                 self._note("submit_verdict rejected; fix and resubmit: " + "; ".join(problems))
-        model_turn = self.progress is not None
-        if self.ending is not None and model_turn:
+        if self.verdict_turn:
             self.final_turns += 1
             if self.final_turns >= MAX_FINAL_TURNS:
-                return self._fallback(self.ending)
-        elif model_turn:
+                return self._fallback(self.ending or "invalid_verdict")
+        elif self.progress is not None and self.ending is None:
             self.stalled = 0 if self.progress else self.stalled + 1
             if self.stalled >= MAX_STALLED_TURNS:
                 self.ending = "no_progress"
         self.progress = None
+        self.verdict_turn = False
         await self._checkpoint(Phase.PLAN)
         return Phase.PLAN
 
@@ -263,17 +266,16 @@ class Investigator:
             low = self._running_low(left, need)
             if low is not None:
                 self.ending = f"budget_{low}"
+        verdict_turn = self.ending is not None
         messages = self._messages(left)
         need = self._need(messages)
         if left["llm_calls"] < 1 or left["tokens"] < need or left["wall_clock"] <= 0:
             return self._fallback(self.ending or "budget_tokens")
         try:
-            response = await self.session.chat(
-                "reasoning",
-                messages,
-                tools=self.tools,
-                tool_choice=FORCE_VERDICT if self.ending else None,
-            )
+            if verdict_turn:
+                response = await self.session.chat("reasoning", messages, response_format=VERDICT_FORMAT)
+            else:
+                response = await self.session.chat("reasoning", messages, tools=self.tools)
         except BudgetExceeded as e:
             return self._fallback(f"budget_{e.limit}")
         pinned = (self.session.provider.name, self.session.model_for("reasoning"))
@@ -282,19 +284,31 @@ class Investigator:
         # State changes only after the call succeeded, so a retried attempt resumes with the same context.
         self.notes = []
         self.progress = False
+        self.verdict_turn = verdict_turn
+        if verdict_turn:
+            # The structured reply is the verdict's arguments; it is judged like a submit_verdict call.
+            self.actions = [Action(name="submit_verdict", arguments=response.content or "")]
+            self.queue = []
+            return Phase.TOOL_CALL
         calls = [Action(name=c.name, arguments=c.arguments) for c in response.tool_calls]
         self.actions = [a for a in calls if a.name in LOCAL_TOOLS]
-        self.queue = [] if self.ending else [a for a in calls if a.name not in LOCAL_TOOLS]
+        self.queue = [a for a in calls if a.name not in LOCAL_TOOLS]
         if response.error is not None:
             self._note(f"the provider refused your last tool call: {response.error}")
         elif not calls:
-            self._note("your last reply called no tool; call a tool or submit_verdict")
+            # A reply in text has concluded; the verdict is asked for in its own structured form, and the
+            # text itself is not parsed.
+            self.ending = "concluded"
         return Phase.TOOL_CALL
 
     # Helpers
 
+    def _sent(self) -> list[dict[str, Any]]:
+        """What goes with the messages: the verdict's response format in the verdict phase, else the tools."""
+        return [VERDICT_FORMAT] if self.ending is not None else self.tools
+
     def _need(self, messages: list[dict[str, Any]]) -> int:
-        return estimate_tokens(messages, self.tools) + self.settings.completion_cap("reasoning")
+        return estimate_tokens(messages, self._sent()) + self.settings.completion_cap("reasoning")
 
     def _running_low(self, left: dict[BudgetKind, int | float], need: int) -> BudgetKind | None:
         """The budget that leaves room for nothing but the verdict phase's two calls, or None."""
@@ -328,7 +342,7 @@ class Investigator:
             recent=[Evidence(r.ref, r.digest) for r in reversed(shown) if r.ref not in opening],
             final=self.ending is not None,
         )
-        return fit_messages(turn, self._tag, self.tools, self.settings.prompt_token_limit)
+        return fit_messages(turn, self._tag, self._sent(), self.settings.prompt_token_limit)
 
     def _note(self, text: str) -> None:
         used = sum(len(n) for n in self.notes)
@@ -465,6 +479,7 @@ class Investigator:
             "verdict_failures": self.verdict_failures,
             "ending": self.ending,
             "final_turns": self.final_turns,
+            "verdict_turn": self.verdict_turn,
             "stalled": self.stalled,
             "progress": self.progress,
             "ledger": self.ledger.to_dict(),
@@ -492,6 +507,7 @@ class Investigator:
         self.verdict_failures = state["verdict_failures"]
         self.ending = state["ending"]
         self.final_turns = state["final_turns"]
+        self.verdict_turn = state["verdict_turn"]
         self.stalled = state["stalled"]
         self.progress = state["progress"]
         self.ledger = FindingsLedger.from_dict(state["ledger"], clock=self._clock)

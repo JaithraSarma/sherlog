@@ -21,4 +21,7 @@ replay of earlier turns. The model must record what matters as findings, because
 that does not will reason on less, which the eval shows rather than hides. Active findings are capped at 10 so
 the ledger cannot crowd evidence out. A rejected verdict is fed back once; a second rejection, or a budget spent
 without a valid verdict, falls back to the rules baseline over the same results (`baseline_fallback`), so every
-investigation that gathered evidence ends with a grounded verdict.
+investigation that gathered evidence ends with a grounded verdict. The closing verdict is asked for as
+structured output (a request with no tools, its reply held to a strict JSON schema, the category vocabulary
+spelled out in that prompt only) rather than a forced submit_verdict call, which gpt-oss on Groq answered in
+text or with another tool; a model that recorded no findings therefore cannot pass it, and gets the fallback.

@@ -4,20 +4,24 @@ from pathlib import Path
 
 import pytest
 from fake_llm import ScriptedLLM, call, reply, settings
+from jsonschema import Draft202012Validator
 from test_investigator import OOM, finding, investigator, verdict
 
 from sherlog.agent.prompts import (
     SYSTEM_PROMPT,
+    VERDICT_FORMAT,
     Evidence,
     Turn,
     fit_messages,
     submit_verdict_schema,
     tool_payload,
+    verdict_json_schema,
 )
 from sherlog.errors import PromptTooLarge
 from sherlog.llm.client import estimate_tokens
 from sherlog.tools.mcp_server import tool_definitions
 from sherlog.tools.registry import build_registry
+from sherlog.verdict import Verdict
 from sherlog.vocab import Category
 
 SNAPSHOT = Path(__file__).parent.parent / "snapshots" / "agent_prompt.json"
@@ -137,3 +141,27 @@ def test_opening_evidence_is_cut_but_never_dropped():
     assert "tool_call://kube_events/3\n<<<LOG_BEGIN" in content
     with pytest.raises(PromptTooLarge):
         fit_messages(turn(0, opening=3), "s", tools, 500)
+
+
+def test_the_verdict_format_meets_groq_strict_mode_and_matches_the_verdict_model():
+    assert VERDICT_FORMAT["type"] == "json_schema"
+    assert VERDICT_FORMAT["json_schema"]["strict"] is True
+    schema = verdict_json_schema()
+    # Strict mode: every property required, no other keys, optional fields as a null union.
+    assert schema["required"] == list(schema["properties"])
+    assert schema["additionalProperties"] is False
+    assert set(schema["properties"]) == set(Verdict.model_fields) - {"source"}
+    assert schema["properties"]["culprit"]["type"] == ["string", "null"]
+    assert schema["properties"]["primary_category"]["enum"] == [c.value for c in Category]
+    sample = Verdict(
+        primary_category="memory-limit",
+        confidence=0.8,
+        evidence_ids=["f_1"],
+        falsifier="Wrong if the last termination is not OOMKilled.",
+        culprit=None,
+        summary="OOMKilled at its limit.",
+        recommendation="Raise the limit.",
+        source="agent",
+    ).model_dump(mode="json", exclude={"source"})
+    assert not list(Draft202012Validator(schema).iter_errors(sample))
+    assert list(Draft202012Validator(schema).iter_errors(sample | {"primary_category": "ResourceExhaustion"}))
