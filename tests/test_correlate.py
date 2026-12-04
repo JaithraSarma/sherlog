@@ -165,6 +165,7 @@ def row(
     image: bool = False,
     resources: tuple[dict, dict] | None = None,
     env: list[str] | None = None,
+    addresses: list[str] | None = None,
     refs: list[str] | None = None,
     resource: str = "deployment/cart",
 ) -> dict[str, Any]:
@@ -180,6 +181,7 @@ def row(
         "resources_from": resources[0] if resources else None,
         "resources_to": resources[1] if resources else None,
         "env_changed": env,
+        "env_addresses_changed": addresses,
         "refs_changed": refs,
     }
 
@@ -224,6 +226,9 @@ MEM_UP = ({"server": {"limits.memory": "32Mi"}}, {"server": {"limits.memory": "1
 # A limit added where there was none caps the container: a decrease from unlimited.
 MEM_ADDED = ({"server": {"limits.memory": "-"}}, {"server": {"limits.memory": "256Mi"}})
 MEM_REMOVED = ({"server": {"limits.memory": "256Mi"}}, {"server": {"limits.memory": "-"}})
+# Requests reserve capacity for scheduling; only a limit makes a container throttle or be OOM-killed.
+MEM_REQUEST_DOWN = ({"server": {"requests.memory": "128Mi"}}, {"server": {"requests.memory": "32Mi"}})
+CPU_REQUEST_DOWN = ({"server": {"requests.cpu": "500m"}}, {"server": {"requests.cpu": "100m"}})
 
 
 @pytest.mark.parametrize(
@@ -234,6 +239,8 @@ MEM_REMOVED = ({"server": {"limits.memory": "256Mi"}}, {"server": {"limits.memor
         # Raising or removing a limit cannot make memory run out sooner.
         (row(resources=MEM_UP), Category.MEMORY_LIMIT, False),
         (row(resources=MEM_REMOVED), Category.MEMORY_LIMIT, False),
+        (row(resources=MEM_REQUEST_DOWN), Category.MEMORY_LIMIT, False),
+        (row(resources=CPU_REQUEST_DOWN), Category.CPU_THROTTLING, False),
         # The resource must be the one the category is about.
         (row(resources=MEM_DOWN), Category.CPU_THROTTLING, False),
         (row(resources=CPU_DOWN), Category.CPU_THROTTLING, True),
@@ -285,17 +292,21 @@ def test_blame_needs_a_diff_that_fits_the_category_or_contrast(r, category, expe
     ("r", "expected"),
     [
         (row(sig="contrast_new_only"), True),
-        (row(env=["REDIS_ADDR"]), True),
+        # An env var whose old or new value named a Service: the workload may now dial the wrong address.
+        (row(env=["REDIS_ADDR"], addresses=["REDIS_ADDR"]), True),
         (row(refs=["configmap/cfg"]), True),
-        (row(kind="configmap", resource="configmap/cfg"), True),
+        # A routine env change (LOG_LEVEL) says nothing about where the workload connects.
+        (row(env=["LOG_LEVEL"]), False),
+        # An edited ConfigMap's contents are unknown (metadata only): a candidate, not evidence against it.
+        (row(kind="configmap", resource="configmap/cfg"), False),
         # An ordinary image deploy says nothing about a dependency refusing connections.
         (row(image=True), False),
         (row(resources=MEM_DOWN), False),
         # Not this workload's change.
-        (row(env=["X"], relation="upstream", resource="deployment/redis"), False),
+        (row(env=["X"], addresses=["X"], relation="upstream", resource="deployment/redis"), False),
         # Vetoed or ranked too low.
-        (row(env=["X"], after=True), False),
-        (row(env=["X"], score=0.4), False),
+        (row(env=["X"], addresses=["X"], after=True), False),
+        (row(env=["X"], addresses=["X"], score=0.4), False),
     ],
 )
 def test_only_evidence_against_the_workload_itself_points_at_it(r, expected):
@@ -313,3 +324,10 @@ def test_quantities_parse(text, value):
 @pytest.mark.parametrize("text", ["-", "", "lots", "12Qi"])
 def test_unparseable_quantities_are_none(text):
     assert quantity(text) is None
+
+
+def test_case_a_a_completed_rollout_that_lowered_the_cpu_limit_fits_throttling():
+    # Architect's case A, CPU form: rollout complete (no contrast), ranked 0.83, CPU limit lowered.
+    rollout = row(score=0.83, resources=CPU_DOWN)
+    assert blameable(rollout, Category.CPU_THROTTLING)
+    assert not blameable(row(score=0.83, resources=MEM_DOWN), Category.CPU_THROTTLING)

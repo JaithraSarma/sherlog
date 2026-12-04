@@ -58,3 +58,7 @@ These gaps in the text rules are known and accepted for now:
 - **Contrast fits any category (Gandalf).** A rollout whose new pods fail while old ones serve is blamed for
   whatever category the rules diagnose. The trade-off: a DNS failure that only the freshly scheduled pods hit
   (new node, stale resolver) is blamed on the rollout, which is correlation through scheduling, not cause.
+- **Containers added or renamed between revisions contribute no env or ref diff.** Env and resources are
+  diffed per container name; a container that appears, disappears or is renamed has nothing to compare
+  against, so its env vars are not reported (config references are compared across the whole template and
+  are still seen).

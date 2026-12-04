@@ -27,6 +27,7 @@ from kubernetes.client import (
 from kubernetes.client.exceptions import ApiException
 
 from sherlog.config import Settings
+from sherlog.correlate import blameable
 from sherlog.errors import FrameworkError
 from sherlog.integrations.github import API
 from sherlog.tools import deploy_timeline
@@ -35,6 +36,7 @@ from sherlog.tools.gateway import ToolGateway
 from sherlog.tools.kube import Kube
 from sherlog.tools.recorder import MemoryRecorder, canonical_json
 from sherlog.tools.registry import ToolContext, build_registry
+from sherlog.vocab import Category
 
 ALERT = datetime(2026, 11, 24, 14, 35, tzinfo=UTC)
 NOW = ALERT + timedelta(minutes=5)
@@ -520,7 +522,8 @@ def revisions(old_spec: dict, new_spec: dict) -> list[V1ReplicaSet]:
 async def test_env_changes_are_named_and_their_values_never_leave_the_tool():
     old = {
         "env": [
-            V1EnvVar(name="REDIS_ADDR", value="redis-cart:6379"),
+            # Pointed at the redis Service; DB_PASSWORD never named one.
+            V1EnvVar(name="REDIS_ADDR", value="redis:6379"),
             V1EnvVar(name="DB_PASSWORD", value="old"),
         ]
     }
@@ -542,6 +545,7 @@ async def test_env_changes_are_named_and_their_values_never_leave_the_tool():
     )
     [top] = result.data["changes"]
     assert top["env_changed"] == ["DB_PASSWORD", "REDIS_ADDR"]
+    assert top["env_addresses_changed"] == ["REDIS_ADDR"]
     assert top["summary"] == "deployment/cart revision 2: env changed: DB_PASSWORD,REDIS_ADDR"
     assert (top["eligible"], top["eligibility"]) == (True, "env changed")
     shown = canonical_json(result.data) + result.digest + canonical_json(recorder.records[0].response)
@@ -595,3 +599,30 @@ async def test_rollouts_are_related_by_direction():
     )
     [redis] = (await timeline(ctx))["changes"]
     assert redis["relation"] == "upstream"
+
+
+async def test_an_env_var_pointed_at_a_new_service_is_an_address_change():
+    old = {"env": [V1EnvVar(name="CACHE", value="http://cache.example.com/x")]}
+    new = {"env": [V1EnvVar(name="CACHE", value="http://redis/x")]}
+    ctx, _ = cluster(pods=SETTLED, replicasets=revisions(old, new))
+    [top] = (await timeline(ctx))["changes"]
+    assert (top["env_changed"], top["env_addresses_changed"]) == (["CACHE"], ["CACHE"])
+
+
+async def test_a_routine_env_change_is_not_an_address_change():
+    old = {"env": [V1EnvVar(name="LOG_LEVEL", value="info")]}
+    new = {"env": [V1EnvVar(name="LOG_LEVEL", value="debug")]}
+    ctx, _ = cluster(pods=SETTLED, replicasets=revisions(old, new))
+    [top] = (await timeline(ctx))["changes"]
+    assert (top["env_changed"], top["env_addresses_changed"]) == (["LOG_LEVEL"], None)
+
+
+async def test_a_limit_added_where_none_was_set_is_recorded_as_from_unset():
+    old = rs("cart", OLD_HASH, 1, ALERT - timedelta(days=3), "cart:v2", "32Mi")
+    new = rs("cart", NEW_HASH, 2, ALERT - timedelta(minutes=10), "cart:v2", "32Mi")
+    old.spec.template.spec.containers[0].resources = V1ResourceRequirements(requests={"memory": "32Mi"})
+    ctx, _ = cluster(pods=SETTLED, replicasets=[old, new])
+    [top] = (await timeline(ctx))["changes"]
+    assert top["resources_from"] == {"server": {"limits.cpu": "-", "limits.memory": "-"}}
+    assert top["resources_to"] == {"server": {"limits.cpu": "300m", "limits.memory": "32Mi"}}
+    assert blameable(top, Category.MEMORY_LIMIT)

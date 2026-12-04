@@ -39,17 +39,20 @@ score orders changes, is not a probability, and never decides blame on its own. 
   run the new revision while other pods run another one. Without that contrast it is neutral, and failing
   pods only on another revision veto the rollout.
 - **Evidence beyond timing.** Otherwise a change must rank at least 0.5 and have evidence that fits the
-  diagnosed category: a *decrease* of memory (CPU) requests or limits for memory (CPU) trouble; an image
-  diff for a pull failure, an app crash or a code regression; an env change for a config error or an app
-  crash; a changed config reference or an edited ConfigMap the failing workload reads for a config error or
+  diagnosed category: a *decrease* of the memory (CPU) limit for memory (CPU) trouble (requests only reserve
+  capacity; a limit added where none was set counts as a decrease); an image diff for a pull failure, an app
+  crash or a code regression; an env change for a config error or an app crash; a changed config reference
+  or an edited ConfigMap the failing workload reads for a config error or
   a missing Secret; an upstream change for an upstream failure.
 
 The rules baseline keeps a rule's own culprit, such as the changed ConfigMap or the described workload. Only
 when the rule names none does it take the top blameable change. Refused connections are an upstream failure
-unless the evidence points at the workload itself (contrast, an env or config-reference change, an edited
-ConfigMap it reads): an ordinary image deploy does not. New refused connections right after the workload's
-own env or config change are a config error blamed on that change, so a bad `REDIS_ADDR` sends the operator
-to the rollout rather than to a healthy Redis.
+unless the evidence points at the workload itself: contrast, an env var whose old or new value addressed a
+Service (matched in code with the dependency graph's address parser; only the name is emitted, as
+`env_addresses_changed`), or a changed config reference. An ordinary image deploy, a routine env change
+(LOG_LEVEL) or an edited ConfigMap of unknown contents does not. New refused connections right after such an
+address or reference change are a config error blamed on that rollout, so a bad `REDIS_ADDR` sends the
+operator to the rollout rather than to a healthy Redis.
 
 **Consequences.** One code path covers every delivery tool. The only RBAC needed is `list` on ReplicaSets,
 ConfigMaps (metadata), events, Services, Ingresses and workloads. Fewer changes are blamed, and each blame

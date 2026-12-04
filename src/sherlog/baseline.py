@@ -270,14 +270,22 @@ def _app_crash_event(e: Event) -> bool:
 
 
 def _own_config_change(c: dict[str, Any]) -> bool:
-    """A change to the failing workload's env, config references or a ConfigMap it reads, with evidence."""
-    configured = c["kind"] == "configmap" or c.get("env_changed") or c.get("refs_changed")
-    return bool(configured) and c["relation"] == "same_workload" and blameable(c, Category.CONFIG_ERROR)
+    """A rollout of the failing workload that changed where it connects (an env var addressing a Service) or
+    which ConfigMaps/Secrets it reads, with evidence for a config error."""
+    connects = c.get("env_addresses_changed") or c.get("refs_changed")
+    return (
+        c["kind"] == "rollout"
+        and bool(connects)
+        and c["relation"] == "same_workload"
+        and blameable(c, Category.CONFIG_ERROR)
+    )
 
 
 def _refused_after_config_change(result: ToolResult, ctx: Context) -> Match | None:
-    """New refused connections right after the workload's own env or config changed: the change most likely
-    points it at the wrong address (a bad REDIS_ADDR), so the dependency is not the one to look at."""
+    """New refused connections right after a rollout changed where the workload connects (an env var whose
+    old or new value addressed a Service) or which config it reads: the change most likely points it at the
+    wrong address (a bad REDIS_ADDR), so the dependency is not the one to look at. A routine env change
+    (LOG_LEVEL) or an edited ConfigMap of unknown contents does not qualify."""
     data = _data(result, "deploy_timeline")
     if data is None:
         return None
@@ -294,7 +302,7 @@ def _refused_after_config_change(result: ToolResult, ctx: Context) -> Match | No
     )
     if change is None or refused is None:
         return None
-    what = ",".join(change.get("env_changed") or change.get("refs_changed") or ["contents"])
+    what = ",".join(change.get("env_addresses_changed") or change["refs_changed"])
     observed = (
         f"deploy_timeline: {change['resource']} changed {what} at {change['at']} rank={change['score']:.2f}; "
         f"loki_query template {refused['template_id']} signal=conn-refused new"

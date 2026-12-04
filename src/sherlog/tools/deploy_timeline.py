@@ -30,6 +30,7 @@ from sherlog.tools.dependency_graph import (
     configmaps_of,
     namespace_graph,
     secrets_of,
+    service_hosts,
 )
 from sherlog.tools.kube import Kube
 from sherlog.tools.kube_describe import ENV_NAME, IMAGE, QUANTITY, annotation_revision, revision_hash_of
@@ -184,9 +185,10 @@ def _env_name(name: str) -> str:
     return name if ENV_NAME.fullmatch(name) else untrusted_field(name, _NAME_MAX_CHARS)
 
 
-def _env_changed(before: Any, after: Any) -> list[str]:
-    """Names of env vars added, removed, or given another value or source. Values are compared here and
-    dropped: only names leave this function."""
+def _env_changed(before: Any, after: Any, graph: NamespaceGraph) -> tuple[list[str], list[str]]:
+    """(names of env vars added, removed, or given another value or source; those of them whose old or new
+    value addresses one of the namespace's Services). Values are compared and matched here and dropped: only
+    names leave this function."""
 
     def sources(c: Any) -> dict[str, Any]:
         return {
@@ -195,8 +197,14 @@ def _env_changed(before: Any, after: Any) -> list[str]:
             if e.name
         }
 
+    def addresses_a_service(source: Any) -> bool:
+        value = source[0] if source is not None else None
+        return isinstance(value, str) and bool(service_hosts(value, graph.namespace, graph.services))
+
     was, now = sources(before), sources(after)
-    return sorted(_env_name(n) for n in was.keys() | now.keys() if was.get(n) != now.get(n))
+    changed = [n for n in was.keys() | now.keys() if was.get(n) != now.get(n)]
+    addressed = [n for n in changed if addresses_a_service(was.get(n)) or addresses_a_service(now.get(n))]
+    return sorted(map(_env_name, changed)), sorted(map(_env_name, addressed))
 
 
 def _refs(rs: Any) -> set[str]:
@@ -220,13 +228,17 @@ def _restart_only(rs: Any, previous: Any) -> bool:
     return comparable(rs) == comparable(previous)
 
 
-def _rollout(deploy: str, revision: str, rs: Any, previous: Any | None, relation: Relation) -> Change:
+def _rollout(
+    deploy: str, revision: str, rs: Any, previous: Any | None, relation: Relation, graph: NamespaceGraph
+) -> Change:
     """One revision of `deploy`, diffed against the revision before it."""
     diffs = []
     image_from = image_to = None
     res_from: dict[str, dict[str, str]] = {}
     res_to: dict[str, dict[str, str]] = {}
     env_changed: set[str] = set()
+    env_addressed: set[str] = set()
+    # A container added or renamed between revisions has nothing to diff against (docs/ideas.md).
     old = _containers(previous) if previous is not None else {}
     for name, c in sorted(_containers(rs).items()):
         before = old.get(name)
@@ -243,7 +255,9 @@ def _rollout(deploy: str, revision: str, rs: Any, previous: Any | None, relation
             res_from[name] = {k: was.get(k, "-") for k in changed}
             res_to[name] = {k: now.get(k, "-") for k in changed}
             diffs.extend(f"{k.replace('.', ' ')} {was.get(k, '-')} -> {now.get(k, '-')}" for k in changed)
-        env_changed.update(_env_changed(before, c))
+        names, addressed = _env_changed(before, c, graph)
+        env_changed.update(names)
+        env_addressed.update(addressed)
     refs_changed = sorted(_refs(rs) ^ _refs(previous)) if previous is not None else []
     if env_changed:
         diffs.append("env changed: " + ",".join(sorted(env_changed)))
@@ -271,6 +285,7 @@ def _rollout(deploy: str, revision: str, rs: Any, previous: Any | None, relation
         resources_from=res_from or None,
         resources_to=res_to or None,
         env_changed=tuple(sorted(env_changed)),
+        env_addresses_changed=tuple(sorted(env_addressed)),
         refs_changed=tuple(refs_changed),
     )
 
@@ -302,7 +317,8 @@ def _rollouts(
             # is not seen here (ADR 0007).
             if rs.metadata.creation_timestamp >= since:
                 previous = numbered[i - 1][1] if i > 0 else None
-                changes.append(_rollout(deploy, str(revision), rs, previous, rel.of(f"deployment/{deploy}")))
+                relation = rel.of(f"deployment/{deploy}")
+                changes.append(_rollout(deploy, str(revision), rs, previous, relation, rel.graph))
     return changes, created
 
 
@@ -517,6 +533,7 @@ def _row(r: Ranked, alert_start: datetime) -> dict[str, Any]:
         "resources_to": c.resources_to,
         "mounted_by": list(c.mounted_by),
         "env_changed": list(c.env_changed) or None,
+        "env_addresses_changed": list(c.env_addresses_changed) or None,
         "refs_changed": list(c.refs_changed) or None,
         "github": c.github,
         "after_alert_start": c.at > alert_start,

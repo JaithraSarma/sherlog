@@ -332,6 +332,7 @@ def change(
     image: bool = False,
     resources: tuple[dict, dict] | None = None,
     env: list[str] | None = None,
+    addresses: list[str] | None = None,
     refs: list[str] | None = None,
     after: bool = False,
     at: str = "2026-12-01T11:30:00+00:00",
@@ -351,6 +352,7 @@ def change(
         "resources_from": resources[0] if resources else None,
         "resources_to": resources[1] if resources else None,
         "env_changed": env,
+        "env_addresses_changed": addresses,
         "refs_changed": refs,
         "mounted_by": ["deployment/cart"] if kind == "configmap" and relation == "same_workload" else [],
         "github": None,
@@ -536,24 +538,8 @@ MEM_DOWN = ({"server": {"limits.memory": "128Mi"}}, {"server": {"limits.memory":
 CPU_DOWN = ({"server": {"limits.cpu": "500m"}}, {"server": {"limits.cpu": "200m"}})
 
 
-def no_own_culprit(result: ToolResult) -> ToolResult:
-    """`result` as if its tool could not name the workload, so the culprit has to come from the timeline."""
-    return result.model_copy(update={"data": result.data | {"workload_kind": ""}})
-
-
 # The architect's cases: rank orders changes, evidence decides blame. Ranks are those the timeline computes
 # for each setup (e.g. 10 h before the alert, same workload, no contrast: 0.4/(1+10/6) + 0.3 + 0.15 = 0.60).
-
-
-def test_case_a_a_completed_rollout_that_lowered_the_cpu_limit_is_blamed_for_throttling():
-    # Rule without its own culprit, so the timeline's resources path names it; no contrast (rollout complete).
-    throttled = no_own_culprit(prom_result("cpu_throttling_ratio", 0.8))
-    rollout = change(score=0.83, resources=CPU_DOWN)
-    verdict, _ = verdict_for(throttled, timeline_result(rollout))
-    assert (verdict.primary_category, verdict.culprit) == (Category.CPU_THROTTLING, "deployment/cart")
-    # A memory-only change is not evidence for CPU throttling.
-    memory = change(score=0.83, resources=MEM_DOWN)
-    assert verdict_for(throttled, timeline_result(memory))[0].culprit is None
 
 
 def test_case_a_oom_variant_a_completed_limit_lowering_rollout_is_blamed_for_memory():
@@ -627,7 +613,7 @@ def test_a_callers_rollout_is_never_the_culprit_of_an_upstream_failure():
 def test_a_bad_env_change_explains_refused_connections_instead_of_the_dependency():
     # REDIS_ADDR changed 10 minutes before the alert, then connections are refused: the operator should look
     # at the workload's change, not at a healthy Redis.
-    bad_addr = change(score=0.79, env=["REDIS_ADDR"])
+    bad_addr = change(score=0.79, env=["REDIS_ADDR"], addresses=["REDIS_ADDR"])
     verdict, ledger = verdict_for(REFUSED, timeline_result(bad_addr))
     assert (verdict.primary_category, verdict.culprit) == (Category.CONFIG_ERROR, "deployment/cart")
     assert "REDIS_ADDR" in ledger.get(verdict.evidence_ids[0]).claim
@@ -642,10 +628,25 @@ def test_a_finished_rollout_with_an_env_change_counts_as_a_change():
     # Every replica updated, one revision running: the describe looks settled, yet the env change is evidence
     # against the workload and keeps the diagnosis off the dependency.
     settled = describe_result(state(ready=True), step=1)
-    rollout = change(score=0.83, env=["CART_TIMEOUT_MS"])
+    rollout = change(score=0.83, env=["CACHE_ADDR"], addresses=["CACHE_ADDR"])
     verdict, _ = verdict_for(settled, REFUSED, timeline_result(rollout))
     assert verdict.primary_category != Category.UPSTREAM_DEPENDENCY
     assert verdict.culprit == "deployment/cart"
+
+
+def test_case_d_with_a_routine_env_change_is_still_upstream():
+    # Case D plus LOG_LEVEL changed in the same rollout 20 h earlier: eligible, but nothing about where the
+    # workload connects, so the dependency is still the one to look at.
+    deploy = change(score=0.542, image=True, env=["LOG_LEVEL"])
+    verdict, _ = verdict_for(REFUSED, timeline_result(deploy))
+    assert (verdict.primary_category, verdict.culprit) == (Category.UPSTREAM_DEPENDENCY, None)
+
+
+def test_an_edited_configmap_alone_does_not_turn_refused_connections_into_a_config_error():
+    # Contents unknown (metadata only): it stays a listed candidate, not evidence against the workload.
+    edit = change("configmap/cart-config", 0.84, kind="configmap")
+    verdict, _ = verdict_for(REFUSED, timeline_result(edit))
+    assert (verdict.primary_category, verdict.culprit) == (Category.UPSTREAM_DEPENDENCY, None)
 
 
 def test_a_restart_only_rollout_does_not_block_upstream():

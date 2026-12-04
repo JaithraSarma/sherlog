@@ -62,6 +62,8 @@ class NamespaceGraph:
     workloads: dict[str, WorkloadNode]
     # (dependent, dependency, via): the dependent calls, or is controlled by, the dependency.
     edges: frozenset[tuple[str, str, str]]
+    # Service names in the namespace, for matching addresses in env values.
+    services: frozenset[str] = frozenset()
 
     def find(self, name: str) -> WorkloadNode | None:
         """The Deployment, StatefulSet or DaemonSet called `name`, tried in that order."""
@@ -137,7 +139,7 @@ def configmaps_of(obj: Any) -> frozenset[str]:
     return frozenset(n for n in map(_name, names) if n is not None)
 
 
-def _service_hosts(value: str, namespace: str, services: frozenset[str]) -> set[str]:
+def service_hosts(value: str, namespace: str, services: frozenset[str]) -> set[str]:
     """Service names in `namespace` that `value` addresses. Only names from `services` come out, so nothing
     of the value itself can."""
     found = set()
@@ -209,7 +211,7 @@ async def _build(kube: Kube, namespace: str) -> NamespaceGraph:
     for resource, obj in objects.items():
         edges.update((resource, owner, "owner") for owner in _owners(obj))
         for value in _env_values(obj):
-            for svc in _service_hosts(value, namespace, services):
+            for svc in service_hosts(value, namespace, services):
                 edges.add((resource, f"service/{svc}", "env"))
                 edges.update((resource, t, "env") for t in selects[svc] if t != resource)
     for ing in await kube.list_ingresses(namespace):
@@ -219,7 +221,7 @@ async def _build(kube: Kube, namespace: str) -> NamespaceGraph:
         for svc in _ingress_backends(ing) & services:
             edges.add((f"ingress/{name}", f"service/{svc}", "ingress"))
             edges.update((f"ingress/{name}", t, "ingress") for t in selects[svc])
-    return NamespaceGraph(namespace, nodes, frozenset(edges))
+    return NamespaceGraph(namespace, nodes, frozenset(edges), services)
 
 
 async def namespace_graph(ctx: "ToolContext", kube: Kube, namespace: str) -> NamespaceGraph:

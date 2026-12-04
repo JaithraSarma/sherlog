@@ -103,6 +103,8 @@ class Change:
     # Env var names whose value or source changed (values are compared in code, never kept), and the
     # ConfigMaps/Secrets the pod template started or stopped referencing, as `kind/name`.
     env_changed: tuple[str, ...] = ()
+    # Of `env_changed`, those whose old or new value addressed one of the namespace's Services.
+    env_addresses_changed: tuple[str, ...] = ()
     refs_changed: tuple[str, ...] = ()
     # The GitHub deploy that triggered a rollout, when one matched it.
     github: str | None = None
@@ -185,12 +187,13 @@ def quantity(text: str) -> float | None:
 
 
 def _decreased(row: Mapping[str, Any], resource: str) -> bool:
-    """Whether any container's request or limit of `resource` went down. A limit added where there was none
-    (`-`) is a decrease from unlimited; one removed is an increase."""
+    """Whether any container's limit of `resource` went down. Requests only reserve capacity; a limit is
+    what throttles or OOM-kills. A limit added where there was none (`-`) is a decrease from unlimited; one
+    removed is an increase."""
     before, after = row.get("resources_from") or {}, row.get("resources_to") or {}
     for container, keys in before.items():
         for key, was in keys.items():
-            if key.rpartition(".")[2] != resource:
+            if key != f"limits.{resource}":
                 continue
             now = after.get(container, {}).get(key, "-")
             old_value = float("inf") if was == "-" else quantity(was)
@@ -236,14 +239,16 @@ def eligibility(row: Mapping[str, Any]) -> tuple[bool, str]:
 
 
 def points_at_workload(row: Mapping[str, Any]) -> bool:
-    """Whether an eligible change is evidence against the failing workload's own configuration or build:
-    the revision contrast, a changed env var or config reference, or an edited ConfigMap it reads. An image
-    or resources diff alone is an ordinary deploy, not evidence that a dependency is fine."""
+    """Whether an eligible change is evidence that the failing workload itself, not a dependency, is at
+    fault: the revision contrast, an env var whose old or new value addressed a Service, or a changed config
+    reference. An image or resources diff is an ordinary deploy and a routine env change (LOG_LEVEL) says
+    nothing about where it connects; an edited ConfigMap's contents are unknown (metadata only), so it stays a
+    candidate rather than evidence."""
     if row["relation"] != "same_workload" or not eligibility(row)[0]:
         return False
-    if row["signature"] == "contrast_new_only" or row["kind"] == "configmap":
+    if row["signature"] == "contrast_new_only":
         return True
-    return bool(row.get("env_changed") or row.get("refs_changed"))
+    return row["kind"] == "rollout" and bool(row.get("env_addresses_changed") or row.get("refs_changed"))
 
 
 def blameable(row: Mapping[str, Any], category: Category | str) -> bool:

@@ -334,6 +334,7 @@ fixtures:
             requests.memory: 32Mi
         mounted_by: []
         env_changed: null
+        env_addresses_changed: null
         refs_changed: null
         github: null
         after_alert_start: false
