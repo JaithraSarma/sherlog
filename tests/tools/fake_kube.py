@@ -12,7 +12,6 @@ from kubernetes.client import (
     V1Deployment,
     V1DeploymentSpec,
     V1LabelSelector,
-    V1Namespace,
     V1ObjectMeta,
     V1ObjectReference,
     V1OwnerReference,
@@ -121,7 +120,6 @@ def event(
 class FakeCore:
     events: list[CoreV1Event] = field(default_factory=list)
     pods: list[V1Pod] = field(default_factory=list)
-    namespaces: set[str] = field(default_factory=lambda: {"shop"})
     error: Exception | None = None
     selectors: list[str | None] = field(default_factory=list)
     timeouts: list[Any] = field(default_factory=list)
@@ -146,14 +144,6 @@ class FakeCore:
             raise ApiException(status=404, reason="Not Found")
         return found
 
-    def read_namespace(self, name: str, *, _request_timeout: Any) -> V1Namespace:
-        self.timeouts.append(_request_timeout)
-        if self.error is not None:
-            raise self.error
-        if name not in self.namespaces:
-            raise ApiException(status=404, reason="Not Found")
-        return V1Namespace(metadata=V1ObjectMeta(name=name))
-
 
 @dataclass
 class FakeApps:
@@ -162,24 +152,26 @@ class FakeApps:
     error: Exception | None = None
     timeouts: list[Any] = field(default_factory=list)
 
-    def _read(self, kind: str, name: str, timeout: Any) -> Any:
+    def _read(self, kind: str, name: str, namespace: str, timeout: Any) -> Any:
         self.timeouts.append(timeout)
         if self.error is not None:
             raise self.error
-        if (kind, name) not in self.objects:
+        found = self.objects.get((kind, name))
+        # Like the API: an object in another namespace (or a namespace that does not exist) is a 404.
+        if found is None or found.metadata.namespace != namespace:
             raise ApiException(status=404, reason="Not Found")
-        return self.objects[(kind, name)]
+        return found
 
     def read_namespaced_deployment(self, name: str, namespace: str, *, _request_timeout: Any) -> V1Deployment:
-        return self._read("Deployment", name, _request_timeout)
+        return self._read("Deployment", name, namespace, _request_timeout)
 
     def read_namespaced_stateful_set(
         self, name: str, namespace: str, *, _request_timeout: Any
     ) -> V1StatefulSet:
-        return self._read("StatefulSet", name, _request_timeout)
+        return self._read("StatefulSet", name, namespace, _request_timeout)
 
     def read_namespaced_daemon_set(self, name: str, namespace: str, *, _request_timeout: Any) -> V1DaemonSet:
-        return self._read("DaemonSet", name, _request_timeout)
+        return self._read("DaemonSet", name, namespace, _request_timeout)
 
     def list_namespaced_replica_set(
         self, namespace: str, label_selector: str | None = None, *, _request_timeout: Any

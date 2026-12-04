@@ -8,11 +8,17 @@ and `rate_change`; metric statistics. Never what a model wrote: a log record's s
 summary come from the triage model and are ignored here. Rules are tried in `RULES` order and the first rule
 matching anything wins, so a crash loop's BackOff cannot hide the OOM kill, missing secret or DNS failure
 that explains it.
+
+A container's last termination counts only while it is current (the container is not ready or is waiting)
+or recent (finished within the sweep's hour): a pod OOM-killed days ago and healthy since is history. An
+OOMKilled reason is memory; a bare exit code 137 is SIGKILL, which is memory unless the events show the
+kubelet killing the container for a failed liveness probe, in which case it is the probe.
 """
 
 import re
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
 from sherlog.context.logmine import RATE_FACTOR, Signal
@@ -27,7 +33,12 @@ _EXIT_137 = re.compile(r"exit code:? 137\b", re.IGNORECASE)
 _PULL_BACKOFF = "Back-off pulling image"
 _WORKLOAD_KINDS = ("Deployment", "StatefulSet", "DaemonSet")
 _IMAGE_WAITING = frozenset({"ImagePullBackOff", "ErrImagePull", "InvalidImageName", "ErrImageNeverPull"})
-_SECRET_WORDING = re.compile(r"(?i)\bsecrets?\b")
+# The kubelet's own wording for a missing Secret or key (`secret "db" not found`, `couldn't find key K in
+# Secret ns/name`). Case-sensitive and anchored to those forms, so an object named "app-secrets" in a
+# ConfigMap message does not read as a Secret.
+_SECRET_WORDING = re.compile(r'^secret "|\bin Secret |\bSecret "[^"]*" not found')
+# Matches kube_events' default window: a termination older than this is not this incident's.
+_RECENT = timedelta(hours=1)
 _CPU_THROTTLED = 0.5
 _UNKNOWN_CONFIDENCE = 0.1
 _OBSERVED_MAX = 280
@@ -40,7 +51,14 @@ class Match:
     culprit: str | None
 
 
-Matcher = Callable[[ToolResult, Results], Match | None]
+@dataclass(frozen=True)
+class Context:
+    results: Results
+    # The investigation's time, to judge how recent a container's last termination is.
+    now: datetime
+
+
+Matcher = Callable[[ToolResult, Context], Match | None]
 
 
 def _data(result: ToolResult, tool: str) -> dict[str, Any] | None:
@@ -74,10 +92,10 @@ def _event_culprit(event: Event, result: ToolResult, events: list[Event]) -> str
     return _as_culprit(kind, name)
 
 
-def _on_events(pred: Callable[[Event], bool]) -> Matcher:
-    def match(result: ToolResult, _: Results) -> Match | None:
+def _on_events(pred: Callable[[Event, Context], bool]) -> Matcher:
+    def match(result: ToolResult, ctx: Context) -> Match | None:
         events = _events(result)
-        event = next((e for e in events if pred(e)), None)
+        event = next((e for e in events if pred(e, ctx)), None)
         if event is None:
             return None
         observed = f"kube_events: {event['type']} {event['reason']} on {event['object']} x{event['count']}"
@@ -86,20 +104,34 @@ def _on_events(pred: Callable[[Event], bool]) -> Matcher:
     return match
 
 
-def _memory_event(e: Event) -> bool:
+def _liveness_event(e: Event, _: Context | None = None) -> bool:
     message = e["message"]
-    return e["reason"] == "OOMKilling" or "OOMKilled" in message or _EXIT_137.search(message) is not None
+    if e["reason"] == "Unhealthy":
+        return message.startswith("Liveness probe failed")
+    return e["reason"] == "Killing" and "failed liveness probe" in message
 
 
-def _image_pull_event(e: Event) -> bool:
+def _liveness_kill(results: Results) -> bool:
+    """Whether the events show the kubelet killing a container for its liveness probe (which exits 137)."""
+    return any(_liveness_event(e) for result in results for e in _events(result))
+
+
+def _memory_event(e: Event, ctx: Context) -> bool:
+    message = e["message"]
+    if e["reason"] == "OOMKilling" or "OOMKilled" in message:
+        return True
+    return _EXIT_137.search(message) is not None and not _liveness_kill(ctx.results)
+
+
+def _image_pull_event(e: Event, _: Context) -> bool:
     message = e["message"]
     if e["reason"] == "Failed":
         return "ErrImagePull" in message or "ImagePullBackOff" in message
     return e["reason"] == "BackOff" and message.startswith(_PULL_BACKOFF)
 
 
-def _probe_event(kind: str) -> Callable[[Event], bool]:
-    return lambda e: e["reason"] == "Unhealthy" and e["message"].startswith(f"{kind} probe failed")
+def _readiness_event(e: Event, _: Context) -> bool:
+    return e["reason"] == "Unhealthy" and e["message"].startswith("Readiness probe failed")
 
 
 # kube_describe
@@ -107,16 +139,16 @@ def _probe_event(kind: str) -> Callable[[Event], bool]:
 State = dict[str, Any]
 
 
-def _on_containers(pred: Callable[[State], str | None]) -> Matcher:
+def _on_containers(pred: Callable[[State, Context], str | None]) -> Matcher:
     """`pred` returns what it saw in a container state (code-built), or None."""
 
-    def match(result: ToolResult, _: Results) -> Match | None:
+    def match(result: ToolResult, ctx: Context) -> Match | None:
         data = _data(result, "kube_describe")
         if data is None:
             return None
         for pod in data["pods"]:
             for state in pod["containers"]:
-                seen = pred(state)
+                seen = pred(state, ctx)
                 if seen is not None:
                     observed = f"kube_describe: Pod/{pod['name']} container {state['name']} {seen}"
                     return Match(observed, _as_culprit(data["kind"], data["name"]))
@@ -125,14 +157,24 @@ def _on_containers(pred: Callable[[State], str | None]) -> Matcher:
     return match
 
 
-def _oom_killed(s: State) -> str | None:
-    if s["last_terminated_reason"] == "OOMKilled" or s["last_exit_code"] == 137:
+def _termination_is_current(s: State, now: datetime) -> bool:
+    if not s["ready"] or s["waiting_reason"]:
+        return True
+    finished = s["last_finished_at"]
+    return finished is not None and datetime.fromisoformat(finished) >= now - _RECENT
+
+
+def _oom_killed(s: State, ctx: Context) -> str | None:
+    if not _termination_is_current(s, ctx.now):
+        return None
+    oom = s["last_terminated_reason"] == "OOMKilled"
+    if oom or (s["last_exit_code"] == 137 and not _liveness_kill(ctx.results)):
         return f"last terminated {s['last_terminated_reason'] or '-'} exit {s['last_exit_code']}"
     return None
 
 
-def _config_error(secret: bool) -> Callable[[State], str | None]:
-    def pred(s: State) -> str | None:
+def _config_error(secret: bool) -> Callable[[State, Context], str | None]:
+    def pred(s: State, _: Context) -> str | None:
         if s["waiting_reason"] != "CreateContainerConfigError":
             return None
         # The kubelet's message names what is missing ("secret \"db\" not found", "couldn't find key X in
@@ -144,7 +186,7 @@ def _config_error(secret: bool) -> Callable[[State], str | None]:
     return pred
 
 
-def _image_waiting(s: State) -> str | None:
+def _image_waiting(s: State, _: Context) -> str | None:
     return f"waiting {s['waiting_reason']}" if s["waiting_reason"] in _IMAGE_WAITING else None
 
 
@@ -176,11 +218,11 @@ def _rising(t: Record) -> bool:
 
 
 def _on_templates(pred: Callable[[Record, Results], bool]) -> Matcher:
-    def match(result: ToolResult, results: Results) -> Match | None:
+    def match(result: ToolResult, ctx: Context) -> Match | None:
         data = _data(result, "loki_query")
         if data is None:
             return None
-        record = next((t for t in data["templates"] if pred(t, results)), None)
+        record = next((t for t in data["templates"] if pred(t, ctx.results)), None)
         if record is None:
             return None
         change = "new" if record["is_new"] else f"rate x{record['rate_change']:.1f}"
@@ -207,7 +249,7 @@ def _upstream(t: Record, results: Results) -> bool:
 
 
 def _on_metric(template: str, pred: Callable[[dict[str, Any]], bool]) -> Matcher:
-    def match(result: ToolResult, _: Results) -> Match | None:
+    def match(result: ToolResult, _: Context) -> Match | None:
         data = _data(result, "prom_query")
         if data is None or data["template"] != template or data["no_data"]:
             return None
@@ -264,7 +306,7 @@ RULES: tuple[Rule, ...] = (
     Rule(
         Category.SCHEDULING_FAILURE,
         0.8,
-        _on_events(lambda e: e["reason"] == "FailedScheduling"),
+        _on_events(lambda e, _: e["reason"] == "FailedScheduling"),
         "Wrong if the pod has been scheduled and is still failing.",
         "Compare the pod's resource requests, node selectors and tolerations with the nodes' free capacity.",
     ),
@@ -313,28 +355,28 @@ RULES: tuple[Rule, ...] = (
     Rule(
         Category.READINESS_PROBE,
         0.6,
-        _on_events(_probe_event("Readiness")),
+        _on_events(_readiness_event),
         "Wrong if the readiness probe passes when run against the container.",
         "Check the readiness probe's path, port and timeout against what the container serves at startup.",
     ),
     Rule(
         Category.LIVENESS_PROBE,
         0.6,
-        _on_events(_probe_event("Liveness")),
+        _on_events(_liveness_event),
         "Wrong if the liveness probe passes when run against the container.",
         "Check the liveness probe's path, port, timeout and initial delay against the container's startup.",
     ),
     Rule(
         Category.APP_CRASH,
         0.5,
-        _on_events(lambda e: e["reason"] == "BackOff" and not e["message"].startswith(_PULL_BACKOFF)),
+        _on_events(lambda e, _: e["reason"] == "BackOff" and not e["message"].startswith(_PULL_BACKOFF)),
         "Wrong if the container's exits are caused by an OOM kill, a probe or a missing dependency.",
         "Read the crashing container's previous logs and exit code, and compare with the latest rollout.",
     ),
     Rule(
         Category.NODE_NOT_READY,
         0.7,
-        _on_events(lambda e: e["reason"] == "NodeNotReady"),
+        _on_events(lambda e, _: e["reason"] == "NodeNotReady"),
         "Wrong if the node reports Ready for the whole incident window.",
         "Check the node's conditions, kubelet health and recent node events.",
     ),
@@ -365,20 +407,21 @@ def _unknown(results: Results, ledger: FindingsLedger) -> Verdict:
     )
 
 
-def _matches(results: Results) -> Iterator[tuple[Rule, ToolResult, Match]]:
+def _matches(ctx: Context) -> Iterator[tuple[Rule, ToolResult, Match]]:
     # Rules are the outer loop: an earlier rule wins wherever its evidence sits in `results`.
     for rule in RULES:
-        for result in results:
-            found = rule.matches(result, results)
+        for result in ctx.results:
+            found = rule.matches(result, ctx)
             if found is not None:
                 yield rule, result, found
 
 
 def diagnose(results: Results, ledger: FindingsLedger) -> Verdict:
-    """The first rule matching anything in `results`, as a verdict citing a finding added to `ledger`."""
+    """The first rule matching anything in `results`, as a verdict citing a finding added to `ledger`. The
+    ledger's clock is the investigation's time, against which container terminations are judged recent."""
     if not results:
         raise ValueError("the baseline needs at least one tool result")
-    first = next(_matches(results), None)
+    first = next(_matches(Context(results, ledger.now())), None)
     if first is None:
         return _unknown(results, ledger)
     rule, result, found = first

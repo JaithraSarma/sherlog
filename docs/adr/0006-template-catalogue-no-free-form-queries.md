@@ -8,9 +8,10 @@ free-form queries would need a PromQL/LogQL parser, a metric-name allowlist chec
 investigation does not need. **Decision.** `prom_query` takes a template name from a fixed catalogue in
 `tools/prom.py` (restarts, OOM kills, memory and CPU against limits, CPU throttling, HTTP 5xx ratio, p99
 latency, request rate, pod readiness) plus a namespace, a workload and a window from an enum. The names are
-validated as DNS-1123 by the args model before anything is templated, then checked against the cluster
-(namespace exists; workload is a real Deployment, StatefulSet or DaemonSet), and pods are matched by the
-names their controller generates. The step is forced (window/60, at least 30 s) and the query times out at
+validated as DNS-1123 by the args model before anything is templated, then checked against the cluster with
+one namespaced read (the workload is a real Deployment, StatefulSet or DaemonSet, which also proves the
+namespace exists without a cluster-scoped permission), and pods are matched by the names their controller
+generates (a Deployment's through its ReplicaSets, following the 58-character generateName cut). The step is forced (window/60, at least 30 s) and the query times out at
 10 s. `loki_query` has no query argument at all: its selector is always `{namespace="<ns>", <app
 label>="<workload>"}` from static labels, with Loki's 5,000-line limit, and its output is quarantined
 templates (ADR 0008).

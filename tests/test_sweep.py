@@ -51,6 +51,7 @@ WINDOW = {
     "from": "2026-12-01T11:45:00+00:00",
     "to": "2026-12-01T12:00:00+00:00",
     "lines": 0,
+    "lines_cut": 0,
     "truncated": False,
 }
 LOGS = {

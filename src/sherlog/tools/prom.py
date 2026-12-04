@@ -2,13 +2,15 @@
 
 The model picks a template and fills validated slots; it never writes PromQL, so there is nothing to parse
 or dry-run. Slots are DNS-1123 names (checked by the args model before anything is templated) that must also
-exist in the cluster. Pods are matched by the names their controller generates, so `cart` never picks up
-`cart-db`'s pods. Results are summarised per series; raw samples are not returned.
+exist in the cluster (one namespaced read of the workload). Pods are matched by the names their controller
+generates, so `cart` never picks up `cart-db`'s pods. Results are summarised per series; raw samples are not
+returned.
 """
 
 import math
 import re
 import statistics
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal
@@ -34,6 +36,8 @@ _POINTS = 60
 _TREND_THRESHOLD = 0.1
 _LABEL_MAX_CHARS = 64
 _K8S_HASH = "[bcdfghjklmnpqrstvwxz2456789]"
+# Generated names are at most 63 characters: a prefix of up to 58, then 5 random ones.
+_GENERATE_NAME_MAX = 58
 _CONTAINER = re.compile(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?")
 
 # Slots are filled by `render` only, after validation. `$pods` is a regex of the workload's pod names.
@@ -155,21 +159,35 @@ class PromQueryArgs(BaseModel):
     window: Literal["15m", "1h", "6h"] = Field(description="How far back from now to query.")
 
 
-def _pod_regex(workload: str, kind: str) -> str:
+def _literal(name: str) -> str:
     # A dot is a regex metacharacter; doubled backslash because the regex sits in a PromQL string literal.
-    name = workload.replace(".", "\\\\.")
+    return name.replace(".", "\\\\.")
+
+
+def _generated(prefix: str) -> str:
+    """The API server's generateName prefix: cut to 58 characters, before 5 random ones are added."""
+    return prefix[:_GENERATE_NAME_MAX]
+
+
+def _pod_regex(workload: str, kind: str, replicasets: Sequence[str]) -> str:
     if kind == "StatefulSet":
-        return f"{name}-[0-9]+"
+        return f"{_literal(workload)}-[0-9]+"
     if kind == "DaemonSet":
-        return f"{name}-{_K8S_HASH}{{5}}"
-    return f"{name}-{_K8S_HASH}{{6,10}}-{_K8S_HASH}{{5}}"
+        return f"{_literal(_generated(workload + '-'))}{_K8S_HASH}{{5}}"
+    if replicasets:
+        # Pods of every ReplicaSet the Deployment still owns, old revisions included.
+        prefixes = "|".join(_literal(_generated(rs + "-")) for rs in replicasets)
+        return f"(?:{prefixes}){_K8S_HASH}{{5}}"
+    # No ReplicaSet means no pods; the generic shape keeps the query valid and matches no other workload's.
+    return f"{_literal(workload)}-{_K8S_HASH}{{6,10}}-{_K8S_HASH}{{5}}"
 
 
-def render(template: str, namespace: str, workload: str, kind: str) -> str:
-    """The PromQL for `template` with its slots filled. Callers pass validated names only."""
+def render(template: str, namespace: str, workload: str, kind: str, replicasets: Sequence[str] = ()) -> str:
+    """The PromQL for `template` with its slots filled. Callers pass validated names only; `replicasets` are
+    a Deployment's ReplicaSet names as the API returned them."""
     return (
         CATALOGUE[template]
-        .promql.replace("$pods", _pod_regex(workload, kind))
+        .promql.replace("$pods", _pod_regex(workload, kind, replicasets))
         .replace("$ns", namespace)
         .replace("$workload", workload)
     )
@@ -240,12 +258,16 @@ async def handle(args: PromQueryArgs, ctx: "ToolContext") -> dict[str, Any]:
         raise ToolError("prom_query: Prometheus is not configured (SHERLOG_PROMETHEUS_URL)")
     if ctx.kube is None:
         raise FrameworkError("prom_query needs Kubernetes access to check its slots and none is configured")
-    if not await ctx.kube.namespace_exists(args.namespace):
-        raise ToolError(f"namespace {args.namespace} does not exist")
-    kind, _ = await ctx.kube.read_workload(args.namespace, args.workload)
+    # A namespaced read of the workload also proves the namespace exists (404 otherwise), so no
+    # cluster-scoped permission on namespaces is needed.
+    kind, obj = await ctx.kube.read_workload(args.namespace, args.workload)
+    replicasets: list[str] = []
+    if kind == "Deployment":
+        owned, _ = await ctx.kube.owned(kind, obj, args.namespace)
+        replicasets = sorted(rs.metadata.name for rs in owned)
 
     template = CATALOGUE[args.template]
-    query = render(args.template, args.namespace, args.workload, kind)
+    query = render(args.template, args.namespace, args.workload, kind, replicasets)
     seconds = _WINDOW_S[args.window]
     step = max(_MIN_STEP_S, seconds // _POINTS)
     end = ctx.clock()

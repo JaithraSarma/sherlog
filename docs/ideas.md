@@ -11,6 +11,13 @@ Ideas that came up while building and are deliberately out of scope for now.
 - **Breaker for the triage model too.** The worker's `may_start` gate checks only the reasoning model's daily
   breaker. Once the investigator calls the triage model (Task 9 wires the breaker), the gate should also check
   that model's TPD, because its quota is separate.
+- **Node-style TLS error codes for the tls-error signal.** The log classifier knows OpenSSL, Go and Java
+  forms (`SSL routines`, `x509:`, `SSLHandshakeException`) but not Node's (`CERT_HAS_EXPIRED`,
+  `UNABLE_TO_VERIFY_LEAF_SIGNATURE`, `DEPTH_ZERO_SELF_SIGNED_CERT`). Add them with tests if a Node service
+  shows up in a scenario.
+- **HTTP metrics without a mesh.** The `prom_query` HTTP templates read Istio's standard metrics, so stock
+  Online Boutique returns `no_data` for them. No eval scenario on stock Online Boutique should expect HTTP
+  metric evidence; an OTel `http_server_request_duration_seconds` template set would be the alternative.
 
 ## Known redaction limits
 

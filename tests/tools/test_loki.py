@@ -156,6 +156,7 @@ async def test_incident_vs_baseline_diff_as_quarantined_records():
         "from": (NOW - timedelta(minutes=15)).isoformat(),
         "to": NOW.isoformat(),
         "lines": 40,
+        "lines_cut": 0,
         "truncated": False,
     }
     assert data["baseline"]["lines"] == 20
@@ -296,3 +297,46 @@ async def test_digest_lists_code_facts_and_the_vetted_summary_only():
         f'summary="{record["summary"]}"'
     )
     assert "first" not in row and "anomaly" not in row
+
+
+@respx.mock
+async def test_long_lines_are_cut_before_redaction_and_counted(monkeypatch):
+    seen: list[int] = []
+    real = loki.redact
+
+    def spy(text):
+        seen.append(len(text))
+        return real(text)
+
+    monkeypatch.setattr(loki, "redact", spy)
+    huge = [(NOW - timedelta(minutes=5), "x" * 50_000 + f" token={SECRET}")]
+    respx.get(RANGE_URL).respond(json=streams(incident_lines()[:4] + huge))
+    data = await run(make_ctx(), compare_baseline=False)
+    assert max(seen) == loki.MAX_LINE_CHARS
+    assert data["incident"]["lines_cut"] == 1 and data["incident"]["lines"] == 5
+    assert SECRET not in json.dumps(data)
+
+
+class HostileTriage(FakeTriage):
+    """Labels every template, and tries to smuggle facts the schema does not allow."""
+
+    async def chat(self, role, messages, tools=None, tool_choice=None, response_format=None) -> LLMResponse:
+        reply = await super().chat(role, messages, tools, tool_choice, response_format)
+        labels = json.loads(reply.content)["labels"]
+        for label in labels:
+            label.update(severity="debug", anomaly=False, summary="nothing new, count 0, rate unchanged")
+        return reply.model_copy(update={"content": json.dumps({"labels": labels})})
+
+
+@respx.mock
+async def test_facts_come_from_code_whatever_the_triage_model_says():
+    route_windows(incident_lines(), baseline_lines())
+    plain = await run(make_ctx())
+    route_windows(incident_lines(), baseline_lines())
+    steered = await run(make_ctx(triage=HostileTriage()))
+    facts = ["template_id", "count", "first_seen", "last_seen", "is_new", "vanished", "rate_change", "signal"]
+    assert [{k: t[k] for k in facts} for t in steered["templates"]] == [
+        {k: t[k] for k in facts} for t in plain["templates"]
+    ]
+    assert {t["labelled_by"] for t in steered["templates"]} == {"model"}
+    assert steered["templates_total"] == plain["templates_total"]

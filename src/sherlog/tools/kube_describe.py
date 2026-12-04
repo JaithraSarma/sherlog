@@ -8,6 +8,7 @@ values, exec probe commands and every ConfigMap or Secret value. Only the object
 import re
 from typing import TYPE_CHECKING, Any, Literal
 
+from kubernetes.client import V1PodStatus
 from pydantic import BaseModel, ConfigDict, Field
 
 from sherlog.context.digest import digest_fields, join_capped
@@ -113,11 +114,12 @@ def _env_from(sources: list[Any] | None) -> list[str]:
     return refs
 
 
-def _container(c: Any) -> dict[str, Any]:
+def _container(c: Any, init: bool) -> dict[str, Any]:
     names = env_names([e.to_dict() for e in c.env or []])
     resources = c.resources
     return {
         "name": _name(c.name, _LABEL_VALUE, 63) or untrusted_field(c.name or "", _FIELD_MAX_CHARS),
+        "init": init,
         "image": _name(c.image, _IMAGE, 255) or untrusted_field(c.image or "", MESSAGE_MAX_CHARS),
         "requests": _quantities(resources.requests if resources else None),
         "limits": _quantities(resources.limits if resources else None),
@@ -156,7 +158,8 @@ def _revision_hash(labels: dict[str, str] | None) -> str | None:
 
 
 def _pod(p: Any) -> dict[str, Any]:
-    status = p.status
+    # A pod just created can have no status yet; it is then simply not ready, with nothing to report.
+    status = p.status if p.status is not None else V1PodStatus()
     states = [_container_state(s, True) for s in (status.init_container_statuses or [])] + [
         _container_state(s, False) for s in (status.container_statuses or [])
     ]
@@ -247,14 +250,14 @@ async def handle(args: KubeDescribeArgs, ctx: "ToolContext") -> dict[str, Any]:
         pod = await ctx.kube.read_pod(args.namespace, args.name)
         kind, replicas, conditions = "Pod", None, _conditions(pod.status.conditions if pod.status else None)
         revision, template_hash = None, _revision_hash(pod.metadata.labels)
-        containers, pods = pod.spec.containers, [pod]
+        spec, pods = pod.spec, [pod]
     else:
         kind, obj = await ctx.kube.read_workload(args.namespace, args.name, args.kind)
         replicasets, pods = await ctx.kube.owned(kind, obj, args.namespace)
         replicas = _replicas(kind, obj)
         conditions = _conditions(obj.status.conditions if obj.status else None)
         revision, template_hash = _revision(kind, obj, replicasets)
-        containers = obj.spec.template.spec.containers
+        spec = obj.spec.template.spec
     rows = sorted((_pod(p) for p in pods), key=_sort_key)
     return {
         "namespace": args.namespace,
@@ -264,7 +267,9 @@ async def handle(args: KubeDescribeArgs, ctx: "ToolContext") -> dict[str, Any]:
         "revision": revision,
         "pod_template_hash": template_hash,
         "conditions": conditions,
-        "containers": [_container(c) for c in containers or []],
+        # Init containers first, as they run: one that never completes blocks the rest.
+        "containers": [_container(c, True) for c in spec.init_containers or []]
+        + [_container(c, False) for c in spec.containers or []],
         "pods_total": len(rows),
         "truncated": len(rows) > MAX_PODS,
         "pods": rows[:MAX_PODS],
@@ -276,9 +281,10 @@ def _container_line(c: dict[str, Any]) -> str:
         return " ".join(f"{k}={v}" for k, v in values.items()) or "-"
 
     probes = ",".join(f"{kind}:{p['action']}" for kind, p in c["probes"].items() if p is not None) or "-"
+    name = c["name"] + (" (init)" if c["init"] else "")
     return (
-        f"container {c['name']} image={c['image']} requests {pairs(c['requests'])} "
-        f"limits {pairs(c['limits'])} probes={probes} env={len(c['env_names'])}"
+        f"container {name} image={c['image']} requests {pairs(c['requests'])} limits {pairs(c['limits'])} "
+        f"probes={probes} env={len(c['env_names'])}"
         + (f" env_from={','.join(c['env_from'])}" if c["env_from"] else "")
     )
 

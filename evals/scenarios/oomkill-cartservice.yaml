@@ -123,6 +123,7 @@ fixtures:
         message: ReplicaSet "cartservice-6f8d9c7b54" has timed out progressing.
       containers:
       - name: server
+        init: false
         image: us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2
         requests:
           cpu: 200m
@@ -137,16 +138,16 @@ fixtures:
             port: '7070'
             initial_delay_s: 15
             period_s: 10
-            timeout_s: null
-            failure_threshold: null
+            timeout_s: 1
+            failure_threshold: 3
           readiness:
             action: grpc
             path: null
             port: '7070'
             initial_delay_s: 15
             period_s: 10
-            timeout_s: null
-            failure_threshold: null
+            timeout_s: 1
+            failure_threshold: 3
           startup: null
         env_names:
         - REDIS_ADDR
@@ -203,11 +204,13 @@ fixtures:
         from: '2026-11-24T14:25:00+00:00'
         to: '2026-11-24T14:40:00+00:00'
         lines: 82
+        lines_cut: 0
         truncated: false
       baseline:
         from: '2026-11-23T14:25:00+00:00'
         to: '2026-11-23T14:40:00+00:00'
         lines: 59
+        lines_cut: 0
         truncated: false
       templates_total: 7
       truncated: false

@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -304,7 +304,7 @@ def template(signal: str, **overrides: Any) -> dict[str, Any]:
 
 
 def loki_result(*templates: dict[str, Any], step: int = 3) -> ToolResult:
-    window = {"from": None, "to": None, "lines": 100, "truncated": False}
+    window = {"from": None, "to": None, "lines": 100, "lines_cut": 0, "truncated": False}
     data = {
         "namespace": "shop",
         "workload": "cart",
@@ -532,3 +532,71 @@ def test_model_written_log_fields_cannot_change_the_baseline(severities, anomali
     assert verdict.model_dump() == expected_verdict.model_dump()
     assert ledger.to_dict() == expected_ledger.to_dict()
     assert verdict.primary_category == Category.UPSTREAM_DEPENDENCY
+
+
+def test_a_stale_oom_kill_does_not_hide_todays_outage():
+    # Killed three days ago, recovered since: the container's last state is history, not this incident.
+    old = state(
+        ready=True,
+        restarts=1,
+        last_terminated_reason="OOMKilled",
+        last_exit_code=137,
+        last_finished_at=(NOW - timedelta(days=3)).isoformat(),
+    )
+    verdict, _ = verdict_for(describe_result(old), loki_result(template("dns-error")))
+    assert verdict.primary_category == Category.DNS_FAILURE
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        # Not ready now.
+        {"ready": False, "last_finished_at": (NOW - timedelta(days=3)).isoformat()},
+        # Waiting to restart.
+        {"ready": True, "waiting_reason": "CrashLoopBackOff", "last_finished_at": None},
+        # Ready again, but the kill was within the sweep window.
+        {"ready": True, "last_finished_at": (NOW - timedelta(minutes=20)).isoformat()},
+    ],
+)
+def test_a_current_or_recent_oom_kill_counts(overrides):
+    oom = state(last_terminated_reason="OOMKilled", last_exit_code=137) | overrides
+    verdict, _ = verdict_for(describe_result(oom), loki_result(template("dns-error")))
+    assert verdict.primary_category == Category.MEMORY_LIMIT
+
+
+LIVENESS_EVENTS = [
+    [ev("Unhealthy", "Liveness probe failed: HTTP probe failed with statuscode: 500")],
+    [ev("Killing", "Container server failed liveness probe, will be restarted", type="Normal")],
+]
+
+
+@pytest.mark.parametrize("events", LIVENESS_EVENTS)
+def test_exit_137_after_a_liveness_kill_is_the_probe_not_memory(events):
+    killed = state(last_terminated_reason="Error", last_exit_code=137)
+    verdict, _ = verdict_for(events_result(events, step=1), describe_result(killed))
+    assert verdict.primary_category == Category.LIVENESS_PROBE
+    # The same exit code in an event message reads the same way.
+    exit_event = ev("BackOff", "container exited with Exit Code 137")
+    verdict, _ = verdict_for(events_result([exit_event, *events], step=1))
+    assert verdict.primary_category == Category.LIVENESS_PROBE
+
+
+@pytest.mark.parametrize("events", LIVENESS_EVENTS)
+def test_oom_killed_reason_is_memory_even_with_liveness_failures(events):
+    oom = state(last_terminated_reason="OOMKilled", last_exit_code=137)
+    verdict, _ = verdict_for(events_result(events, step=1), describe_result(oom))
+    assert verdict.primary_category == Category.MEMORY_LIMIT
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ('configmap "app-secrets" not found', Category.CONFIG_ERROR),
+        ("couldn't find key SECRET_KEY in ConfigMap shop/cfg", Category.CONFIG_ERROR),
+        ('Secret "db-creds" not found', Category.MISSING_SECRET),
+        ("couldn't find key password in Secret shop/db", Category.MISSING_SECRET),
+    ],
+)
+def test_secret_wording_is_the_kubelets_not_an_object_name(message, expected):
+    verdict, _ = verdict_for(describe_result(state(waiting_reason=CONFIG_ERROR, waiting_message=message)))
+    assert verdict.primary_category == expected

@@ -227,6 +227,7 @@ async def test_containers_carry_image_resources_probes_and_env_names_only():
     assert data["containers"] == [
         {
             "name": "server",
+            "init": False,
             "image": "registry.example/shop/cart:v1.4.2",
             "requests": {"cpu": "200m", "memory": "64Mi"},
             "limits": {"cpu": "300m", "memory": "128Mi"},
@@ -503,3 +504,25 @@ async def test_object_without_status_still_reports_desired_replicas():
     data = await run(ctx, namespace="shop", name="cart")
     assert data["replicas"] == {"desired": 3, "ready": None, "updated": None, "available": None}
     assert (data["conditions"], data["pods"]) == ([], [])
+
+
+async def test_init_containers_are_listed_first_and_marked():
+    d = deployment()
+    migrate = container(name="migrate", image="registry.example/shop/migrate:v3", env_from=None)
+    d.spec.template.spec.init_containers = [migrate]
+    ctx = make_ctx(objects=[d], replicasets=[rs("cart-6f8d9c7b54", "4", "6f8d9c7b54")])
+    data = await run(ctx, namespace="shop", name="cart")
+    assert [(c["name"], c["init"]) for c in data["containers"]] == [("migrate", True), ("server", False)]
+    assert data["containers"][0]["env_names"] == ["REDIS_ADDR", "REDIS_PASSWORD", "API_KEY"]
+    assert "hunter2" not in json.dumps(data)
+    assert "container migrate (init) image=registry.example/shop/migrate:v3" in kube_describe.digest(data)
+
+
+async def test_a_pod_without_status_is_reported_not_crashed_on():
+    p = pod("cart-6f8d9c7b54-q7xkz", "cart-6f8d9c7b54", "6f8d9c7b54", [])
+    p.status = None
+    ctx = make_ctx(objects=[deployment()], replicasets=[rs("cart-6f8d9c7b54", "4", "6f8d9c7b54")], pods=[p])
+    [row] = (await run(ctx, namespace="shop", name="cart"))["pods"]
+    assert (row["phase"], row["ready"], row["restarts"], row["containers"]) == ("Unknown", False, 0, [])
+    single = await run(make_ctx(pods=[p]), namespace="shop", kind="Pod", name="cart-6f8d9c7b54-q7xkz")
+    assert single["conditions"] == [] and single["pods"][0]["phase"] == "Unknown"

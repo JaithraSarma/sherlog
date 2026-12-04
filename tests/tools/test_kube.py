@@ -88,12 +88,6 @@ async def test_owned_returns_the_objects_not_just_names():
     assert await k.owned(kind, obj, "shop") == ([rs], [owned_pod])
 
 
-async def test_namespace_exists():
-    k, _, _ = make_kube()
-    assert await k.namespace_exists("shop") is True
-    assert await k.namespace_exists("ghost") is False
-
-
 async def test_read_pod():
     p = pod("cart-0", "StatefulSet", "cart", "cart")
     k, _, _ = make_kube(pods=[p])
@@ -237,7 +231,6 @@ async def test_every_api_call_carries_the_timeout():
     )
     await k.list_events("shop")
     await k.resolve_workload("shop", "cart")
-    await k.namespace_exists("shop")
     assert core.timeouts and apps.timeouts
     assert set(core.timeouts + apps.timeouts) == {(5.0, 20.0)}
 

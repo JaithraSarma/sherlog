@@ -113,10 +113,6 @@ class Kube:
         """Core v1 events in `namespace` (the API keeps about an hour of them)."""
         return (await self._call(self._core.list_namespaced_event, namespace)).items
 
-    async def namespace_exists(self, name: str) -> bool:
-        """Whether namespace `name` exists."""
-        return await self._call(self._core.read_namespace, name, missing_ok=True) is not None
-
     async def read_pod(self, namespace: str, name: str) -> Any:
         """Pod `name`; a missing pod is a ToolError the model can correct."""
         found = await self._call(self._core.read_namespaced_pod, name, namespace, missing_ok=True)

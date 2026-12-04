@@ -7,7 +7,7 @@ from typing import get_args
 import httpx
 import pytest
 import respx
-from fake_kube import FakeApps, FakeCore, daemonset, deployment, statefulset
+from fake_kube import FakeApps, FakeCore, daemonset, deployment, replicaset, statefulset
 from pydantic import ValidationError
 
 from sherlog.config import Settings
@@ -22,10 +22,13 @@ PROM = "http://prometheus.monitoring:9090"
 RANGE_URL = f"{PROM}/api/v1/query_range"
 
 
-def make_ctx(objects=None, namespaces=("shop",), url: str | None = PROM) -> ToolContext:
+def make_ctx(objects=None, url: str | None = PROM, replicasets=()) -> ToolContext:
     objects = objects if objects is not None else [deployment("cart")]
-    core = FakeCore(namespaces=set(namespaces))
-    apps = FakeApps(objects={(type(o).__name__.removeprefix("V1"), o.metadata.name): o for o in objects})
+    core = FakeCore()
+    apps = FakeApps(
+        objects={(type(o).__name__.removeprefix("V1"), o.metadata.name): o for o in objects},
+        replicasets=list(replicasets),
+    )
     settings = Settings(_env_file=None, prometheus_url=url)
     return ToolContext(settings=settings, kube=Kube(core, apps, timeout=(5.0, 20.0)), clock=lambda: NOW)
 
@@ -81,6 +84,34 @@ def test_pods_are_matched_by_the_names_their_controller_generates(kind, pods):
         f'sum by (pod, container) (increase(kube_pod_container_status_restarts_total{{namespace="shop", '
         f'pod=~"{pods}"}}[5m]))'
     )
+
+
+H = "[bcdfghjklmnpqrstvwxz2456789]"
+
+
+def test_deployment_pods_are_matched_through_their_replicasets():
+    # Each ReplicaSet's pods are named `<replicaset>-<5 chars>`; old ReplicaSets' pods count too.
+    query = render("restarts", "shop", "cart", "Deployment", ["cart-6f8d9c7b54", "cart-5b8f7c9d46"])
+    assert f'pod=~"(?:cart-6f8d9c7b54-|cart-5b8f7c9d46-){H}{{5}}"' in query
+
+
+def test_long_names_follow_generate_name_truncation():
+    # The API server cuts a generateName prefix to 58 characters before adding the 5-character suffix.
+    name = "a" * 55
+    rs_name = f"{name}-6f8d9c7b54"
+    query = render("restarts", "shop", name, "Deployment", [rs_name])
+    assert f'pod=~"(?:{(rs_name + "-")[:58]}){H}{{5}}"' in query
+    sixty = "b" * 60
+    assert f'pod=~"{sixty[:58]}{H}{{5}}"' in render("restarts", "shop", sixty, "DaemonSet")
+
+
+@respx.mock
+async def test_deployment_replicasets_come_from_the_cluster():
+    route = respx.get(RANGE_URL).respond(json=matrix())
+    ctx = make_ctx(replicasets=[replicaset("cart-6f8d9c7b54", "cart")])
+    await run(ctx)
+    expected = render("restarts", "shop", "cart", "Deployment", ["cart-6f8d9c7b54"])
+    assert route.calls.last.request.url.params["query"] == expected
 
 
 def test_dots_in_workload_names_are_literal_in_regexes():
@@ -210,7 +241,10 @@ async def test_hostile_label_values_are_contained():
 @respx.mock
 async def test_slots_are_checked_against_the_cluster_before_any_query():
     route = respx.get(RANGE_URL).respond(json=matrix())
-    with pytest.raises(ToolError, match="namespace ghost does not exist"):
+    # A namespaced read of the workload proves the namespace too: no cluster-scoped namespace read is needed.
+    with pytest.raises(
+        ToolError, match="no Deployment, StatefulSet or DaemonSet named cart in namespace ghost"
+    ):
         await run(make_ctx(), namespace="ghost")
     with pytest.raises(ToolError, match="no Deployment, StatefulSet or DaemonSet named ghost"):
         await run(make_ctx(), workload="ghost")

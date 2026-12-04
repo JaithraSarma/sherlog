@@ -128,6 +128,7 @@ fixtures:
         message: ReplicaSet "frontend-7d9f8c6b5d" has timed out progressing.
       containers:
       - name: server
+        init: false
         image: us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.22
         requests:
           cpu: 100m
@@ -141,17 +142,17 @@ fixtures:
             path: /_healthz
             port: '8080'
             initial_delay_s: 10
-            period_s: null
-            timeout_s: null
-            failure_threshold: null
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
           readiness:
             action: http
             path: /_healthz
             port: '8080'
             initial_delay_s: 10
-            period_s: null
-            timeout_s: null
-            failure_threshold: null
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
           startup: null
         env_names:
         - PORT
@@ -217,11 +218,13 @@ fixtures:
         from: '2026-11-25T09:32:00+00:00'
         to: '2026-11-25T09:47:00+00:00'
         lines: 264
+        lines_cut: 0
         truncated: false
       baseline:
         from: '2026-11-24T09:32:00+00:00'
         to: '2026-11-24T09:47:00+00:00'
         lines: 274
+        lines_cut: 0
         truncated: false
       templates_total: 0
       truncated: false

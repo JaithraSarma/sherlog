@@ -44,6 +44,10 @@ class FindingsLedger:
         # Injectable so eval runs stamp findings with a fixed time and stay byte-stable.
         self._clock = clock
 
+    def now(self) -> datetime:
+        """The investigation's clock, for callers that judge how recent evidence is."""
+        return self._clock()
+
     def add(self, claim: str, evidence_ref: str) -> Finding:
         finding = Finding(
             id=f"f_{self._next_id}", claim=claim, evidence_ref=evidence_ref, created_at=self._clock()

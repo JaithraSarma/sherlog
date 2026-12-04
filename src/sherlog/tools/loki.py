@@ -7,6 +7,7 @@ diffed; the triage model, if the context has one, only labels the result.
 """
 
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -32,6 +33,7 @@ DESCRIPTION = (
 TIMEOUT_S = 30.0
 # Loki's default max_entries_limit_per_query; a window that returns this many lines was cut off.
 LIMIT = 5000
+MAX_LINE_CHARS = 2000
 MAX_TEMPLATES = 30
 _WINDOW_S = {"15m": 900, "1h": 3600}
 _BASELINE_OFFSET = timedelta(hours=24)
@@ -59,8 +61,17 @@ def _unexpected() -> FrameworkError:
     return FrameworkError("loki returned an unexpected response")
 
 
-async def _fetch(url: str, query: str, start: datetime, end: datetime) -> tuple[Lines, bool]:
-    """Redacted lines in [start, end] and whether Loki's line limit cut the answer short."""
+@dataclass(frozen=True)
+class _Fetched:
+    lines: Lines
+    # Loki's line limit cut the answer short.
+    truncated: bool
+    # Lines longer than MAX_LINE_CHARS, kept only up to it.
+    lines_cut: int
+
+
+async def _fetch(url: str, query: str, start: datetime, end: datetime) -> _Fetched:
+    """Redacted lines in [start, end], each at most MAX_LINE_CHARS long."""
     body = await get_json(
         "loki",
         url,
@@ -78,22 +89,29 @@ async def _fetch(url: str, query: str, start: datetime, end: datetime) -> tuple[
     if body.get("status") != "success" or not isinstance(data, dict) or data.get("resultType") != "streams":
         raise _unexpected()
     lines: Lines = []
+    cut = 0
     try:
         for stream in data["result"]:
             for entry in stream["values"]:
                 at = datetime.fromtimestamp(int(entry[0]) / 1e9, tz=UTC)
+                text = str(entry[1])
+                # Cut first: redaction and mining cost grows with line length, and 5,000 lines of a megabyte
+                # each would stall the worker. A template rarely needs more than the line's start.
+                if len(text) > MAX_LINE_CHARS:
+                    text, cut = text[:MAX_LINE_CHARS], cut + 1
                 # Redacted here, before the miner or the triage model can read a line.
-                lines.append((at, redact(str(entry[1]))))
+                lines.append((at, redact(text)))
     except (KeyError, TypeError, ValueError, IndexError):
         raise _unexpected() from None
-    return lines, len(lines) >= LIMIT
+    return _Fetched(lines, len(lines) >= LIMIT, cut)
 
 
-def _coverage(window: MinedWindow, lines: int) -> dict[str, Any]:
+def _coverage(window: MinedWindow, fetched: _Fetched) -> dict[str, Any]:
     return {
         "from": window.covered_from.isoformat() if window.covered_from else None,
         "to": window.covered_to.isoformat() if window.covered_to else None,
-        "lines": lines,
+        "lines": len(fetched.lines),
+        "lines_cut": fetched.lines_cut,
         "truncated": window.truncated,
     }
 
@@ -107,20 +125,20 @@ async def handle(args: LokiQueryArgs, ctx: "ToolContext") -> dict[str, Any]:
     span = timedelta(seconds=_WINDOW_S[args.window])
     end = ctx.clock()
     incident_window = (end - span, end)
-    incident, incident_cut = await _fetch(url, query, *incident_window)
-    baseline: Lines = []
-    baseline_window, baseline_cut = None, False
+    incident = await _fetch(url, query, *incident_window)
+    baseline = _Fetched([], truncated=False, lines_cut=0)
+    baseline_window = None
     if args.compare_baseline:
         baseline_window = (end - _BASELINE_OFFSET - span, end - _BASELINE_OFFSET)
-        baseline, baseline_cut = await _fetch(url, query, *baseline_window)
+        baseline = await _fetch(url, query, *baseline_window)
 
     mined_incident, mined_baseline = mine_pair(
-        incident,
-        baseline,
+        incident.lines,
+        baseline.lines,
         incident_window=incident_window,
         baseline_window=baseline_window,
-        incident_truncated=incident_cut,
-        baseline_truncated=baseline_cut,
+        incident_truncated=incident.truncated,
+        baseline_truncated=baseline.truncated,
         max_lines=LIMIT,
     )
     deltas = diff(mined_incident, mined_baseline)
@@ -131,8 +149,8 @@ async def handle(args: LokiQueryArgs, ctx: "ToolContext") -> dict[str, Any]:
         "workload": args.workload,
         "window": args.window,
         "selector": query,
-        "incident": _coverage(mined_incident, len(incident)),
-        "baseline": _coverage(mined_baseline, len(baseline)) if args.compare_baseline else None,
+        "incident": _coverage(mined_incident, incident),
+        "baseline": _coverage(mined_baseline, baseline) if args.compare_baseline else None,
         "templates_total": len(deltas),
         "truncated": len(deltas) > MAX_TEMPLATES,
         "templates": [r.model_dump(mode="json") for r in records],
