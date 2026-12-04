@@ -1,0 +1,111 @@
+{
+  "arm": "sherlog",
+  "allowed_hosts": [
+    "sherlog.example.com"
+  ],
+  "runs_per_scenario": 1,
+  "bootstrap_resamples": 10000,
+  "bootstrap_seed": 7,
+  "scenarios": [
+    {
+      "scenario_id": "bad-configmap-checkout",
+      "arm": "sherlog",
+      "synthetic": true,
+      "n_expected": 1,
+      "n_scored": 1,
+      "framework_errors": 0,
+      "framework_error_reasons": [],
+      "not_recorded": 0,
+      "mean_overall": 1.0,
+      "ci95": null,
+      "accuracy": 1.0,
+      "near_miss_rate": 0.0,
+      "evidence_precision": 1.0,
+      "evidence_recall": 0.5,
+      "mean_total_tokens": 20969.0,
+      "mean_tool_calls": 13.0,
+      "mean_llm_calls": 11.0,
+      "providers": [
+        "groq/openai/gpt-oss-120b"
+      ],
+      "cassette_wildcard_hits": 0,
+      "cassette_misses": 9,
+      "fixtures_stale": true
+    },
+    {
+      "scenario_id": "bad-image-tag-frontend",
+      "arm": "sherlog",
+      "synthetic": true,
+      "n_expected": 1,
+      "n_scored": 1,
+      "framework_errors": 0,
+      "framework_error_reasons": [],
+      "not_recorded": 0,
+      "mean_overall": 1.0,
+      "ci95": null,
+      "accuracy": 1.0,
+      "near_miss_rate": 0.0,
+      "evidence_precision": 1.0,
+      "evidence_recall": 1.0,
+      "mean_total_tokens": 20840.0,
+      "mean_tool_calls": 12.0,
+      "mean_llm_calls": 11.0,
+      "providers": [
+        "groq/openai/gpt-oss-120b"
+      ],
+      "cassette_wildcard_hits": 0,
+      "cassette_misses": 8,
+      "fixtures_stale": true
+    },
+    {
+      "scenario_id": "oomkill-cartservice",
+      "arm": "sherlog",
+      "synthetic": true,
+      "n_expected": 1,
+      "n_scored": 1,
+      "framework_errors": 0,
+      "framework_error_reasons": [],
+      "not_recorded": 0,
+      "mean_overall": 1.0,
+      "ci95": null,
+      "accuracy": 1.0,
+      "near_miss_rate": 0.0,
+      "evidence_precision": 1.0,
+      "evidence_recall": 0.5,
+      "mean_total_tokens": 21089.0,
+      "mean_tool_calls": 13.0,
+      "mean_llm_calls": 11.0,
+      "providers": [
+        "groq/openai/gpt-oss-120b"
+      ],
+      "cassette_wildcard_hits": 0,
+      "cassette_misses": 9,
+      "fixtures_stale": true
+    },
+    {
+      "scenario_id": "upstream-redis-down",
+      "arm": "sherlog",
+      "synthetic": true,
+      "n_expected": 1,
+      "n_scored": 1,
+      "framework_errors": 0,
+      "framework_error_reasons": [],
+      "not_recorded": 0,
+      "mean_overall": 1.0,
+      "ci95": null,
+      "accuracy": 1.0,
+      "near_miss_rate": 0.0,
+      "evidence_precision": 1.0,
+      "evidence_recall": 1.0,
+      "mean_total_tokens": 20571.0,
+      "mean_tool_calls": 14.0,
+      "mean_llm_calls": 11.0,
+      "providers": [
+        "groq/openai/gpt-oss-120b"
+      ],
+      "cassette_wildcard_hits": 0,
+      "cassette_misses": 10,
+      "fixtures_stale": true
+    }
+  ]
+}
