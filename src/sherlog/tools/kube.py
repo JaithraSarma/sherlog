@@ -4,6 +4,7 @@ The client is synchronous, so every call runs in a worker thread to keep the eve
 """
 
 import functools
+import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -25,6 +26,10 @@ WORKLOAD_KINDS = {
     "StatefulSet": "read_namespaced_stateful_set",
     "DaemonSet": "read_namespaced_daemon_set",
 }
+
+
+# Asks the API server for a list of ConfigMaps' metadata only, so their data never leaves the cluster.
+PARTIAL_METADATA_LIST = "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1"
 
 
 @dataclass(frozen=True)
@@ -67,11 +72,14 @@ def _label_selector(selector: Any) -> str | None:
 
 
 class Kube:
-    """Read-only access to one cluster through a CoreV1Api and an AppsV1Api (or fakes of them)."""
+    """Read-only access to one cluster through a CoreV1Api, an AppsV1Api and a NetworkingV1Api (or fakes of
+    them). Secrets are never read: no method here lists or reads them."""
 
-    def __init__(self, core: Any, apps: Any, *, timeout: tuple[float, float]) -> None:
+    def __init__(self, core: Any, apps: Any, networking: Any = None, *, timeout: tuple[float, float]) -> None:
         self._core = core
         self._apps = apps
+        # Only the dependency graph reads Ingresses; fakes for other tools leave it out.
+        self._networking = networking
         # (connect, read) seconds, passed as `_request_timeout` on every call.
         self.timeout = timeout
 
@@ -84,7 +92,7 @@ class Kube:
         except config.ConfigException:
             config.load_kube_config()
         timeout = (settings.k8s_connect_timeout_s, settings.k8s_read_timeout_s)
-        return cls(client.CoreV1Api(), client.AppsV1Api(), timeout=timeout)
+        return cls(client.CoreV1Api(), client.AppsV1Api(), client.NetworkingV1Api(), timeout=timeout)
 
     async def _call(self, fn: Callable[..., Any], *args: Any, missing_ok: bool = False, **kwargs: Any) -> Any:
         call = functools.partial(fn, *args, _request_timeout=self.timeout, **kwargs)
@@ -112,6 +120,57 @@ class Kube:
     async def list_events(self, namespace: str) -> list[Any]:
         """Core v1 events in `namespace` (the API keeps about an hour of them)."""
         return (await self._call(self._core.list_namespaced_event, namespace)).items
+
+    async def list_workloads(self, namespace: str) -> list[tuple[str, Any]]:
+        """(kind, object) for every Deployment, StatefulSet and DaemonSet in `namespace`, in that order."""
+        listers = (
+            ("Deployment", self._apps.list_namespaced_deployment),
+            ("StatefulSet", self._apps.list_namespaced_stateful_set),
+            ("DaemonSet", self._apps.list_namespaced_daemon_set),
+        )
+        return [
+            (kind, obj) for kind, lister in listers for obj in (await self._call(lister, namespace)).items
+        ]
+
+    async def list_replicasets(self, namespace: str) -> list[Any]:
+        """Every ReplicaSet in `namespace`: each is one revision of its Deployment."""
+        return (await self._call(self._apps.list_namespaced_replica_set, namespace)).items
+
+    async def list_services(self, namespace: str) -> list[Any]:
+        return (await self._call(self._core.list_namespaced_service, namespace)).items
+
+    async def list_ingresses(self, namespace: str) -> list[Any]:
+        if self._networking is None:
+            raise FrameworkError("listing Ingresses needs the networking API and none is configured")
+        return (await self._call(self._networking.list_namespaced_ingress, namespace)).items
+
+    async def list_configmap_metadata(self, namespace: str) -> list[dict[str, Any]]:
+        """ConfigMaps in `namespace` as PartialObjectMetadata dicts: names, times and managed fields, never
+        their data. The raw response is parsed here because the client has no model for this list."""
+
+        def list_namespaced_config_map(namespace: str, *, _request_timeout: Any) -> Any:
+            response = self._core.list_namespaced_config_map(
+                namespace,
+                _preload_content=False,
+                _headers={"Accept": PARTIAL_METADATA_LIST},
+                _request_timeout=_request_timeout,
+            )
+            # Read in the worker thread: the body is unread until `.data` is touched.
+            return response.data
+
+        unexpected = FrameworkError("kubernetes API returned an unexpected ConfigMap metadata list")
+        body = await self._call(list_namespaced_config_map, namespace)
+        try:
+            parsed = json.loads(body)
+        except ValueError:
+            raise unexpected from None
+        # A server that ignored the Accept header sent full ConfigMaps, data included: refuse to use them.
+        if not isinstance(parsed, dict) or parsed.get("kind") != "PartialObjectMetadataList":
+            raise unexpected
+        items = parsed.get("items")
+        if not isinstance(items, list):
+            raise unexpected
+        return [item for item in items if isinstance(item, dict)]
 
     async def read_pod(self, namespace: str, name: str) -> Any:
         """Pod `name`; a missing pod is a ToolError the model can correct."""

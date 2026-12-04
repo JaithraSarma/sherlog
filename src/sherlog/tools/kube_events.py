@@ -42,7 +42,8 @@ class KubeEventsArgs(BaseModel):
     )
 
 
-def _last_seen(ev: Any) -> datetime | None:
+def last_seen(ev: Any) -> datetime | None:
+    """When an event last occurred, from whichever of its time fields the emitter filled in."""
     series_last = ev.series.last_observed_time if ev.series else None
     created = ev.metadata.creation_timestamp if ev.metadata else None
     return ev.last_timestamp or series_last or ev.event_time or created
@@ -84,7 +85,7 @@ async def handle(args: KubeEventsArgs, ctx: "ToolContext") -> dict[str, Any]:
 
     matched: list[tuple[datetime, dict[str, Any]]] = []
     for ev in events:
-        last = _last_seen(ev)
+        last = last_seen(ev)
         if last is None or last < cutoff:
             continue
         ref = ev.involved_object

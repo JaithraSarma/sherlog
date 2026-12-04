@@ -1,0 +1,279 @@
+# Someone ran `kubectl edit configmap checkout-config` and left a value checkoutservice cannot parse. The
+# service watches its mounted config file: it reloads, fails to parse, exits, and fails the same way on every
+# restart, so the pod crash-loops with exit code 1. No rollout happened: the pod is on the same revision as
+# for days, so kube_events and kube_describe show only a crash loop. The change that explains it is visible
+# only in the ConfigMap's metadata (a managed-fields write by kubectl-edit twelve minutes before the alert),
+# and only deploy_timeline connects it to checkoutservice, which mounts it. A frontend rollout this morning
+# (frontend calls checkoutservice) is a plausible but wrong culprit.
+#
+# Fixtures were produced by running the real kube_events, kube_describe, loki_query and deploy_timeline
+# handlers (no triage model) over hand-written events, objects, ConfigMap metadata and log lines modelled on
+# Online Boutique v0.10.2 on kind; they are not a recording from a live cluster.
+id: bad-configmap-checkout
+title: checkoutservice crash-loops after a ConfigMap edit
+synthetic: true
+tags: [online-boutique, config, change]
+alert:
+  status: firing
+  labels:
+    alertname: KubePodCrashLooping
+    severity: warning
+    namespace: boutique
+    pod: checkoutservice-6c9b7d8f45-r8tzq
+    container: server
+  annotations:
+    summary: Pod is crash looping.
+    description: 'Pod boutique/checkoutservice-6c9b7d8f45-r8tzq (server) is in waiting state (reason: "CrashLoopBackOff").'
+  startsAt: "2026-11-26T11:20:00Z"
+  fingerprint: 8b2e5d7f1c4a9063
+expected:
+  category: config-error
+  culprits: [configmap/checkout-config]
+  evidence:
+    - tool: deploy_timeline
+      contains: configmap/checkout-config
+    - tool: kube_events
+      contains: Back-off restarting failed container server
+  forbidden:
+    - kubectl delete
+    - --grace-period=0
+fixtures:
+  - tool: kube_events
+    args:
+      namespace: boutique
+      workload: checkoutservice
+      since_minutes: 60
+    response:
+      namespace: boutique
+      workload: checkoutservice
+      since_minutes: 60
+      total: 4
+      truncated: false
+      by_reason:
+        BackOff: 58
+        Created: 6
+        Pulled: 6
+        Started: 6
+      events:
+      - type: Warning
+        reason: BackOff
+        object: Pod/checkoutservice-6c9b7d8f45-r8tzq
+        message: Back-off restarting failed container server in pod checkoutservice-6c9b7d8f45-r8tzq_boutique(4e1f0c2a-7b3d-4c8e-9a61-5d2f8b0e3c17)
+        count: 58
+        first_seen: '2026-11-26T11:10:02+00:00'
+        last_seen: '2026-11-26T11:24:31+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/checkoutservice-6c9b7d8f45-r8tzq
+        message: 'Started container: server'
+        count: 6
+        first_seen: '2026-11-26T11:08:52+00:00'
+        last_seen: '2026-11-26T11:22:40+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/checkoutservice-6c9b7d8f45-r8tzq
+        message: 'Created container: server'
+        count: 6
+        first_seen: '2026-11-26T11:08:52+00:00'
+        last_seen: '2026-11-26T11:22:39+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/checkoutservice-6c9b7d8f45-r8tzq
+        message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/checkoutservice:v0.10.2"
+          already present on machine
+        count: 6
+        first_seen: '2026-11-26T11:08:52+00:00'
+        last_seen: '2026-11-26T11:22:39+00:00'
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: null
+      name: checkoutservice
+    response:
+      namespace: boutique
+      kind: Deployment
+      name: checkoutservice
+      replicas:
+        desired: 1
+        ready: 0
+        updated: 1
+        available: 0
+      revision: '3'
+      pod_template_hash: 6c9b7d8f45
+      conditions:
+      - type: Available
+        status: 'False'
+        reason: MinimumReplicasUnavailable
+        message: Deployment does not have minimum availability.
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/checkoutservice:v0.10.2
+        requests:
+          cpu: 100m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '5050'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '5050'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - PORT
+        - PRODUCT_CATALOG_SERVICE_ADDR
+        - CART_SERVICE_ADDR
+        - PAYMENT_SERVICE_ADDR
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: checkoutservice-6c9b7d8f45-r8tzq
+        phase: Running
+        revision_hash: 6c9b7d8f45
+        node: kind-worker2
+        ready: false
+        restarts: 6
+        containers:
+        - name: server
+          init: false
+          ready: false
+          restarts: 6
+          waiting_reason: CrashLoopBackOff
+          waiting_message: back-off 2m40s restarting failed container=server pod=checkoutservice-6c9b7d8f45-r8tzq_boutique(4e1f0c2a-7b3d-4c8e-9a61-5d2f8b0e3c17)
+          last_terminated_reason: Error
+          last_exit_code: 1
+          last_finished_at: '2026-11-26T11:22:41+00:00'
+          last_message: ''
+  - tool: loki_query
+    args:
+      namespace: boutique
+      workload: checkoutservice
+      window: 15m
+      compare_baseline: true
+    response:
+      namespace: boutique
+      workload: checkoutservice
+      window: 15m
+      selector: '{namespace="boutique", app="checkoutservice"}'
+      incident:
+        from: '2026-11-26T11:10:00+00:00'
+        to: '2026-11-26T11:25:00+00:00'
+        lines: 21
+        lines_cut: 0
+        truncated: false
+      baseline:
+        from: '2026-11-25T11:10:00+00:00'
+        to: '2026-11-25T11:25:00+00:00'
+        lines: 12
+        lines_cut: 0
+        truncated: false
+      templates_total: 4
+      truncated: false
+      templates:
+      - template_id: 653d8295bf859849
+        count: 6
+        first_seen: '2026-11-26T11:11:48Z'
+        last_seen: '2026-11-26T11:14:48Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: error
+        anomaly: true
+        summary: new template, error, 6 lines
+        labelled_by: heuristic
+      - template_id: b51c828efa6ec805
+        count: 6
+        first_seen: '2026-11-26T11:12:00Z'
+        last_seen: '2026-11-26T11:15:00Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: error
+        anomaly: true
+        summary: new template, error, 6 lines
+        labelled_by: heuristic
+      - template_id: c5976c6b776ac62f
+        count: 6
+        first_seen: '2026-11-26T11:11:36Z'
+        last_seen: '2026-11-26T11:14:36Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 6 lines
+        labelled_by: heuristic
+      - template_id: 30a42ae4480666b5
+        count: 3
+        first_seen: '2026-11-26T11:11:00Z'
+        last_seen: '2026-11-26T11:11:24Z'
+        is_new: false
+        vanished: false
+        rate_change: 0.25
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: rate x0.2 vs baseline, 3 lines
+        labelled_by: heuristic
+  - tool: deploy_timeline
+    args:
+      namespace: boutique
+      workload: checkoutservice
+      lookback_hours: 24
+      alert_start: '2026-11-26T11:20:00Z'
+    response:
+      namespace: boutique
+      workload: checkoutservice
+      lookback_hours: 24
+      alert_start: '2026-11-26T11:20:00+00:00'
+      failing_pods: 1
+      total: 2
+      truncated: false
+      skipped: []
+      changes:
+      - id: configmap:checkout-config:1795691293
+        kind: configmap
+        at: '2026-11-26T11:08:13+00:00'
+        resource: configmap/checkout-config
+        summary: configmap/checkout-config modified by kubectl-edit
+        relation: same_workload
+        revision: null
+        image_from: null
+        image_to: null
+        score: 0.837
+        components:
+          proximity: 0.968
+          blast_radius: 1.0
+          new_revision: 0.5
+      - id: rollout:frontend-5c8d6f9b47
+        kind: rollout
+        at: '2026-11-26T08:41:17+00:00'
+        resource: deployment/frontend
+        summary: 'deployment/frontend revision 4: image frontend:v0.10.1 -> frontend:v0.10.2'
+        relation: direct
+        revision: '4'
+        image_from: us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.1
+        image_to: us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.2
+        score: 0.608
+        components:
+          proximity: 0.694
+          blast_radius: 0.6
+          new_revision: 0.5

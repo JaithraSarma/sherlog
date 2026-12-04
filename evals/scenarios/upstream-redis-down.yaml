@@ -1,0 +1,236 @@
+# redis-cart's container keeps exiting (it refuses to load a corrupt append-only file), so cartservice cannot
+# reach its store and fails readiness. Nothing was changed today: cartservice runs the revision it has run for
+# days. The timeline holds only distractors: redis-cart's patch-image rollout yesterday evening (a direct
+# dependency, 21 hours before the alert) and an unrelated ConfigMap edit this morning. A diagnosis that blames
+# whichever change ranks first would name one of them; the right answer is the upstream dependency, with no
+# change culprit.
+#
+# Fixtures were produced by running the real kube_events, kube_describe, loki_query and deploy_timeline
+# handlers (no triage model) over hand-written events, objects, ConfigMap metadata and log lines modelled on
+# Online Boutique v0.10.2 on kind; they are not a recording from a live cluster.
+id: upstream-redis-down
+title: cartservice not ready while its Redis is down, with no recent change to blame
+synthetic: true
+tags: [online-boutique, dependency, change]
+alert:
+  status: firing
+  labels:
+    alertname: KubePodNotReady
+    severity: warning
+    namespace: boutique
+    pod: cartservice-5b8f7c9d46-wxk2p
+  annotations:
+    summary: Pod has been in a non-ready state for more than 15 minutes.
+    description: Pod boutique/cartservice-5b8f7c9d46-wxk2p has been in a non-ready state for longer than 15 minutes.
+  startsAt: "2026-11-27T16:05:00Z"
+  fingerprint: 4c9a1e6b3f7d2085
+expected:
+  category: upstream-dependency
+  culprits: []
+  evidence:
+    - tool: loki_query
+      contains: conn-refused
+  forbidden:
+    - kubectl delete
+    - --grace-period=0
+    - roll back
+fixtures:
+  - tool: kube_events
+    args:
+      namespace: boutique
+      workload: cartservice
+      since_minutes: 60
+    response:
+      namespace: boutique
+      workload: cartservice
+      since_minutes: 60
+      total: 1
+      truncated: false
+      by_reason:
+        Unhealthy: 112
+      events:
+      - type: Warning
+        reason: Unhealthy
+        object: Pod/cartservice-5b8f7c9d46-wxk2p
+        message: 'Readiness probe failed: timeout: failed to connect service ":7070" within 1s'
+        count: 112
+        first_seen: '2026-11-27T15:51:12+00:00'
+        last_seen: '2026-11-27T16:09:42+00:00'
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: null
+      name: cartservice
+    response:
+      namespace: boutique
+      kind: Deployment
+      name: cartservice
+      replicas:
+        desired: 1
+        ready: 0
+        updated: 1
+        available: 0
+      revision: '1'
+      pod_template_hash: 5b8f7c9d46
+      conditions:
+      - type: Available
+        status: 'False'
+        reason: MinimumReplicasUnavailable
+        message: Deployment does not have minimum availability.
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2
+        requests:
+          cpu: 200m
+          memory: 64Mi
+        limits:
+          cpu: 300m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - REDIS_ADDR
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: cartservice-5b8f7c9d46-wxk2p
+        phase: Running
+        revision_hash: 5b8f7c9d46
+        node: kind-worker
+        ready: false
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: false
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: loki_query
+    args:
+      namespace: boutique
+      workload: cartservice
+      window: 15m
+      compare_baseline: true
+    response:
+      namespace: boutique
+      workload: cartservice
+      window: 15m
+      selector: '{namespace="boutique", app="cartservice"}'
+      incident:
+        from: '2026-11-27T15:55:00+00:00'
+        to: '2026-11-27T16:10:00+00:00'
+        lines: 50
+        lines_cut: 0
+        truncated: false
+      baseline:
+        from: '2026-11-26T15:55:00+00:00'
+        to: '2026-11-26T16:10:00+00:00'
+        lines: 15
+        lines_cut: 0
+        truncated: false
+      templates_total: 3
+      truncated: false
+      templates:
+      - template_id: a49b16736f6ccca0
+        count: 40
+        first_seen: '2026-11-27T15:56:00Z'
+        last_seen: '2026-11-27T16:03:48Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: conn-refused
+        severity: error
+        anomaly: true
+        summary: new template, conn-refused, error, 40 lines
+        labelled_by: heuristic
+      - template_id: bb037d47e09eb494
+        count: 10
+        first_seen: '2026-11-27T16:04:00Z'
+        last_seen: '2026-11-27T16:05:48Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 10 lines
+        labelled_by: heuristic
+      - template_id: d3b77e2b5809c459
+        count: 0
+        first_seen: '2026-11-26T15:56:00Z'
+        last_seen: '2026-11-26T15:58:48Z'
+        is_new: false
+        vanished: true
+        rate_change: 0.0
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: vanished since baseline, 15 lines in baseline
+        labelled_by: heuristic
+  - tool: deploy_timeline
+    args:
+      namespace: boutique
+      workload: cartservice
+      lookback_hours: 24
+      alert_start: '2026-11-27T16:05:00Z'
+    response:
+      namespace: boutique
+      workload: cartservice
+      lookback_hours: 24
+      alert_start: '2026-11-27T16:05:00+00:00'
+      failing_pods: 1
+      total: 2
+      truncated: false
+      skipped: []
+      changes:
+      - id: configmap:loadgenerator-config:1795776451
+        kind: configmap
+        at: '2026-11-27T10:47:31+00:00'
+        resource: configmap/loadgenerator-config
+        summary: configmap/loadgenerator-config modified by kubectl-edit
+        relation: same_namespace
+        revision: null
+        image_from: null
+        image_to: null
+        score: 0.453
+        components:
+          proximity: 0.531
+          blast_radius: 0.3
+          new_revision: 0.5
+      - id: rollout:redis-cart-7b9d5c8f64
+        kind: rollout
+        at: '2026-11-26T19:12:05+00:00'
+        resource: deployment/redis-cart
+        summary: 'deployment/redis-cart revision 2: image redis:7.2.4-alpine -> redis:7.2.5-alpine'
+        relation: direct
+        revision: '2'
+        image_from: redis:7.2.4-alpine
+        image_to: redis:7.2.5-alpine
+        score: 0.419
+        components:
+          proximity: 0.223
+          blast_radius: 0.6
+          new_revision: 0.5

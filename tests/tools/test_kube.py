@@ -1,3 +1,4 @@
+import json
 import threading
 import time
 import traceback
@@ -5,7 +6,18 @@ import traceback
 import anyio
 import pytest
 import urllib3
-from fake_kube import FakeApps, FakeCore, daemonset, deployment, pod, replicaset, statefulset
+from fake_kube import (
+    FakeApps,
+    FakeCore,
+    FakeNetworking,
+    RawResponse,
+    configmap_metadata,
+    daemonset,
+    deployment,
+    pod,
+    replicaset,
+    statefulset,
+)
 from kubernetes.client.exceptions import ApiException
 from pydantic import TypeAdapter, ValidationError
 
@@ -262,3 +274,75 @@ async def test_wrapped_errors_do_not_chain_the_response_body(status, expected):
     assert raised.value.__cause__ is None
     assert raised.value.__context__ is None
     assert "BODY-SECRET" not in "".join(traceback.format_exception(raised.value))
+
+
+async def test_configmaps_are_listed_as_metadata_only():
+    k, core, _ = make_kube()
+    core.configmaps = [
+        configmap_metadata(
+            "cfg", created="2026-11-20T10:00:00Z", managed=[("kubectl-edit", "2026-11-24T14:10:00Z")]
+        )
+    ]
+    [item] = await k.list_configmap_metadata("shop")
+    assert item["metadata"]["name"] == "cfg"
+    assert "data" not in item
+    assert core.timeouts == [(5.0, 20.0)]
+
+
+async def test_a_refused_configmap_list_is_a_tool_error():
+    class Refusing(FakeCore):
+        def list_namespaced_config_map(self, namespace, **kwargs):
+            raise ApiException(status=403, reason="Forbidden")
+
+    k = Kube(Refusing(), FakeApps(), timeout=(5.0, 20.0))
+    with pytest.raises(ToolError, match="list_namespaced_config_map failed: 403"):
+        await k.list_configmap_metadata("shop")
+
+
+async def test_an_unreadable_configmap_list_is_a_framework_error():
+    class Garbled(FakeCore):
+        def list_namespaced_config_map(self, namespace, **kwargs):
+            return RawResponse(b"<html>")
+
+    k = Kube(Garbled(), FakeApps(), timeout=(5.0, 20.0))
+    with pytest.raises(FrameworkError, match="unexpected ConfigMap metadata list"):
+        await k.list_configmap_metadata("shop")
+
+
+async def test_lists_workloads_of_every_kind():
+    k, _, _ = make_kube(objects=[deployment("cart"), statefulset("redis"), daemonset("agent")])
+    listed = await k.list_workloads("shop")
+    assert [(kind, obj.metadata.name) for kind, obj in listed] == [
+        ("Deployment", "cart"),
+        ("StatefulSet", "redis"),
+        ("DaemonSet", "agent"),
+    ]
+
+
+async def test_lists_services_replicasets_and_ingresses():
+    networking = FakeNetworking(ingresses=["ing"])
+    core = FakeCore(services=["svc"])
+    apps = FakeApps(replicasets=[replicaset("cart-5d4f7b8c9", "cart")])
+    k = Kube(core, apps, networking, timeout=(5.0, 20.0))
+    assert await k.list_services("shop") == ["svc"]
+    assert await k.list_ingresses("shop") == ["ing"]
+    assert [rs.metadata.name for rs in await k.list_replicasets("shop")] == ["cart-5d4f7b8c9"]
+    assert networking.timeouts == [(5.0, 20.0)]
+
+
+async def test_ingresses_need_the_networking_api():
+    k, _, _ = make_kube()
+    with pytest.raises(FrameworkError, match="networking"):
+        await k.list_ingresses("shop")
+
+
+async def test_a_full_configmap_list_is_refused_rather_than_read():
+    # An API server that ignored the metadata-only Accept header would send every ConfigMap's data.
+    class Full(FakeCore):
+        def list_namespaced_config_map(self, namespace, **kwargs):
+            body = {"kind": "ConfigMapList", "items": [{"metadata": {"name": "c"}, "data": {"k": "v"}}]}
+            return RawResponse(json.dumps(body).encode())
+
+    k = Kube(Full(), FakeApps(), timeout=(5.0, 20.0))
+    with pytest.raises(FrameworkError, match="unexpected ConfigMap metadata list"):
+        await k.list_configmap_metadata("shop")

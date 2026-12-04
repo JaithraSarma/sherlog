@@ -4,7 +4,7 @@ Every tool is read-only by construction: handlers only list and read, and no wri
 """
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
@@ -26,6 +26,9 @@ class ToolContext:
     kube: Kube | None = None
     triage_llm: "LLMSession | None" = None
     clock: Clock = utc_now
+    # Namespace dependency graphs by namespace, with their expiry (dependency_graph's 60 s cache). Shared by
+    # every gateway on this context: a graph holds only object names and edges, never values.
+    graph_cache: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -43,7 +46,7 @@ class Tool:
 def build_registry(settings: Settings) -> dict[str, Tool]:
     """Every tool, by name."""
     # Imported here because tool modules import `Tool`/`ToolContext` from this module.
-    from sherlog.tools import kube_describe, kube_events, loki, prom
+    from sherlog.tools import dependency_graph, deploy_timeline, kube_describe, kube_events, loki, prom
 
     tools = [
         Tool(
@@ -59,6 +62,21 @@ def build_registry(settings: Settings) -> dict[str, Tool]:
             args_model=kube_describe.KubeDescribeArgs,
             handler=kube_describe.handle,
             digest=kube_describe.digest,
+        ),
+        Tool(
+            name="dependency_graph",
+            description=dependency_graph.DESCRIPTION,
+            args_model=dependency_graph.DependencyGraphArgs,
+            handler=dependency_graph.handle,
+            digest=dependency_graph.digest,
+            cacheable_s=60,
+        ),
+        Tool(
+            name="deploy_timeline",
+            description=deploy_timeline.DESCRIPTION,
+            args_model=deploy_timeline.DeployTimelineArgs,
+            handler=deploy_timeline.handle,
+            digest=deploy_timeline.digest,
         ),
         Tool(
             name="prom_query",

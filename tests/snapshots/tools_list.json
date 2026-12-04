@@ -1,7 +1,106 @@
 {
-  "estimated_tokens": 1459,
+  "estimated_tokens": 2177,
   "spec_revision": "2025-11-25",
   "tools": [
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "A workload's direct dependencies within its namespace: upstream (Services and workloads it calls, found from env vars naming a Service, and its owners) and downstream (Services selecting its pods, Ingresses routing to it, workloads calling it). Each edge says how it was found. Env values are never returned.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "namespace": {
+            "description": "Namespace of the workload.",
+            "maxLength": 63,
+            "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$",
+            "title": "Namespace",
+            "type": "string"
+          },
+          "workload": {
+            "description": "Deployment, StatefulSet or DaemonSet name.",
+            "maxLength": 253,
+            "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)*$",
+            "title": "Workload",
+            "type": "string"
+          }
+        },
+        "required": [
+          "namespace",
+          "workload"
+        ],
+        "title": "DependencyGraphArgs",
+        "type": "object"
+      },
+      "name": "dependency_graph"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Changes in a namespace over the last `lookback_hours` (default 24): rollouts (ReplicaSet revisions, with image and resource diffs), ConfigMap edits, HPA rescales, scale changes, node events and GitHub deployments, ranked by likelihood of causing the incident: score = 0.4 proximity to `alert_start` + 0.3 blast radius (same workload, direct dependency, same namespace) + 0.3 whether the failing pods run only the new revision. Top 10. Secret changes are not visible.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "alert_start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "When the alert started (default now); later changes get no proximity.",
+            "title": "Alert Start"
+          },
+          "lookback_hours": {
+            "default": 24,
+            "description": "How far back to look for changes.",
+            "maximum": 72,
+            "minimum": 1,
+            "title": "Lookback Hours",
+            "type": "integer"
+          },
+          "namespace": {
+            "description": "Namespace to read changes from.",
+            "maxLength": 63,
+            "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$",
+            "title": "Namespace",
+            "type": "string"
+          },
+          "workload": {
+            "anyOf": [
+              {
+                "maxLength": 253,
+                "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The failing Deployment, StatefulSet or DaemonSet, for blast radius and revision faults.",
+            "title": "Workload"
+          }
+        },
+        "required": [
+          "namespace"
+        ],
+        "title": "DeployTimelineArgs",
+        "type": "object"
+      },
+      "name": "deploy_timeline"
+    },
     {
       "annotations": {
         "destructiveHint": false,

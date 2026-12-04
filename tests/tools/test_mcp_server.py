@@ -80,7 +80,14 @@ async def test_lists_tools(setup):
     async with Client(server, mode="legacy") as client:
         listed = await client.list_tools()
     by_name = {t.name: t for t in listed.tools}
-    assert sorted(by_name) == ["kube_describe", "kube_events", "loki_query", "prom_query"]
+    assert sorted(by_name) == [
+        "dependency_graph",
+        "deploy_timeline",
+        "kube_describe",
+        "kube_events",
+        "loki_query",
+        "prom_query",
+    ]
     assert by_name["kube_events"].input_schema["required"] == ["namespace"]
 
 
@@ -137,7 +144,14 @@ def test_default_gateway_records_in_memory_with_every_registered_tool(monkeypatc
         classmethod(lambda cls, settings: cls(FakeCore(), FakeApps(), timeout=(5.0, 20.0))),
     )
     gateway, tools = mcp_server.default_gateway(Settings(_env_file=None))
-    assert set(tools) == {"kube_events", "kube_describe", "prom_query", "loki_query"}
+    assert set(tools) == {
+        "dependency_graph",
+        "deploy_timeline",
+        "kube_describe",
+        "kube_events",
+        "loki_query",
+        "prom_query",
+    }
     assert isinstance(gateway.recorder, MemoryRecorder)
     assert gateway.recorder.max_records == 1000
     assert gateway.investigation_id.startswith("mcp-")

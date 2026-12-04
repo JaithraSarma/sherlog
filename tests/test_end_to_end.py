@@ -97,6 +97,7 @@ async def test_webhook_to_slack(pg_pool):
         ("kube_events", 1, False),
         ("kube_describe", 2, False),
         ("loki_query", 3, False),
+        ("deploy_timeline", 4, False),
     ]
     assert body["tool_steps"][0]["args"] == {
         "namespace": "boutique",

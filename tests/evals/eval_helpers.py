@@ -80,6 +80,31 @@ _WINDOW = {
     "lines_cut": 0,
     "truncated": False,
 }
+TIMELINE: dict[str, Any] = {
+    "namespace": "shop",
+    "workload": "cart",
+    "lookback_hours": 24,
+    "alert_start": "2026-12-01T11:55:00+00:00",
+    "failing_pods": 1,
+    "total": 1,
+    "truncated": False,
+    "skipped": [],
+    "changes": [
+        {
+            "id": "rollout:cart-5d4f7b8c9",
+            "kind": "rollout",
+            "at": "2026-12-01T11:40:00+00:00",
+            "resource": "deployment/cart",
+            "summary": "deployment/cart revision 4: image cart:v1 -> cart:v1.1",
+            "relation": "same_workload",
+            "revision": "4",
+            "image_from": "cart:v1",
+            "image_to": "cart:v1.1",
+            "score": 0.984,
+            "components": {"proximity": 0.96, "blast_radius": 1.0, "new_revision": 1.0},
+        }
+    ],
+}
 LOGS: dict[str, Any] = {
     "namespace": "shop",
     "workload": "cart",
@@ -125,6 +150,16 @@ def scenario_dict(**overrides: Any) -> dict[str, Any]:
                 "tool": "loki_query",
                 "args": {"namespace": "shop", "workload": "cart", "window": "15m", "compare_baseline": True},
                 "response": LOGS,
+            },
+            {
+                "tool": "deploy_timeline",
+                "args": {
+                    "namespace": "shop",
+                    "workload": "cart",
+                    "lookback_hours": 24,
+                    "alert_start": "2026-12-01T11:55:00Z",
+                },
+                "response": TIMELINE,
             },
         ],
     }

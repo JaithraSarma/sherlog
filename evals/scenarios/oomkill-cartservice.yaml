@@ -5,9 +5,9 @@
 # container's termination reason, which kube_describe shows (lastState OOMKilled, exit 137, on the new
 # revision's pod only). The logs show only the new pod's startup lines repeating; the kernel kill is not logged.
 #
-# Fixtures were produced by running the real kube_events, kube_describe and loki_query handlers (no triage
-# model) over hand-written events, objects and log lines modelled on Online Boutique v0.10.2 on kind; they are
-# not a recording from a live cluster.
+# Fixtures were produced by running the real kube_events, kube_describe, loki_query and deploy_timeline
+# handlers (no triage model) over hand-written events, objects and log lines modelled on Online Boutique
+# v0.10.2 on kind; they are not a recording from a live cluster.
 id: oomkill-cartservice
 title: cartservice OOMKilled after a rollout lowered its memory limit
 synthetic: true
@@ -299,3 +299,33 @@ fixtures:
         anomaly: true
         summary: new template, 3 lines
         labelled_by: heuristic
+  - tool: deploy_timeline
+    args:
+      namespace: boutique
+      workload: cartservice
+      lookback_hours: 24
+      alert_start: '2026-11-24T14:35:00Z'
+    response:
+      namespace: boutique
+      workload: cartservice
+      lookback_hours: 24
+      alert_start: '2026-11-24T14:35:00+00:00'
+      failing_pods: 1
+      total: 1
+      truncated: false
+      skipped: []
+      changes:
+      - id: rollout:cartservice-6f8d9c7b54
+        kind: rollout
+        at: '2026-11-24T14:20:04+00:00'
+        resource: deployment/cartservice
+        summary: 'deployment/cartservice revision 2: limits memory 128Mi -> 32Mi; requests memory 64Mi -> 32Mi'
+        relation: same_workload
+        revision: '2'
+        image_from: null
+        image_to: null
+        score: 0.984
+        components:
+          proximity: 0.96
+          blast_radius: 1.0
+          new_revision: 1.0

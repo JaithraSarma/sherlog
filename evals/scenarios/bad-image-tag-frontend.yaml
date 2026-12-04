@@ -4,9 +4,9 @@
 # The new pod waits in ImagePullBackOff; the old pod keeps logging the same requests as a day earlier, so the log
 # diff is empty.
 #
-# Fixtures were produced by running the real kube_events, kube_describe and loki_query handlers (no triage
-# model) over hand-written events, objects and log lines modelled on Online Boutique v0.10.2 on kind; they are
-# not a recording from a live cluster.
+# Fixtures were produced by running the real kube_events, kube_describe, loki_query and deploy_timeline
+# handlers (no triage model) over hand-written events, objects and log lines modelled on Online Boutique
+# v0.10.2 on kind; they are not a recording from a live cluster.
 id: bad-image-tag-frontend
 title: frontend rollout to an image tag that does not exist
 synthetic: true
@@ -229,3 +229,33 @@ fixtures:
       templates_total: 0
       truncated: false
       templates: []
+  - tool: deploy_timeline
+    args:
+      namespace: boutique
+      workload: frontend
+      lookback_hours: 24
+      alert_start: '2026-11-25T09:42:00Z'
+    response:
+      namespace: boutique
+      workload: frontend
+      lookback_hours: 24
+      alert_start: '2026-11-25T09:42:00+00:00'
+      failing_pods: 1
+      total: 1
+      truncated: false
+      skipped: []
+      changes:
+      - id: rollout:frontend-7d9f8c6b5d
+        kind: rollout
+        at: '2026-11-25T09:26:41+00:00'
+        resource: deployment/frontend
+        summary: 'deployment/frontend revision 2: image frontend:v0.10.2 -> frontend:v0.10.22'
+        relation: same_workload
+        revision: '2'
+        image_from: us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.2
+        image_to: us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.22
+        score: 0.984
+        components:
+          proximity: 0.959
+          blast_radius: 1.0
+          new_revision: 1.0

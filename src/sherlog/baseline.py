@@ -4,8 +4,9 @@ scenario.
 
 Rules read only fields the tools compute or validate: event reason, object and message as Kubernetes wrote
 them; container states from kube_describe; a log template's code-classified `signal`, `is_new`, `vanished`
-and `rate_change`; metric statistics. Never what a model wrote: a log record's severity, anomaly flag and
-summary come from the triage model and are ignored here. Rules are tried in `RULES` order and the first rule
+and `rate_change`; metric statistics; deploy_timeline's ranked changes (kind, resource, relation, score).
+Never what a model wrote: a log record's severity, anomaly flag and summary come from the triage model and
+are ignored here. Rules are tried in `RULES` order and the first rule
 matching anything wins, so a crash loop's BackOff cannot hide the OOM kill, missing secret or DNS failure
 that explains it.
 
@@ -13,6 +14,10 @@ A container's last termination counts only while it is current (the container is
 or recent (finished within the sweep's hour): a pod OOM-killed days ago and healthy since is history. An
 OOMKilled reason is memory; a bare exit code 137 is SIGKILL, which is memory unless the events show the
 kubelet killing the container for a failed liveness probe, in which case it is the probe.
+
+The culprit is change-aware: with a deploy_timeline result, it is the top-ranked change's object when that
+change scores at least `CHANGE_SCORE`, and none otherwise (no change explains the incident well enough to
+blame one). Without a timeline (the call failed), a rule names the object its own evidence points at.
 """
 
 import re
@@ -41,6 +46,10 @@ _SECRET_WORDING = re.compile(r'^secret "|\bin Secret |\bSecret "[^"]*" not found
 _RECENT = timedelta(hours=1)
 _CPU_THROTTLED = 0.5
 _UNKNOWN_CONFIDENCE = 0.1
+# The score at which a ranked change counts as a recent change worth blaming. With a neutral revision
+# signal that is within ~42 h of the alert for the workload itself or a ConfigMap it reads, ~8 h for a
+# direct dependency and ~3 h for anything else in the namespace.
+CHANGE_SCORE = 0.5
 _OBSERVED_MAX = 280
 
 
@@ -56,6 +65,8 @@ class Context:
     results: Results
     # The investigation's time, to judge how recent a container's last termination is.
     now: datetime
+    # deploy_timeline's ranked changes, best first; None when no timeline result is usable.
+    changes: list[dict[str, Any]] | None = None
 
 
 Matcher = Callable[[ToolResult, Context], Match | None]
@@ -196,21 +207,6 @@ def _image_waiting(s: State, _: Context) -> str | None:
     return f"waiting {s['waiting_reason']}" if s["waiting_reason"] in _IMAGE_WAITING else None
 
 
-def _workload_changing(results: Results) -> bool:
-    """Whether a described workload is mid-rollout or runs pods of more than one revision: the only
-    evidence of a change to it the baseline has until a change-history tool exists."""
-    for result in results:
-        data = _data(result, "kube_describe")
-        if data is None:
-            continue
-        replicas = data["replicas"] or {}
-        if replicas.get("updated") is not None and replicas.get("updated") != replicas.get("desired"):
-            return True
-        if len({p["revision_hash"] for p in data["pods"]}) > 1:
-            return True
-    return False
-
-
 # loki_query
 
 Record = dict[str, Any]
@@ -223,12 +219,12 @@ def _rising(t: Record) -> bool:
     return t["is_new"] or (t["rate_change"] is not None and t["rate_change"] >= RATE_FACTOR)
 
 
-def _on_templates(pred: Callable[[Record, Results], bool]) -> Matcher:
+def _on_templates(pred: Callable[[Record, Context], bool]) -> Matcher:
     def match(result: ToolResult, ctx: Context) -> Match | None:
         data = _data(result, "loki_query")
         if data is None:
             return None
-        record = next((t for t in data["templates"] if pred(t, ctx.results)), None)
+        record = next((t for t in data["templates"] if pred(t, ctx)), None)
         if record is None:
             return None
         change = "new" if record["is_new"] else f"rate x{record['rate_change']:.1f}"
@@ -242,13 +238,57 @@ def _on_templates(pred: Callable[[Record, Results], bool]) -> Matcher:
     return match
 
 
-def _signal(signal: Signal) -> Callable[[Record, Results], bool]:
+def _signal(signal: Signal) -> Callable[[Record, Context], bool]:
     return lambda t, _: t["signal"] == signal and _rising(t)
 
 
-def _upstream(t: Record, results: Results) -> bool:
-    # A dependency refusing connections with no change to this workload points away from it.
-    return t["signal"] == Signal.CONN_REFUSED and t["is_new"] and not _workload_changing(results)
+def _no_recent_change(ctx: Context) -> bool:
+    """Whether the timeline shows no change likely enough to be the cause. Without a timeline there is no
+    evidence either way, which is not the same as no change."""
+    if ctx.changes is None:
+        return False
+    return not ctx.changes or ctx.changes[0]["score"] < CHANGE_SCORE
+
+
+def _upstream(t: Record, ctx: Context) -> bool:
+    # A dependency refusing connections with no recent change here points away from this workload.
+    return t["signal"] == Signal.CONN_REFUSED and t["is_new"] and _no_recent_change(ctx)
+
+
+# deploy_timeline
+
+
+def _timeline(results: Results) -> list[dict[str, Any]] | None:
+    data = next((d for r in results if (d := _data(r, "deploy_timeline")) is not None), None)
+    return list(data["changes"]) if data is not None else None
+
+
+def _app_crash_event(e: Event, _: Context | None = None) -> bool:
+    return e["reason"] == "BackOff" and not e["message"].startswith(_PULL_BACKOFF)
+
+
+def _changed_config(result: ToolResult, ctx: Context) -> Match | None:
+    """A recent change to a ConfigMap the failing workload mounts or reads, while its containers crash."""
+    data = _data(result, "deploy_timeline")
+    if data is None:
+        return None
+    change = next(
+        (
+            c
+            for c in data["changes"]
+            if c["kind"] == "configmap" and c["relation"] == "same_workload" and c["score"] >= CHANGE_SCORE
+        ),
+        None,
+    )
+    crash = next((e for r in ctx.results for e in _events(r) if _app_crash_event(e)), None)
+    if change is None or crash is None:
+        return None
+    observed = (
+        f"deploy_timeline: {change['resource']} changed at {change['at']} score={change['score']:.2f}, "
+        f"read by the workload whose {crash['object']} shows {crash['reason']}"
+    )
+    kind, _, name = change["resource"].partition("/")
+    return Match(observed, _as_culprit(kind, name))
 
 
 # prom_query
@@ -372,10 +412,18 @@ RULES: tuple[Rule, ...] = (
         "Wrong if the liveness probe passes when run against the container.",
         "Check the liveness probe's path, port, timeout and initial delay against the container's startup.",
     ),
+    # Before the bare crash loop it explains: a config change the crashing pods read.
+    Rule(
+        Category.CONFIG_ERROR,
+        0.6,
+        _changed_config,
+        "Wrong if the containers crash the same way with the ConfigMap's previous contents.",
+        "Diff the ConfigMap against its previous version and roll the change back or fix it.",
+    ),
     Rule(
         Category.APP_CRASH,
         0.5,
-        _on_events(lambda e, _: e["reason"] == "BackOff" and not e["message"].startswith(_PULL_BACKOFF)),
+        _on_events(_app_crash_event),
         "Wrong if the container's exits are caused by an OOM kill, a probe or a missing dependency.",
         "Read the crashing container's previous logs and exit code, and compare with the latest rollout.",
     ),
@@ -422,15 +470,24 @@ def _matches(ctx: Context) -> Iterator[tuple[Rule, ToolResult, Match]]:
                 yield rule, result, found
 
 
+def _change_culprit(changes: list[dict[str, Any]]) -> str | None:
+    if not changes or changes[0]["score"] < CHANGE_SCORE:
+        return None
+    kind, _, name = changes[0]["resource"].partition("/")
+    return _as_culprit(kind, name)
+
+
 def diagnose(results: Results, ledger: FindingsLedger) -> Verdict:
     """The first rule matching anything in `results`, as a verdict citing a finding added to `ledger`. The
     ledger's clock is the investigation's time, against which container terminations are judged recent."""
     if not results:
         raise ValueError("the baseline needs at least one tool result")
-    first = next(_matches(Context(results, ledger.now())), None)
+    changes = _timeline(results)
+    first = next(_matches(Context(results, ledger.now(), changes)), None)
     if first is None:
         return _unknown(results, ledger)
     rule, result, found = first
+    culprit = found.culprit if changes is None else _change_culprit(changes)
     # Capped so the longest valid object name still fits a finding's claim.
     observed = found.observed[:_OBSERVED_MAX]
     finding = ledger.add(observed, result.ref)
@@ -440,7 +497,7 @@ def diagnose(results: Results, ledger: FindingsLedger) -> Verdict:
         confidence=rule.confidence,
         evidence_ids=[finding.id],
         falsifier=rule.falsifier,
-        culprit=found.culprit,
+        culprit=culprit,
         summary=f"Rules baseline: {rule.category} ({detail}).",
         recommendation=rule.recommendation,
         source="baseline",

@@ -1,5 +1,6 @@
 """A fake of the two kubernetes client APIs that `Kube` uses, built from real client model objects."""
 
+import json
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -115,11 +116,44 @@ def event(
     )
 
 
+PARTIAL_METADATA = "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1"
+
+
+@dataclass
+class RawResponse:
+    """What the client returns with `_preload_content=False`: the urllib3 response, body unread."""
+
+    data: bytes
+
+
+def configmap_metadata(
+    name: str, *, created: str, managed: list[tuple[str, str]] = (), namespace: str = "shop"
+) -> dict[str, Any]:
+    """A ConfigMap as the API returns it in a PartialObjectMetadataList: metadata only, no data."""
+    return {
+        "kind": "PartialObjectMetadata",
+        "apiVersion": "meta.k8s.io/v1",
+        "metadata": {
+            "name": name,
+            "namespace": namespace,
+            "creationTimestamp": created,
+            "managedFields": [
+                {"manager": manager, "operation": "Update", "time": at} for manager, at in managed
+            ],
+        },
+    }
+
+
 # Every method requires `_request_timeout`: a call without a timeout could hang an investigation forever.
 @dataclass
 class FakeCore:
     events: list[CoreV1Event] = field(default_factory=list)
     pods: list[V1Pod] = field(default_factory=list)
+    services: list[Any] = field(default_factory=list)
+    configmaps: list[dict[str, Any]] = field(default_factory=list)
+    # Events of other namespaces (node events live in `default`); `events` answers for any other namespace.
+    events_in: dict[str, list[CoreV1Event]] = field(default_factory=dict)
+    errors_in: dict[str, Exception] = field(default_factory=dict)
     error: Exception | None = None
     selectors: list[str | None] = field(default_factory=list)
     timeouts: list[Any] = field(default_factory=list)
@@ -128,7 +162,23 @@ class FakeCore:
         self.timeouts.append(_request_timeout)
         if self.error is not None:
             raise self.error
-        return Items(self.events)
+        if namespace in self.errors_in:
+            raise self.errors_in[namespace]
+        return Items(self.events_in.get(namespace, self.events))
+
+    def list_namespaced_service(self, namespace: str, *, _request_timeout: Any) -> Items:
+        self.timeouts.append(_request_timeout)
+        return Items(self.services)
+
+    def list_namespaced_config_map(
+        self, namespace: str, *, _preload_content: bool, _headers: dict[str, str], _request_timeout: Any
+    ) -> RawResponse:
+        # Only the metadata-only form is served: a full list would carry every ConfigMap's data.
+        assert _preload_content is False
+        assert _headers == {"Accept": PARTIAL_METADATA}
+        self.timeouts.append(_request_timeout)
+        body = {"kind": "PartialObjectMetadataList", "apiVersion": "meta.k8s.io/v1", "items": self.configmaps}
+        return RawResponse(json.dumps(body).encode())
 
     def list_namespaced_pod(
         self, namespace: str, label_selector: str | None = None, *, _request_timeout: Any
@@ -178,3 +228,26 @@ class FakeApps:
     ) -> Items:
         self.timeouts.append(_request_timeout)
         return Items(self.replicasets)
+
+    def _list(self, kind: str, timeout: Any) -> Items:
+        self.timeouts.append(timeout)
+        return Items([obj for (k, _), obj in sorted(self.objects.items()) if k == kind])
+
+    def list_namespaced_deployment(self, namespace: str, *, _request_timeout: Any) -> Items:
+        return self._list("Deployment", _request_timeout)
+
+    def list_namespaced_stateful_set(self, namespace: str, *, _request_timeout: Any) -> Items:
+        return self._list("StatefulSet", _request_timeout)
+
+    def list_namespaced_daemon_set(self, namespace: str, *, _request_timeout: Any) -> Items:
+        return self._list("DaemonSet", _request_timeout)
+
+
+@dataclass
+class FakeNetworking:
+    ingresses: list[Any] = field(default_factory=list)
+    timeouts: list[Any] = field(default_factory=list)
+
+    def list_namespaced_ingress(self, namespace: str, *, _request_timeout: Any) -> Items:
+        self.timeouts.append(_request_timeout)
+        return Items(self.ingresses)

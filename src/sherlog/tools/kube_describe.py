@@ -36,10 +36,10 @@ _STATUSES = frozenset({"True", "False", "Unknown"})
 _IDENT = re.compile(r"[A-Z][A-Za-z0-9]{0,63}")
 _REVISION = re.compile(r"[0-9]{1,10}")
 _LABEL_VALUE = re.compile(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?")
-_IMAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}")
+IMAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,127}")
 _RESOURCE_NAME = re.compile(r"[a-z0-9][a-z0-9./-]{0,62}")
-_QUANTITY = re.compile(r"[0-9]+(?:\.[0-9]+)?(?:[eE][0-9]+|[a-zA-Z]{1,2})?")
+QUANTITY = re.compile(r"[0-9]+(?:\.[0-9]+)?(?:[eE][0-9]+|[a-zA-Z]{1,2})?")
 _REVISION_ANNOTATION = "deployment.kubernetes.io/revision"
 _DIGEST_PODS = 6
 
@@ -75,7 +75,7 @@ def _quantities(values: dict[str, Any] | None) -> dict[str, str]:
     return {
         key: str(value)
         for key, value in sorted((values or {}).items())
-        if _RESOURCE_NAME.fullmatch(key) and _QUANTITY.fullmatch(str(value))
+        if _RESOURCE_NAME.fullmatch(key) and QUANTITY.fullmatch(str(value))
     }
 
 
@@ -120,7 +120,7 @@ def _container(c: Any, init: bool) -> dict[str, Any]:
     return {
         "name": _name(c.name, _LABEL_VALUE, 63) or untrusted_field(c.name or "", _FIELD_MAX_CHARS),
         "init": init,
-        "image": _name(c.image, _IMAGE, 255) or untrusted_field(c.image or "", MESSAGE_MAX_CHARS),
+        "image": _name(c.image, IMAGE, 255) or untrusted_field(c.image or "", MESSAGE_MAX_CHARS),
         "requests": _quantities(resources.requests if resources else None),
         "limits": _quantities(resources.limits if resources else None),
         "probes": {
@@ -151,7 +151,8 @@ def _container_state(s: Any, init: bool) -> dict[str, Any]:
     }
 
 
-def _revision_hash(labels: dict[str, str] | None) -> str | None:
+def revision_hash_of(labels: dict[str, str] | None) -> str | None:
+    """The pod template hash (Deployments) or controller revision hash in `labels`, when well-formed."""
     labels = labels or {}
     template_hash = _name(labels.get("pod-template-hash"), TEMPLATE_HASH)
     return template_hash or _name(labels.get("controller-revision-hash"), _LABEL_VALUE, 63)
@@ -174,7 +175,7 @@ def _pod(p: Any) -> dict[str, Any]:
     return {
         "name": p.metadata.name,
         "phase": phase,
-        "revision_hash": _revision_hash(p.metadata.labels),
+        "revision_hash": revision_hash_of(p.metadata.labels),
         "node": _name(p.spec.node_name if p.spec else None),
         "ready": ready,
         "restarts": sum(s["restarts"] for s in states),
@@ -194,14 +195,15 @@ def _conditions(conditions: list[Any] | None) -> list[dict[str, Any]]:
     ]
 
 
-def _annotation_revision(obj: Any) -> str | None:
+def annotation_revision(obj: Any) -> str | None:
+    """A ReplicaSet's or Deployment's `deployment.kubernetes.io/revision`, when it is a number."""
     # Read in code and held to digits; the annotation itself, like every other, is never returned.
     value = (obj.metadata.annotations or {}).get(_REVISION_ANNOTATION)
     return value if value and _REVISION.fullmatch(value) else None
 
 
 def _current_replicaset(replicasets: list[Any]) -> Any | None:
-    numbered = [(int(r), rs) for rs in replicasets if (r := _annotation_revision(rs)) is not None]
+    numbered = [(int(r), rs) for rs in replicasets if (r := annotation_revision(rs)) is not None]
     return max(numbered, key=lambda pair: pair[0])[1] if numbered else None
 
 
@@ -230,7 +232,7 @@ def _revision(kind: str, obj: Any, replicasets: list[Any]) -> tuple[str | None, 
         current = _current_replicaset(replicasets)
         if current is None:
             return None, None
-        return _annotation_revision(current), _revision_hash(current.metadata.labels)
+        return annotation_revision(current), revision_hash_of(current.metadata.labels)
     if kind == "StatefulSet" and obj.status is not None:
         return None, _name(obj.status.update_revision, _LABEL_VALUE, 63)
     # A DaemonSet's current hash lives on a ControllerRevision, which is not worth an extra read: its pods
@@ -249,7 +251,7 @@ async def handle(args: KubeDescribeArgs, ctx: "ToolContext") -> dict[str, Any]:
     if args.kind == "Pod":
         pod = await ctx.kube.read_pod(args.namespace, args.name)
         kind, replicas, conditions = "Pod", None, _conditions(pod.status.conditions if pod.status else None)
-        revision, template_hash = None, _revision_hash(pod.metadata.labels)
+        revision, template_hash = None, revision_hash_of(pod.metadata.labels)
         spec, pods = pod.spec, [pod]
     else:
         kind, obj = await ctx.kube.read_workload(args.namespace, args.name, args.kind)

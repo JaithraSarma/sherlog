@@ -38,7 +38,7 @@ async def test_baseline_arm_on_committed_scenarios():
     assert image.verdict.culprit == "deployment/frontend"
     assert image.score.overall == pytest.approx(1.0)
     assert (image.score.evidence_precision, image.score.evidence_recall) == (1.0, 1.0)
-    assert (image.tool_calls, image.llm_calls, image.total_tokens) == (3, 0, 0)
+    assert (image.tool_calls, image.llm_calls, image.total_tokens) == (4, 0, 0)
     assert (image.cassette_wildcard_hits, image.cassette_misses) == (0, 0)
     assert (image.provider, image.model) == (None, None)
 
@@ -50,6 +50,18 @@ async def test_baseline_arm_on_committed_scenarios():
     # The verdict cites the describe result only, so the expected kube_events evidence is not recalled.
     assert (oom.score.evidence_precision, oom.score.evidence_recall) == (1.0, 0.5)
     assert (oom.cassette_wildcard_hits, oom.cassette_misses) == (0, 0)
+
+    # Only the timeline ties the crash loop to the ConfigMap edit; without it this was an app crash.
+    config = await run_scenario(by_id["bad-configmap-checkout"], 0, "baseline", settings=SETTINGS)
+    assert config.verdict.primary_category == Category.CONFIG_ERROR
+    assert config.verdict.culprit == "configmap/checkout-config"
+    assert config.score.overall == pytest.approx(1.0)
+
+    # Refused connections and no change scoring 0.5: upstream, and no stale deploy blamed.
+    redis = await run_scenario(by_id["upstream-redis-down"], 0, "baseline", settings=SETTINGS)
+    assert redis.verdict.primary_category == Category.UPSTREAM_DEPENDENCY
+    assert redis.verdict.culprit is None
+    assert redis.score.overall == pytest.approx(1.0)
 
 
 async def test_eval_mode_is_deterministic_per_scenario_and_run():
@@ -74,7 +86,7 @@ async def test_cassette_misses_are_counted():
 
     raw["fixtures"] = raw["fixtures"][:1]
     result = await run_scenario(Scenario.model_validate(raw), 0, "baseline", settings=SETTINGS)
-    assert result.cassette_misses == 3
+    assert result.cassette_misses == 4
     assert result.verdict.primary_category == Category.UNKNOWN
 
 

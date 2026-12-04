@@ -129,8 +129,9 @@ async def test_baseline_run_completes_records_tools_and_posts_to_slack(pg_pool):
     assert await w.run_once()
 
     done = await row(pg_pool)
-    # The cassette holds only events: describe and logs come back as tool errors, which the run survives.
-    assert done["state"] == "done" and done["stopped_by"] == "baseline" and done["tool_calls"] == 3
+    # The cassette holds only events: describe, logs and the timeline come back as tool errors, which the run
+    # survives; without a timeline the rule's own culprit stands.
+    assert done["state"] == "done" and done["stopped_by"] == "baseline" and done["tool_calls"] == 4
     assert done["verdict"]["primary_category"] == "memory-limit"
     assert done["verdict"]["culprit"] == "pod/cart-6f8d9c7b54-q7xkz"
     assert done["ledger"]["findings"][0]["evidence_ref"] == "tool_call://kube_events/1"
@@ -141,6 +142,7 @@ async def test_baseline_run_completes_records_tools_and_posts_to_slack(pg_pool):
             {"investigation_id": str(queued.id), "attempt": 1, "step": 1, "tool": "kube_events"},
             {"investigation_id": str(queued.id), "attempt": 1, "step": 2, "tool": "kube_describe"},
             {"investigation_id": str(queued.id), "attempt": 1, "step": 3, "tool": "loki_query"},
+            {"investigation_id": str(queued.id), "attempt": 1, "step": 4, "tool": "deploy_timeline"},
         ]
     assert route.call_count == 1
     posted = route.calls.last.request.content.decode()

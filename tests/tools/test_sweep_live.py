@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import respx
-from fake_kube import FakeApps, FakeCore, deployment
+from fake_kube import FakeApps, FakeCore, FakeNetworking, deployment
 from kubernetes.client import V1Container, V1PodSpec
 
 from sherlog.baseline import diagnose
@@ -47,7 +47,9 @@ async def test_worker_baseline_sweep_reads_logs_without_a_triage_model():
     settings = Settings(_env_file=None, loki_url=LOKI)
     cart = deployment("cart")
     cart.spec.template.spec = V1PodSpec(containers=[V1Container(name="server", image="cart:v1")])
-    kube = Kube(FakeCore(), FakeApps(objects={("Deployment", "cart"): cart}), timeout=(5.0, 20.0))
+    kube = Kube(
+        FakeCore(), FakeApps(objects={("Deployment", "cart"): cart}), FakeNetworking(), timeout=(5.0, 20.0)
+    )
     job = Job(id=uuid.uuid4(), lease_id=uuid.uuid4(), attempts=1, max_attempts=3, alerts=[], checkpoint=None)
     gateway = live_gateway_factory(settings, kube)(job, MemoryRecorder(), 1)
     assert gateway.ctx is not None and gateway.ctx.triage_llm is None
@@ -66,7 +68,9 @@ async def test_worker_baseline_sweep_reads_logs_without_a_triage_model():
         ("kube_events", False),
         ("kube_describe", False),
         ("loki_query", False),
+        ("deploy_timeline", False),
     ]
+    assert results[3].data["changes"] == []
     templates = results[2].data["templates"]
     assert templates and {t["labelled_by"] for t in templates} == {"heuristic"}
     verdict = diagnose(results, FindingsLedger())

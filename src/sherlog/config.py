@@ -6,9 +6,9 @@ Secrets are mounted as files and env vars leak into `kubectl describe` and crash
 
 import os
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, Field, PrivateAttr, SecretStr, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, SecretStr, StringConstraints, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 SECRET_FIELDS = (
@@ -171,7 +171,10 @@ class Settings(BaseSettings):
 
     github_token: SecretStr | None = None
     github_token_file: Path | None = None
-    github_repos: list[str] = []
+    # `owner/name`, held to GitHub's grammar because each goes into an API path.
+    github_repos: list[
+        Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$")]
+    ] = []
 
     memory_enabled: bool = False
     cf_account_id: str | None = None

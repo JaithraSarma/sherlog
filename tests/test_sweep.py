@@ -67,7 +67,20 @@ LOGS = {
 }
 
 
-async def test_sweep_fetches_events_status_and_logs_for_the_alert_workload():
+TIMELINE = {
+    "namespace": "shop",
+    "workload": "cart",
+    "lookback_hours": 24,
+    "alert_start": "2026-12-01T11:50:00+00:00",
+    "failing_pods": 0,
+    "total": 0,
+    "truncated": False,
+    "skipped": [],
+    "changes": [],
+}
+
+
+async def test_sweep_fetches_events_status_logs_and_changes_for_the_alert_workload():
     gateway, recorder = make_gateway(
         [
             {
@@ -85,6 +98,16 @@ async def test_sweep_fetches_events_status_and_logs_for_the_alert_workload():
                 "args": {"namespace": "shop", "workload": "cart", "window": "15m", "compare_baseline": True},
                 "response": LOGS,
             },
+            {
+                "tool": "deploy_timeline",
+                "args": {
+                    "namespace": "shop",
+                    "workload": "cart",
+                    "lookback_hours": 24,
+                    "alert_start": "2026-12-01T11:50:00Z",
+                },
+                "response": TIMELINE,
+            },
         ]
     )
     results = await first_sweep(gateway, alert({"namespace": "shop", "pod": "cart-5d4f7b8c9-x2kqz"}))
@@ -92,6 +115,7 @@ async def test_sweep_fetches_events_status_and_logs_for_the_alert_workload():
         ("kube_events", 1, False),
         ("kube_describe", 2, False),
         ("loki_query", 3, False),
+        ("deploy_timeline", 4, False),
     ]
     assert recorder.records[0].args == {"namespace": "shop", "workload": "cart", "since_minutes": 60}
 
@@ -104,15 +128,36 @@ async def test_a_failing_sweep_call_does_not_stop_the_others():
         ("kube_events", True),
         ("kube_describe", True),
         ("loki_query", False),
+        ("deploy_timeline", True),
     ]
 
 
-async def test_sweep_without_workload_looks_at_the_whole_namespace_events_only():
+async def test_sweep_without_workload_looks_at_the_whole_namespace_events_and_changes():
     # No workload means no describe target, and logs are never read with a bare namespace selector.
-    gateway, recorder = make_gateway([{"tool": "kube_events", "args": "*", "response": EVENTS}])
+    gateway, recorder = make_gateway(
+        [
+            {"tool": "kube_events", "args": "*", "response": EVENTS},
+            {"tool": "deploy_timeline", "args": "*", "response": TIMELINE},
+        ]
+    )
     results = await first_sweep(gateway, alert({"namespace": "shop"}))
-    assert [r.tool for r in results] == ["kube_events"]
+    assert [r.tool for r in results] == ["kube_events", "deploy_timeline"]
     assert recorder.records[0].args == {"namespace": "shop", "workload": None, "since_minutes": 60}
+    assert recorder.records[1].args == {
+        "namespace": "shop",
+        "workload": None,
+        "lookback_hours": 24,
+        "alert_start": "2026-12-01T11:50:00Z",
+    }
+
+
+async def test_a_naive_alert_start_is_taken_as_utc():
+    gateway, recorder = make_gateway([{"tool": "kube_events", "args": "*", "response": EVENTS}])
+    naive = Alert.model_validate(
+        {"status": "firing", "labels": {"namespace": "shop"}, "startsAt": "2026-12-01T11:50:00"}
+    )
+    await first_sweep(gateway, naive)
+    assert recorder.records[1].args["alert_start"] == "2026-12-01T11:50:00Z"
 
 
 async def test_sweep_without_namespace_spends_no_tool_calls():

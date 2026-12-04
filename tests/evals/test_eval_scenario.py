@@ -10,11 +10,19 @@ from sherlog_evals.scenario import Scenario, load_scenario, select_scenarios
 
 def test_committed_scenarios_load_and_are_marked_synthetic():
     scenarios = select_scenarios(SCENARIO_DIR, "all")
-    assert [s.id for s in scenarios] == ["bad-image-tag-frontend", "oomkill-cartservice"]
+    assert [s.id for s in scenarios] == [
+        "bad-configmap-checkout",
+        "bad-image-tag-frontend",
+        "oomkill-cartservice",
+        "upstream-redis-down",
+    ]
     assert all(s.synthetic for s in scenarios)
     by_id = {s.id: s for s in scenarios}
     assert by_id["oomkill-cartservice"].expected.category == Category.MEMORY_LIMIT
     assert by_id["bad-image-tag-frontend"].expected.culprits == ["deployment/frontend"]
+    assert by_id["bad-configmap-checkout"].expected.culprits == ["configmap/checkout-config"]
+    # No change caused it, so no culprit is expected.
+    assert by_id["upstream-redis-down"].expected.culprits == []
 
 
 def test_scenario_fields_parse():
