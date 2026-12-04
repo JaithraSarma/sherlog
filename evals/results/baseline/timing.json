@@ -4,16 +4,16 @@
     {
       "scenario_id": "bad-image-tag-frontend",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.005816099997900892
+      "time_to_hypothesis_s": 0.01953359998879023
     },
     {
       "scenario_id": "oomkill-cartservice",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.004504099997575395
+      "time_to_hypothesis_s": 0.022425599992857315
     }
   ],
   "mean_time_to_hypothesis_s": {
-    "bad-image-tag-frontend": 0.005816099997900892,
-    "oomkill-cartservice": 0.004504099997575395
+    "bad-image-tag-frontend": 0.01953359998879023,
+    "oomkill-cartservice": 0.022425599992857315
   }
 }
