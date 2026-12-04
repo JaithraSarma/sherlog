@@ -42,3 +42,68 @@ async def test_negative_tokens_are_refused():
     budget, _ = make()
     with pytest.raises(ValueError, match="negative"):
         await budget.record(model="m", provider="groq", prompt_tokens=-1, completion_tokens=0)
+
+
+class Monotonic:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def investigation_budget(**overrides):
+    from sherlog.llm.budget import InvestigationBudget
+
+    fields = {
+        "max_tool_calls": 2,
+        "max_llm_calls": 2,
+        "max_tokens_per_investigation": 100,
+        "max_wall_clock_s": 60,
+    }
+    clock = Monotonic()
+    settings = Settings(_env_file=None, **(fields | overrides))
+    return InvestigationBudget(settings, clock=clock), clock
+
+
+def test_investigation_budget_counts_and_trips_each_limit():
+    from sherlog.errors import BudgetExceeded
+
+    budget, clock = investigation_budget()
+    for kind in ("tool_calls", "llm_calls", "tokens", "wall_clock"):
+        budget.check(kind)
+    budget.spend("tool_calls")
+    budget.spend("llm_calls")
+    budget.spend("tokens", 60)
+    clock.now += 30
+    assert budget.remaining() == {"tool_calls": 1, "llm_calls": 1, "tokens": 40, "wall_clock": 30.0}
+    budget.spend("tool_calls")
+    with pytest.raises(BudgetExceeded) as caught:
+        budget.check("tool_calls")
+    assert caught.value.limit == "tool_calls"
+    budget.check("llm_calls")
+    budget.spend("tokens", 40)
+    with pytest.raises(BudgetExceeded, match="tokens"):
+        budget.check("tokens")
+    clock.now += 30
+    with pytest.raises(BudgetExceeded, match="wall_clock"):
+        budget.check("wall_clock")
+
+
+def test_investigation_budget_remaining_never_goes_negative():
+    budget, clock = investigation_budget()
+    budget.spend("tokens", 500)
+    clock.now += 1000
+    remaining = budget.remaining()
+    assert remaining["tokens"] == 0
+    assert remaining["wall_clock"] == 0.0
+
+
+def test_investigation_budget_refuses_negative_spend_and_unknown_kinds():
+    budget, _ = investigation_budget()
+    with pytest.raises(ValueError, match="negative"):
+        budget.spend("tokens", -1)
+    with pytest.raises(ValueError, match="wall_clock"):
+        budget.spend("wall_clock", 1)
+    with pytest.raises(ValueError, match="unknown"):
+        budget.check("dollars")  # type: ignore[arg-type]

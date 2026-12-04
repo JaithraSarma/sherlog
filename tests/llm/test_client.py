@@ -1,0 +1,337 @@
+import json
+import logging
+from typing import Any
+
+import httpx2
+import pytest
+from fake_time import FakeTime
+from prometheus_client import REGISTRY
+
+from sherlog.config import ModelLimits, ProviderConfig, Settings
+from sherlog.errors import BudgetExceeded, CassetteDrift, LLMUnavailable, PromptTooLarge
+from sherlog.llm.budget import InvestigationBudget, MemoryDailyBudget
+from sherlog.llm.cassette import LLMCassette
+from sherlog.llm.client import LLMClient, estimate_tokens
+from sherlog.llm.limiter import RateLimiter
+
+GROQ = ProviderConfig(
+    name="groq",
+    base_url="https://groq.test/openai/v1",
+    reasoning_model="big",
+    triage_model="small",
+    supports_reasoning_effort=True,
+)
+LOCAL = ProviderConfig(
+    name="local",
+    base_url="http://local.test/v1",
+    reasoning_model="qwen",
+    triage_model="qwen",
+    requires_api_key=False,
+)
+MESSAGES = [{"role": "user", "content": "why is cartservice crashing?"}]
+KEY = "gsk_test_key_never_logged_0123456789"
+
+
+def completion(content: str | None = "done", *, usage: bool = True, tool_calls: list | None = None) -> dict:
+    body: dict[str, Any] = {
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "created": 1,
+        "model": "big",
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": content, "tool_calls": tool_calls},
+            }
+        ],
+    }
+    if usage:
+        body["usage"] = {"prompt_tokens": 40, "completion_tokens": 10, "total_tokens": 50}
+    return body
+
+
+def models(*ids: str) -> dict:
+    return {
+        "object": "list",
+        "data": [{"id": i, "object": "model", "created": 1, "owned_by": "x"} for i in ids],
+    }
+
+
+class Provider:
+    """A fake OpenAI-compatible server: queued chat replies, a model list, and every request it saw."""
+
+    def __init__(self, *, model_ids: tuple[str, ...] = ("big", "small", "qwen")) -> None:
+        self.replies: list[httpx2.Response | Exception] = []
+        self.model_ids = model_ids
+        self.requests: list[httpx2.Request] = []
+
+    def handler(self, request: httpx2.Request) -> httpx2.Response:
+        self.requests.append(request)
+        if request.url.path.endswith("/models"):
+            return httpx2.Response(200, json=models(*self.model_ids))
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    def chat_bodies(self) -> list[dict]:
+        return [json.loads(r.content) for r in self.requests if r.url.path.endswith("/chat/completions")]
+
+
+def make(
+    *providers: ProviderConfig,
+    keys: dict[str, str] | None = None,
+    server: Provider | None = None,
+    **settings: Any,
+) -> tuple[LLMClient, Provider, MemoryDailyBudget, FakeTime]:
+    server = server or Provider()
+    time = FakeTime()
+    key_fields = {
+        f"{name}_api_key": value for name, value in (keys if keys is not None else {"groq": KEY}).items()
+    }
+    config = Settings(
+        _env_file=None,
+        llm_providers=list(providers or [GROQ]),
+        model_limits={m: ModelLimits(rpm=30, tpm=8000, tpd=200_000) for m in ("big", "small", "qwen")},
+        **key_fields,
+        **settings,
+    )
+    daily = MemoryDailyBudget(config)
+    limiter = RateLimiter(config, clock=time, sleep=time.sleep)
+    http = httpx2.AsyncClient(transport=httpx2.MockTransport(lambda request: server.handler(request)))
+    return LLMClient(config, daily_budget=daily, limiter=limiter, http_client=http), server, daily, time
+
+
+def ok(content: str | None = "done", **kwargs: Any) -> httpx2.Response:
+    return httpx2.Response(200, json=completion(content, **kwargs))
+
+
+def rate_limited(retry_after: str | None = "2") -> httpx2.Response:
+    headers = {"retry-after": retry_after} if retry_after is not None else {}
+    return httpx2.Response(429, json={"error": {"message": "rate limited"}}, headers=headers)
+
+
+def sample(name: str, **labels: str) -> float:
+    return REGISTRY.get_sample_value(name, labels) or 0.0
+
+
+def test_estimate_counts_messages_and_tool_schemas():
+    tools = [{"type": "function", "function": {"name": "kube_events", "parameters": {"type": "object"}}}]
+    assert estimate_tokens(MESSAGES, None) < estimate_tokens(MESSAGES, tools)
+    assert estimate_tokens([{"role": "user", "content": "x" * 3500}], None) >= 1000
+
+
+async def test_chat_sends_the_pinned_request_and_accounts_for_usage():
+    client, server, daily, _ = make()
+    server.replies.append(ok("done"))
+    budget = InvestigationBudget(client.settings)
+    session = await client.for_investigation("inv-1", budget=budget)
+    before = sample("llm_tokens_used_total", model="big")
+    tools = [{"type": "function", "function": {"name": "t", "parameters": {"type": "object"}}}]
+
+    reply = await session.chat("reasoning", MESSAGES, tools=tools, tool_choice="auto")
+
+    assert (reply.content, reply.model, reply.provider) == ("done", "big", "groq")
+    assert (reply.prompt_tokens, reply.completion_tokens) == (40, 10)
+    [body] = server.chat_bodies()
+    assert body["model"] == "big"
+    assert body["temperature"] == 0
+    assert body["seed"] == 7
+    assert body["max_completion_tokens"] == 1200
+    assert body["reasoning_effort"] == "low"
+    assert body["tools"] == tools
+    assert body["tool_choice"] == "auto"
+    assert body["messages"] == MESSAGES
+    assert "max_tokens" not in body
+    [chat_request] = [r for r in server.requests if r.url.path.endswith("/chat/completions")]
+    assert chat_request.headers["authorization"] == f"Bearer {KEY}"
+    assert await daily.used("big") == 50
+    assert sample("llm_tokens_used_total", model="big") - before == 50
+    assert budget.remaining()["tokens"] == 25000 - 50
+    assert budget.remaining()["llm_calls"] == 11
+
+
+async def test_triage_uses_the_triage_model_and_parses_tool_calls():
+    client, server, _, _ = make()
+    call = {
+        "id": "c1",
+        "type": "function",
+        "function": {"name": "kube_events", "arguments": '{"ns": "shop"}'},
+    }
+    server.replies.append(ok(None, tool_calls=[call]))
+    session = await client.for_investigation("inv-1")
+    reply = await session.chat("triage", MESSAGES, response_format={"type": "json_object"})
+    assert server.chat_bodies()[0]["model"] == "small"
+    assert server.chat_bodies()[0]["response_format"] == {"type": "json_object"}
+    assert reply.content is None
+    assert [(c.id, c.name, c.arguments) for c in reply.tool_calls] == [
+        ("c1", "kube_events", '{"ns": "shop"}')
+    ]
+
+
+async def test_reasoning_effort_is_only_sent_to_providers_that_support_it():
+    client, server, _, _ = make(LOCAL, keys={})
+    server.replies.append(ok())
+    session = await client.for_investigation("inv-1")
+    await session.chat("reasoning", MESSAGES)
+    body = server.chat_bodies()[0]
+    assert "reasoning_effort" not in body
+    assert "tools" not in body and "tool_choice" not in body and "response_format" not in body
+
+
+async def test_an_oversized_prompt_is_refused_before_sending():
+    client, server, _, _ = make(prompt_token_limit=100)
+    session = await client.for_investigation("inv-1")
+    with pytest.raises(PromptTooLarge, match="limit 100"):
+        await session.chat("reasoning", [{"role": "user", "content": "x" * 1000}])
+    assert server.chat_bodies() == []
+
+
+async def test_a_spent_investigation_budget_stops_the_call_before_sending():
+    client, server, _, _ = make(max_llm_calls=1)
+    server.replies.append(ok())
+    budget = InvestigationBudget(client.settings)
+    session = await client.for_investigation("inv-1", budget=budget)
+    await session.chat("reasoning", MESSAGES)
+    with pytest.raises(BudgetExceeded, match="llm_calls"):
+        await session.chat("reasoning", MESSAGES)
+    assert len(server.chat_bodies()) == 1
+
+
+async def test_a_429_waits_out_retry_after_then_succeeds():
+    client, server, _, time = make()
+    server.replies += [rate_limited("7"), ok("second time lucky")]
+    session = await client.for_investigation("inv-1")
+    before = sample("rate_limit_hits_total", provider="groq")
+    reply = await session.chat("reasoning", MESSAGES)
+    assert reply.content == "second time lucky"
+    assert sample("rate_limit_hits_total", provider="groq") - before == 1
+    assert time.sleeps == [pytest.approx(7.0)]
+
+
+async def test_a_429_without_a_usable_retry_after_backs_off():
+    client, server, _, time = make()
+    server.replies += [rate_limited(None), rate_limited("soon"), ok()]
+    session = await client.for_investigation("inv-1")
+    await session.chat("reasoning", MESSAGES)
+    assert time.sleeps == [pytest.approx(2.0), pytest.approx(4.0)]
+
+
+async def test_three_429s_are_a_framework_error():
+    client, server, daily, _ = make()
+    server.replies += [rate_limited("1")] * 3
+    session = await client.for_investigation("inv-1")
+    with pytest.raises(LLMUnavailable, match="groq big: rate limited after 3 attempts"):
+        await session.chat("reasoning", MESSAGES)
+    assert len(server.chat_bodies()) == 3
+    assert await daily.used("big") == 0
+
+
+async def test_a_retry_after_beyond_the_cap_fails_at_once():
+    # Daily-quota 429s come with retry-after in hours; sleeping that long only hides the outage.
+    client, server, _, time = make()
+    server.replies += [rate_limited("3600")]
+    session = await client.for_investigation("inv-1")
+    with pytest.raises(LLMUnavailable, match="retry-after 3600s"):
+        await session.chat("reasoning", MESSAGES)
+    assert time.sleeps == []
+
+
+async def test_server_errors_and_timeouts_are_retried_then_framework_errors():
+    client, server, _, _ = make()
+    server.replies += [httpx2.Response(503, json={"error": {"message": "down"}}), ok("recovered")]
+    session = await client.for_investigation("inv-1")
+    assert (await session.chat("reasoning", MESSAGES)).content == "recovered"
+
+    server.replies += [httpx2.ConnectTimeout("slow")] * 3
+    with pytest.raises(LLMUnavailable, match="groq big: unreachable after 3 attempts"):
+        await session.chat("reasoning", MESSAGES)
+
+
+async def test_rejected_credentials_are_a_framework_error_without_retry():
+    client, server, _, _ = make()
+    server.replies += [httpx2.Response(401, json={"error": {"message": "bad key"}})]
+    session = await client.for_investigation("inv-1")
+    with pytest.raises(LLMUnavailable, match="groq big: credentials rejected"):
+        await session.chat("reasoning", MESSAGES)
+    assert len(server.chat_bodies()) == 1
+
+
+async def test_a_reply_without_usage_is_a_framework_error():
+    # Without usage the TPM limiter, the daily breaker and the investigation budget would all go blind.
+    client, server, _, _ = make()
+    server.replies.append(ok(usage=False))
+    session = await client.for_investigation("inv-1")
+    with pytest.raises(LLMUnavailable, match="no token usage"):
+        await session.chat("reasoning", MESSAGES)
+
+
+async def test_first_healthy_provider_is_pinned(caplog):
+    no_key = GROQ.model_copy(update={"name": "nokey"})
+    missing_models = GROQ.model_copy(update={"name": "other", "reasoning_model": "gone"})
+    client, server, _, _ = make(no_key, missing_models, LOCAL, keys={"other": "k2-secret-value"})
+    with caplog.at_level(logging.INFO, logger="sherlog.llm"):
+        session = await client.for_investigation("inv-1")
+    assert session.provider.name == "local"
+    assert "nokey: no API key" in caplog.text
+    assert "other: does not serve gone" in caplog.text
+    assert "k2-secret-value" not in caplog.text
+
+
+async def test_a_tripped_daily_breaker_skips_the_provider():
+    client, _, daily, _ = make(GROQ, LOCAL)
+    await daily.record(model="small", provider="groq", prompt_tokens=200_000, completion_tokens=0)
+    session = await client.for_investigation("inv-1")
+    assert session.provider.name == "local"
+
+
+async def test_no_healthy_provider_is_a_framework_error():
+    server = Provider()
+
+    def down(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == "local.test":
+            raise httpx2.ConnectError("refused")
+        return httpx2.Response(401, json={"error": {"message": "bad key"}})
+
+    server.handler = down  # type: ignore[method-assign]
+    client, _, _, _ = make(GROQ, LOCAL, server=server)
+    with pytest.raises(LLMUnavailable, match=r"no healthy LLM provider: groq: HTTP 401; local: unreachable"):
+        await client.for_investigation("inv-1")
+
+
+async def test_eval_mode_pins_the_named_provider_without_fallback():
+    client, server, _, _ = make(GROQ, LOCAL)
+    session = await client.for_investigation("inv-1", eval_provider="local")
+    assert session.provider.name == "local"
+    assert server.requests == []
+    with pytest.raises(ValueError, match="no provider named nope"):
+        await client.for_investigation("inv-1", eval_provider="nope")
+
+
+async def test_record_then_replay_without_the_network(tmp_path):
+    client, server, _, _ = make()
+    server.replies += [ok("first"), ok("second")]
+    cassette = LLMCassette("oomkill", 0, mode="record")
+    session = await client.for_investigation("inv-1", eval_provider="groq", cassette=cassette)
+    await session.chat("triage", MESSAGES)
+    await session.chat("reasoning", MESSAGES)
+    cassette.save(tmp_path / "c.json")
+
+    offline, offline_server, daily, _ = make()
+    budget = InvestigationBudget(offline.settings)
+    replay = await offline.for_investigation(
+        "inv-1", eval_provider="groq", cassette=LLMCassette.load(tmp_path / "c.json"), budget=budget
+    )
+    assert (await replay.chat("triage", MESSAGES)).content == "first"
+    assert (await replay.chat("reasoning", MESSAGES)).content == "second"
+    assert offline_server.requests == []
+    # Replayed turns still count against the investigation (same control flow), not the provider's quota.
+    assert budget.remaining()["tokens"] == 25000 - 100
+    assert await daily.used("big") == 0
+
+    drifted = await offline.for_investigation(
+        "inv-1", eval_provider="groq", cassette=LLMCassette.load(tmp_path / "c.json")
+    )
+    with pytest.raises(CassetteDrift):
+        await drifted.chat("triage", [{"role": "user", "content": "a different question"}])

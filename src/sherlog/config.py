@@ -40,6 +40,11 @@ class ProviderConfig(BaseModel):
     api_key_file: Path | None = None
     reasoning_model: str
     triage_model: str
+    # Data, not a branch on the provider's name: only some OpenAI-compatible endpoints accept the
+    # `reasoning_effort` parameter (Groq does for gpt-oss), and others reject or ignore it.
+    supports_reasoning_effort: bool = False
+    # False for local endpoints (Ollama) that take no key, so a missing key there is not a reason to skip.
+    requires_api_key: bool = True
 
     def api_key(self) -> SecretStr | None:
         """The key from `api_key_file`, else `SHERLOG_<NAME>_API_KEY` (process env or `.env`, resolved by
@@ -84,6 +89,7 @@ DEFAULT_PROVIDERS = [
         base_url="https://api.groq.com/openai/v1",
         reasoning_model="openai/gpt-oss-120b",
         triage_model="openai/gpt-oss-20b",
+        supports_reasoning_effort=True,
     ),
     ProviderConfig(
         name="openrouter",
@@ -97,6 +103,7 @@ DEFAULT_PROVIDERS = [
         # gpt-oss:20b needs ~14 GB of RAM; a 7B model fits next to a local cluster on a 16 GB machine.
         reasoning_model="qwen2.5:7b",
         triage_model="qwen2.5:7b",
+        requires_api_key=False,
     ),
 ]
 
@@ -116,6 +123,8 @@ class Settings(BaseSettings):
     max_completion_tokens: int = Field(default=1200, gt=0)
     prompt_token_limit: int = Field(default=4500, gt=0)
     seed: int = 7
+    # Per HTTP request to a provider; a hung provider must fail the call, not stall the investigation.
+    llm_timeout_s: float = Field(default=60, gt=0)
     default_model_limits: ModelLimits = ModelLimits()
     model_limits: dict[str, ModelLimits] = {}
     # Filled from SHERLOG_<NAME>_API_KEY by `_collect_provider_api_keys`; not a setting of its own.

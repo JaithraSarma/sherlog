@@ -1,0 +1,279 @@
+"""The one LLM client: any OpenAI-compatible endpoint, with the provider pinned per investigation (§27).
+
+Providers differ only in data (`ProviderConfig`), never in code paths, so there is no provider hierarchy.
+Every call is bounded before it is sent (prompt size, investigation budget, per-model rate limit) and
+accounted after (daily breaker, metrics, investigation budget).
+"""
+
+import logging
+import math
+from typing import Any
+
+import httpx2
+import openai
+from openai import AsyncOpenAI
+
+from sherlog.config import ProviderConfig, Settings
+from sherlog.errors import LLMUnavailable, PromptTooLarge
+from sherlog.llm.budget import DailyBudget, InvestigationBudget
+from sherlog.llm.cassette import LLMCassette, prompt_sha256
+from sherlog.llm.limiter import RateLimiter
+from sherlog.llm.response import LLMResponse, Role, ToolCall
+from sherlog.observability import LLM_TOKENS, RATE_LIMIT_HITS
+from sherlog.tools.recorder import canonical_json
+
+logger = logging.getLogger("sherlog.llm")
+
+# The ratio in the global constraints; conservative for English and JSON, which is what prompts are.
+CHARS_PER_TOKEN = 3.5
+MAX_ATTEMPTS = 3
+# Longer waits than this are daily-quota or outage signals, not per-minute pacing: the TPM window is a
+# minute, and an investigation has 900 s in all. Failing fast lets the run end as a framework error.
+MAX_RETRY_AFTER_S = 60.0
+# OpenAI's SDK refuses to build a client without a key and would otherwise fall back to OPENAI_API_KEY from
+# the environment, which must never be sent to some other provider. Keyless endpoints (Ollama) ignore it.
+_NO_KEY = "unused"
+
+
+def estimate_tokens(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> int:
+    """Prompt tokens as chars/3.5 over everything sent, tool schemas included (they count against TPM)."""
+    chars = len(canonical_json(messages)) + (len(canonical_json(tools)) if tools else 0)
+    return math.ceil(chars / CHARS_PER_TOKEN)
+
+
+def _retry_after(error: openai.APIStatusError) -> float | None:
+    value = error.response.headers.get("retry-after")
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        # The HTTP-date form is allowed but no LLM provider we target sends it; back off instead.
+        return None
+
+
+class LLMSession:
+    """One investigation's view of the pinned provider. Turns are numbered in call order for cassettes."""
+
+    def __init__(
+        self,
+        client: "LLMClient",
+        provider: ProviderConfig,
+        investigation_id: str,
+        *,
+        budget: InvestigationBudget | None,
+        cassette: LLMCassette | None,
+    ) -> None:
+        self._client = client
+        self.provider = provider
+        self.investigation_id = investigation_id
+        self._budget = budget
+        self._cassette = cassette
+        self._turn = 0
+
+    async def chat(
+        self,
+        role: Role,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: Any = None,
+        response_format: dict[str, Any] | None = None,
+    ) -> LLMResponse:
+        """Send one chat completion to the role's model, or replay it from the cassette."""
+        settings = self._client.settings
+        estimate = estimate_tokens(messages, tools)
+        if estimate > settings.prompt_token_limit:
+            raise PromptTooLarge(
+                f"prompt is ~{estimate} tokens, over the limit {settings.prompt_token_limit}"
+            )
+        if self._budget is not None:
+            for kind in ("llm_calls", "tokens", "wall_clock"):
+                self._budget.check(kind)  # type: ignore[arg-type]
+
+        turn = self._turn
+        self._turn += 1
+        prompt_hash = prompt_sha256(
+            role, messages, tools=tools, tool_choice=tool_choice, response_format=response_format
+        )
+        if self._cassette is not None and self._cassette.mode == "replay":
+            response = self._cassette.replay(turn, role, prompt_hash)
+        else:
+            request: dict[str, Any] = {"messages": messages}
+            for name, value in (
+                ("tools", tools),
+                ("tool_choice", tool_choice),
+                ("response_format", response_format),
+            ):
+                if value is not None:
+                    request[name] = value
+            response = await self._client._send(self, role, request, estimate)
+            if self._cassette is not None:
+                self._cassette.record(turn, role, prompt_hash, response)
+
+        if self._budget is not None:
+            self._budget.spend("llm_calls")
+            self._budget.spend("tokens", response.prompt_tokens + response.completion_tokens)
+        return response
+
+
+class LLMClient:
+    """Shared per process: holds one SDK client per provider and the process-wide rate limiter."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        daily_budget: DailyBudget,
+        limiter: RateLimiter,
+        http_client: httpx2.AsyncClient | None = None,
+    ) -> None:
+        self.settings = settings
+        self.daily_budget = daily_budget
+        self.limiter = limiter
+        self._http_client = http_client
+        self._sdk: dict[str, AsyncOpenAI] = {}
+
+    def _sdk_for(self, provider: ProviderConfig) -> AsyncOpenAI:
+        sdk = self._sdk.get(provider.name)
+        if sdk is None:
+            key = provider.api_key()
+            sdk = AsyncOpenAI(
+                api_key=key.get_secret_value() if key is not None else _NO_KEY,
+                base_url=provider.base_url,
+                timeout=self.settings.llm_timeout_s,
+                # Retries are ours: the SDK's would bypass the limiter, the retry-after cap and the metric.
+                max_retries=0,
+                http_client=self._http_client,
+            )
+            self._sdk[provider.name] = sdk
+        return sdk
+
+    async def for_investigation(
+        self,
+        investigation_id: str,
+        *,
+        budget: InvestigationBudget | None = None,
+        eval_provider: str | None = None,
+        cassette: LLMCassette | None = None,
+    ) -> LLMSession:
+        """A session pinned to the first healthy provider in the chain, used for the whole investigation.
+
+        Eval runs name their provider instead: no health probe and no fallback, so a run can never mix
+        providers (a failure becomes a framework error, not a silent switch).
+        """
+        if eval_provider is not None:
+            matches = [p for p in self.settings.llm_providers if p.name == eval_provider]
+            if not matches:
+                raise ValueError(f"no provider named {eval_provider}")
+            return LLMSession(self, matches[0], investigation_id, budget=budget, cassette=cassette)
+
+        problems: list[str] = []
+        for provider in self.settings.llm_providers:
+            problem = await self._health_problem(provider)
+            if problem is None:
+                logger.info("investigation %s pinned to LLM provider %s", investigation_id, provider.name)
+                return LLMSession(self, provider, investigation_id, budget=budget, cassette=cassette)
+            logger.warning("LLM provider skipped: %s: %s", provider.name, problem)
+            problems.append(f"{provider.name}: {problem}")
+        raise LLMUnavailable("no healthy LLM provider: " + "; ".join(problems))
+
+    async def _health_problem(self, provider: ProviderConfig) -> str | None:
+        """Why `provider` cannot take a new investigation, or None when it can."""
+        if provider.requires_api_key and provider.api_key() is None:
+            return "no API key"
+        models = (provider.reasoning_model, provider.triage_model)
+        for model in models:
+            if await self.daily_budget.tripped(model):
+                return f"daily breaker tripped for {model}"
+        try:
+            page = await self._sdk_for(provider).models.list()
+        except openai.APIConnectionError:
+            return "unreachable"
+        except openai.APIStatusError as e:
+            return f"HTTP {e.status_code}"
+        served = {m.id for m in page.data}
+        for model in models:
+            if model not in served:
+                return f"does not serve {model}"
+        return None
+
+    async def _send(
+        self, session: LLMSession, role: Role, request: dict[str, Any], estimate: int
+    ) -> LLMResponse:
+        provider = session.provider
+        model = provider.reasoning_model if role == "reasoning" else provider.triage_model
+        params: dict[str, Any] = {
+            **request,
+            "model": model,
+            "temperature": 0,
+            "seed": self.settings.seed,
+            "max_completion_tokens": self.settings.max_completion_tokens,
+        }
+        if provider.supports_reasoning_effort:
+            params["reasoning_effort"] = self.settings.reasoning_effort
+        # TPM counts the completion too, so reserve the most it can be and settle on the real figure.
+        reserved = estimate + self.settings.max_completion_tokens
+        where = f"{provider.name} {model}"
+        sdk = self._sdk_for(provider)
+
+        # Other 4xx (a malformed request) propagate as they are: that is a bug in Sherlog, not an outage.
+        attempt = 0
+        while True:
+            attempt += 1
+            await self.limiter.acquire(model, reserved)
+            try:
+                completion = await sdk.chat.completions.create(**params)
+            except openai.RateLimitError as e:
+                RATE_LIMIT_HITS.labels(provider=provider.name).inc()
+                # A refused request consumed no tokens; give the reservation back.
+                self.limiter.settle(model, reserved=reserved, actual=0)
+                wait = _retry_after(e)
+                if wait is not None and wait > MAX_RETRY_AFTER_S:
+                    raise LLMUnavailable(
+                        f"{where}: retry-after {wait:.0f}s is past the {MAX_RETRY_AFTER_S:.0f}s cap"
+                    ) from e
+                if attempt == MAX_ATTEMPTS:
+                    raise LLMUnavailable(f"{where}: rate limited after {MAX_ATTEMPTS} attempts") from e
+                # Block the limiter rather than sleep here: that holds every caller of this model.
+                self.limiter.block(model, wait if wait is not None else 2.0**attempt)
+                continue
+            except (openai.AuthenticationError, openai.PermissionDeniedError) as e:
+                raise LLMUnavailable(f"{where}: credentials rejected (HTTP {e.status_code})") from e
+            except (openai.APIConnectionError, openai.InternalServerError) as e:
+                self.limiter.settle(model, reserved=reserved, actual=0)
+                if attempt == MAX_ATTEMPTS:
+                    raise LLMUnavailable(f"{where}: unreachable after {MAX_ATTEMPTS} attempts") from e
+                self.limiter.block(model, 2.0**attempt)
+                continue
+            return await self._account(session, model, reserved, completion)
+
+    async def _account(self, session: LLMSession, model: str, reserved: int, completion: Any) -> LLMResponse:
+        provider = session.provider.name
+        usage = completion.usage
+        if usage is None:
+            self.limiter.settle(model, reserved=reserved, actual=reserved)
+            raise LLMUnavailable(f"{provider} {model}: reply carried no token usage")
+        total = usage.prompt_tokens + usage.completion_tokens
+        self.limiter.settle(model, reserved=reserved, actual=total)
+        LLM_TOKENS.labels(model=model).inc(total)
+        await self.daily_budget.record(
+            model=model,
+            provider=provider,
+            prompt_tokens=usage.prompt_tokens,
+            completion_tokens=usage.completion_tokens,
+            investigation_id=session.investigation_id,
+        )
+        message = completion.choices[0].message
+        return LLMResponse(
+            content=message.content,
+            # Only function tools are ever offered, so only function calls are kept.
+            tool_calls=[
+                ToolCall(id=c.id, name=c.function.name, arguments=c.function.arguments)
+                for c in message.tool_calls or []
+                if c.type == "function"
+            ],
+            model=model,
+            provider=provider,
+            prompt_tokens=usage.prompt_tokens,
+            completion_tokens=usage.completion_tokens,
+        )

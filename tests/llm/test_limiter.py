@@ -1,0 +1,83 @@
+import asyncio
+
+import pytest
+from fake_time import FakeTime
+
+from sherlog.config import ModelLimits, Settings
+from sherlog.llm.limiter import RateLimiter
+
+
+def make(rpm: int = 30, tpm: int = 8000) -> tuple[RateLimiter, FakeTime]:
+    time = FakeTime()
+    settings = Settings(_env_file=None, model_limits={"m": ModelLimits(rpm=rpm, tpm=tpm)})
+    return RateLimiter(settings, clock=time, sleep=time.sleep), time
+
+
+async def test_full_buckets_do_not_wait():
+    limiter, time = make()
+    await limiter.acquire("m", 4000)
+    await limiter.acquire("m", 4000)
+    assert time.sleeps == []
+
+
+async def test_waits_for_tokens_to_refill():
+    limiter, time = make(tpm=6000)
+    await limiter.acquire("m", 6000)
+    await limiter.acquire("m", 3000)
+    # 6000 TPM refills 100 tokens/s, so 3000 tokens take 30 s.
+    assert time.sleeps == [pytest.approx(30.0)]
+
+
+async def test_waits_for_a_request_slot():
+    limiter, time = make(rpm=2, tpm=10**9)
+    await limiter.acquire("m", 1)
+    await limiter.acquire("m", 1)
+    await limiter.acquire("m", 1)
+    # 2 RPM refills one request every 30 s.
+    assert time.sleeps == [pytest.approx(30.0)]
+
+
+async def test_models_have_separate_buckets():
+    limiter, time = make(tpm=1000)
+    await limiter.acquire("m", 1000)
+    await limiter.acquire("other-model", 1000)
+    assert time.sleeps == []
+
+
+async def test_a_request_larger_than_the_bucket_waits_for_a_full_bucket_instead_of_forever():
+    limiter, time = make(tpm=1000)
+    await limiter.acquire("m", 1000)
+    await limiter.acquire("m", 5000)
+    assert time.sleeps == [pytest.approx(60.0)]
+
+
+async def test_settle_refunds_an_overestimate_and_charges_an_underestimate():
+    limiter, time = make(tpm=6000)
+    await limiter.acquire("m", 6000)
+    limiter.settle("m", reserved=6000, actual=3000)
+    await limiter.acquire("m", 3000)
+    assert time.sleeps == []
+    limiter.settle("m", reserved=3000, actual=4200)
+    # The 1200 underestimate is debt: the bucket is at -1200, so 600 more tokens need 1800 at 100/s.
+    await limiter.acquire("m", 600)
+    assert time.sleeps == [pytest.approx(18.0)]
+
+
+async def test_block_holds_every_caller_until_the_deadline():
+    limiter, time = make()
+    limiter.block("m", 12.5)
+    limiter.block("m", 3.0)  # a shorter block never shortens an existing one
+    await limiter.acquire("m", 1)
+    assert time.sleeps == [pytest.approx(12.5)]
+
+
+async def test_concurrent_callers_are_served_in_turn():
+    limiter, time = make(tpm=6000)
+    await asyncio.gather(*(limiter.acquire("m", 6000) for _ in range(3)))
+    assert time.sleeps == [pytest.approx(60.0), pytest.approx(60.0)]
+
+
+async def test_negative_estimates_are_refused():
+    limiter, _ = make()
+    with pytest.raises(ValueError, match="negative"):
+        await limiter.acquire("m", -1)
