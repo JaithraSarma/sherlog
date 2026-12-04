@@ -4,5 +4,7 @@
 
 | scenario | arm | scored/expected | mean overall [95% CI] | accuracy | near-miss | evidence P/R | tool calls | tokens | wildcard/misses | flags |
 |---|---|---|---|---|---|---|---|---|---|---|
-| bad-image-tag-frontend | baseline | 1/1 | 1.00 [n<2] | 1.00 | 0.00 | 1.00/1.00 | 3.0 | 0 | 0/0 | synthetic |
-| oomkill-cartservice | baseline | 1/1 | 1.00 [n<2] | 1.00 | 0.00 | 1.00/0.50 | 3.0 | 0 | 0/0 | synthetic |
+| bad-configmap-checkout | baseline | 1/1 | 1.00 [n<2] | 1.00 | 0.00 | 1.00/0.50 | 4.0 | 0 | 0/0 | synthetic |
+| bad-image-tag-frontend | baseline | 1/1 | 1.00 [n<2] | 1.00 | 0.00 | 1.00/1.00 | 4.0 | 0 | 0/0 | synthetic |
+| oomkill-cartservice | baseline | 1/1 | 1.00 [n<2] | 1.00 | 0.00 | 1.00/0.50 | 4.0 | 0 | 0/0 | synthetic |
+| upstream-redis-down | baseline | 1/1 | 1.00 [n<2] | 1.00 | 0.00 | 1.00/1.00 | 4.0 | 0 | 0/0 | synthetic |

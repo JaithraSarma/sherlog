@@ -2,18 +2,30 @@
   "note": "wall-clock measurements on the machine that ran the eval; they differ between runs",
   "runs": [
     {
+      "scenario_id": "bad-configmap-checkout",
+      "run_index": 0,
+      "time_to_hypothesis_s": 0.012868100006016903
+    },
+    {
       "scenario_id": "bad-image-tag-frontend",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.01953359998879023
+      "time_to_hypothesis_s": 0.011775499995565042
     },
     {
       "scenario_id": "oomkill-cartservice",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.022425599992857315
+      "time_to_hypothesis_s": 0.014509800006635487
+    },
+    {
+      "scenario_id": "upstream-redis-down",
+      "run_index": 0,
+      "time_to_hypothesis_s": 0.009185699993395247
     }
   ],
   "mean_time_to_hypothesis_s": {
-    "bad-image-tag-frontend": 0.01953359998879023,
-    "oomkill-cartservice": 0.022425599992857315
+    "bad-configmap-checkout": 0.012868100006016903,
+    "bad-image-tag-frontend": 0.011775499995565042,
+    "oomkill-cartservice": 0.014509800006635487,
+    "upstream-redis-down": 0.009185699993395247
   }
 }
