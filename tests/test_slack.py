@@ -228,6 +228,19 @@ def test_dead_job_message_says_why_without_feedback_buttons():
     assert summary_text(dead) == "Sherlog: could not investigate KubePodCrashLooping in shop/cart"
 
 
+@respx.mock
+async def test_dead_job_with_an_unparseable_stored_alert_still_posts():
+    route = respx.post(POST_MESSAGE_URL).respond(json={"ok": True, "ts": "1700000000.000100"})
+    dead = investigation(
+        verdict=None, state="dead", alerts=[{"labels": "not a dict"}], last_error="ValidationError"
+    )
+    ts = await client().post(format_verdict(dead, ui_base_url=None), summary_text(dead))
+    assert ts == "1700000000.000100"
+    body = json.loads(route.calls.last.request.content)
+    assert body["text"] == "Sherlog: could not investigate unreadable alert"
+    assert "could not investigate* unreadable alert" in body["blocks"][0]["text"]["text"]
+
+
 def test_escaping_cannot_push_a_message_past_slacks_limits():
     ampersands = "&" * 600
     huge = VERDICT | {"summary": "&" * 5000, "recommendation": "<" * 5000, "falsifier": "&" * 5000}

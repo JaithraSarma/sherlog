@@ -13,7 +13,7 @@ from typing import Any, Protocol, Self
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from sherlog.config import Settings
 from sherlog.context.sanitize import safe_for_slack, untrusted_field
@@ -76,7 +76,12 @@ def _alert_line(alerts: list[dict[str, Any]]) -> str:
     """`alertname in namespace/workload`, from the first alert, with a count of coalesced ones. Unescaped."""
     if not alerts:
         return "no alert"
-    alert = Alert.model_validate(alerts[0])
+    try:
+        alert = Alert.model_validate(alerts[0])
+    except ValidationError:
+        # A dead job may have died precisely because its stored alert is unreadable; it still deserves
+        # its "could not investigate" message.
+        return "unreadable alert"
     name = alert.labels.get("alertname", "alert")
     where = alert.labels.get("namespace", "-")
     workload = workload_of(alert)
