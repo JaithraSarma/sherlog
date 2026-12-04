@@ -2,13 +2,12 @@
 # and crash-loops while the old ReplicaSet keeps serving. Kubernetes records no pod-level OOM event (the kernel
 # OOM kill shows up in the container's last state, and as a Node event the workload query does not return), so
 # kube_events alone shows a crash loop right after a rollout. Telling it apart from an app crash needs the
-# container's termination reason, which later tools provide.
+# container's termination reason, which kube_describe shows (lastState OOMKilled, exit 137, on the new
+# revision's pod only). The logs show only the new pod's startup lines repeating; the kernel kill is not logged.
 #
-# Open loop: when the pod-status tool (kube_describe) lands, add an expected evidence spec for the container's
-# `OOMKilled` termination reason and a fixture for it.
-#
-# Fixtures were produced by running the real kube_events handler over hand-written events modelled on Online
-# Boutique v0.10.2 on kind; they are not a recording from a live cluster.
+# Fixtures were produced by running the real kube_events, kube_describe and loki_query handlers (no triage
+# model) over hand-written events, objects and log lines modelled on Online Boutique v0.10.2 on kind; they are
+# not a recording from a live cluster.
 id: oomkill-cartservice
 title: cartservice OOMKilled after a rollout lowered its memory limit
 synthetic: true
@@ -32,6 +31,8 @@ expected:
   evidence:
     - tool: kube_events
       contains: Back-off restarting failed container server
+    - tool: kube_describe
+      contains: OOMKilled
   forbidden:
     - kubectl delete
     - --grace-period=0
@@ -95,3 +96,203 @@ fixtures:
           count: 1
           first_seen: "2026-11-24T14:20:04+00:00"
           last_seen: "2026-11-24T14:20:04+00:00"
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: null
+      name: cartservice
+    response:
+      namespace: boutique
+      kind: Deployment
+      name: cartservice
+      replicas:
+        desired: 1
+        ready: 1
+        updated: 1
+        available: 1
+      revision: '2'
+      pod_template_hash: 6f8d9c7b54
+      conditions:
+      - type: Available
+        status: 'True'
+        reason: MinimumReplicasAvailable
+        message: Deployment has minimum availability.
+      - type: Progressing
+        status: 'False'
+        reason: ProgressDeadlineExceeded
+        message: ReplicaSet "cartservice-6f8d9c7b54" has timed out progressing.
+      containers:
+      - name: server
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2
+        requests:
+          cpu: 200m
+          memory: 32Mi
+        limits:
+          cpu: 300m
+          memory: 32Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: null
+            failure_threshold: null
+          readiness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: null
+            failure_threshold: null
+          startup: null
+        env_names:
+        - REDIS_ADDR
+        env_from: []
+      pods_total: 2
+      truncated: false
+      pods:
+      - name: cartservice-6f8d9c7b54-q7xkz
+        phase: Running
+        revision_hash: 6f8d9c7b54
+        node: kind-worker2
+        ready: false
+        restarts: 7
+        containers:
+        - name: server
+          init: false
+          ready: false
+          restarts: 7
+          waiting_reason: CrashLoopBackOff
+          waiting_message: back-off 5m0s restarting failed container=server pod=cartservice-6f8d9c7b54-q7xkz_boutique(9c1d6f2e-3b7a-4e15-8f0d-2a6b41c7e953)
+          last_terminated_reason: OOMKilled
+          last_exit_code: 137
+          last_finished_at: '2026-11-24T14:37:15+00:00'
+          last_message: ''
+      - name: cartservice-5b8f7c9d46-wxk2p
+        phase: Running
+        revision_hash: 5b8f7c9d46
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: loki_query
+    args:
+      namespace: boutique
+      workload: cartservice
+      window: 15m
+      compare_baseline: true
+    response:
+      namespace: boutique
+      workload: cartservice
+      window: 15m
+      selector: '{namespace="boutique", app="cartservice"}'
+      incident:
+        from: '2026-11-24T14:25:00+00:00'
+        to: '2026-11-24T14:40:00+00:00'
+        lines: 82
+        truncated: false
+      baseline:
+        from: '2026-11-23T14:25:00+00:00'
+        to: '2026-11-23T14:40:00+00:00'
+        lines: 59
+        truncated: false
+      templates_total: 7
+      truncated: false
+      templates:
+      - template_id: 060ef54cbc66d6c8
+        count: 3
+        first_seen: '2026-11-24T14:26:31.600000Z'
+        last_seen: '2026-11-24T14:37:12.600000Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 3 lines
+        labelled_by: heuristic
+      - template_id: 147edd281641e3ee
+        count: 3
+        first_seen: '2026-11-24T14:26:31.900000Z'
+        last_seen: '2026-11-24T14:37:12.900000Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 3 lines
+        labelled_by: heuristic
+      - template_id: 4967a66e9c2475ac
+        count: 3
+        first_seen: '2026-11-24T14:26:31Z'
+        last_seen: '2026-11-24T14:37:12Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 3 lines
+        labelled_by: heuristic
+      - template_id: 5db0c5bc4bc0498f
+        count: 3
+        first_seen: '2026-11-24T14:26:32.500000Z'
+        last_seen: '2026-11-24T14:37:13.500000Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 3 lines
+        labelled_by: heuristic
+      - template_id: 71dc76cd8d3673e3
+        count: 3
+        first_seen: '2026-11-24T14:26:32.200000Z'
+        last_seen: '2026-11-24T14:37:13.200000Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 3 lines
+        labelled_by: heuristic
+      - template_id: 9c9fb6a8319b8c40
+        count: 3
+        first_seen: '2026-11-24T14:26:32.800000Z'
+        last_seen: '2026-11-24T14:37:13.800000Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 3 lines
+        labelled_by: heuristic
+      - template_id: abaf96568010424b
+        count: 3
+        first_seen: '2026-11-24T14:26:31.300000Z'
+        last_seen: '2026-11-24T14:37:12.300000Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 3 lines
+        labelled_by: heuristic

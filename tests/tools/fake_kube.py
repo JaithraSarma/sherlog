@@ -12,6 +12,7 @@ from kubernetes.client import (
     V1Deployment,
     V1DeploymentSpec,
     V1LabelSelector,
+    V1Namespace,
     V1ObjectMeta,
     V1ObjectReference,
     V1OwnerReference,
@@ -120,6 +121,7 @@ def event(
 class FakeCore:
     events: list[CoreV1Event] = field(default_factory=list)
     pods: list[V1Pod] = field(default_factory=list)
+    namespaces: set[str] = field(default_factory=lambda: {"shop"})
     error: Exception | None = None
     selectors: list[str | None] = field(default_factory=list)
     timeouts: list[Any] = field(default_factory=list)
@@ -136,6 +138,21 @@ class FakeCore:
         self.timeouts.append(_request_timeout)
         self.selectors.append(label_selector)
         return Items(self.pods)
+
+    def read_namespaced_pod(self, name: str, namespace: str, *, _request_timeout: Any) -> V1Pod:
+        self.timeouts.append(_request_timeout)
+        found = next((p for p in self.pods if p.metadata.name == name), None)
+        if found is None:
+            raise ApiException(status=404, reason="Not Found")
+        return found
+
+    def read_namespace(self, name: str, *, _request_timeout: Any) -> V1Namespace:
+        self.timeouts.append(_request_timeout)
+        if self.error is not None:
+            raise self.error
+        if name not in self.namespaces:
+            raise ApiException(status=404, reason="Not Found")
+        return V1Namespace(metadata=V1ObjectMeta(name=name))
 
 
 @dataclass

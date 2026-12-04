@@ -34,24 +34,83 @@ EVENTS = {
 }
 
 
-async def test_sweep_fetches_events_for_the_alert_workload():
+DESCRIBE = {
+    "namespace": "shop",
+    "kind": "Deployment",
+    "name": "cart",
+    "replicas": {"desired": 1, "ready": 1, "updated": 1, "available": 1},
+    "revision": "2",
+    "pod_template_hash": "5d4f7b8c9",
+    "conditions": [],
+    "containers": [],
+    "pods_total": 0,
+    "truncated": False,
+    "pods": [],
+}
+WINDOW = {
+    "from": "2026-12-01T11:45:00+00:00",
+    "to": "2026-12-01T12:00:00+00:00",
+    "lines": 0,
+    "truncated": False,
+}
+LOGS = {
+    "namespace": "shop",
+    "workload": "cart",
+    "window": "15m",
+    "selector": '{namespace="shop", app="cart"}',
+    "incident": WINDOW,
+    "baseline": WINDOW,
+    "templates_total": 0,
+    "truncated": False,
+    "templates": [],
+}
+
+
+async def test_sweep_fetches_events_status_and_logs_for_the_alert_workload():
     gateway, recorder = make_gateway(
         [
             {
                 "tool": "kube_events",
                 "args": {"namespace": "shop", "workload": "cart", "since_minutes": 60},
                 "response": EVENTS,
-            }
+            },
+            {
+                "tool": "kube_describe",
+                "args": {"namespace": "shop", "kind": None, "name": "cart"},
+                "response": DESCRIBE,
+            },
+            {
+                "tool": "loki_query",
+                "args": {"namespace": "shop", "workload": "cart", "window": "15m", "compare_baseline": True},
+                "response": LOGS,
+            },
         ]
     )
     results = await first_sweep(gateway, alert({"namespace": "shop", "pod": "cart-5d4f7b8c9-x2kqz"}))
-    assert [(r.tool, r.step, r.is_error) for r in results] == [("kube_events", 1, False)]
+    assert [(r.tool, r.step, r.is_error) for r in results] == [
+        ("kube_events", 1, False),
+        ("kube_describe", 2, False),
+        ("loki_query", 3, False),
+    ]
     assert recorder.records[0].args == {"namespace": "shop", "workload": "cart", "since_minutes": 60}
 
 
-async def test_sweep_without_workload_looks_at_the_whole_namespace():
+async def test_a_failing_sweep_call_does_not_stop_the_others():
+    # A cassette miss stands in for any tool error: the remaining calls still run and are returned.
+    gateway, _ = make_gateway([{"tool": "loki_query", "args": "*", "response": LOGS}])
+    results = await first_sweep(gateway, alert({"namespace": "shop", "pod": "cart-5d4f7b8c9-x2kqz"}))
+    assert [(r.tool, r.is_error) for r in results] == [
+        ("kube_events", True),
+        ("kube_describe", True),
+        ("loki_query", False),
+    ]
+
+
+async def test_sweep_without_workload_looks_at_the_whole_namespace_events_only():
+    # No workload means no describe target, and logs are never read with a bare namespace selector.
     gateway, recorder = make_gateway([{"tool": "kube_events", "args": "*", "response": EVENTS}])
-    await first_sweep(gateway, alert({"namespace": "shop"}))
+    results = await first_sweep(gateway, alert({"namespace": "shop"}))
+    assert [r.tool for r in results] == ["kube_events"]
     assert recorder.records[0].args == {"namespace": "shop", "workload": None, "since_minutes": 60}
 
 

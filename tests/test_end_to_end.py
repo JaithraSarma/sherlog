@@ -89,12 +89,15 @@ async def test_webhook_to_slack(pg_pool):
 
     body = detail.json()
     assert body["state"] == "done" and body["attempts"] == 1
-    # The baseline cannot tell this OOM-driven crash loop from an app crash with kube_events alone (see the
-    # scenario's notes); the point here is the plumbing, not the diagnosis.
+    # kube_describe shows the container's OOMKilled last state, which the baseline's first rule reads.
     assert body["verdict"]["source"] == "baseline"
-    assert body["verdict"]["primary_category"] == "app-crash"
+    assert body["verdict"]["primary_category"] == "memory-limit"
     assert body["verdict"]["culprit"] == "deployment/cartservice"
-    assert [(s["tool"], s["step"], s["is_error"]) for s in body["tool_steps"]] == [("kube_events", 1, False)]
+    assert [(s["tool"], s["step"], s["is_error"]) for s in body["tool_steps"]] == [
+        ("kube_events", 1, False),
+        ("kube_describe", 2, False),
+        ("loki_query", 3, False),
+    ]
     assert body["tool_steps"][0]["args"] == {
         "namespace": "boutique",
         "workload": "cartservice",
@@ -107,5 +110,5 @@ async def test_webhook_to_slack(pg_pool):
         sent["channel"] == "#sre-alerts" and sent["unfurl_links"] is False and sent["unfurl_media"] is False
     )
     rendered = json.dumps(sent["blocks"])
-    assert "app-crash" in rendered and f"{UI}/i/{queued['id']}" in rendered
+    assert "memory-limit" in rendered and f"{UI}/i/{queued['id']}" in rendered
     assert body["slack_error"] is None

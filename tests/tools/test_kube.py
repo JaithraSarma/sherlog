@@ -71,6 +71,37 @@ async def test_unknown_workload_is_a_tool_error():
         await k.resolve_workload("shop", "ghost")
 
 
+async def test_read_workload_of_a_given_kind_or_the_first_found():
+    k, _, _ = make_kube(objects=[statefulset("redis"), deployment("redis-proxy")])
+    kind, obj = await k.read_workload("shop", "redis")
+    assert (kind, obj.metadata.name) == ("StatefulSet", "redis")
+    assert (await k.read_workload("shop", "redis", kind="StatefulSet"))[0] == "StatefulSet"
+    with pytest.raises(ToolError, match="no Deployment named redis in namespace shop"):
+        await k.read_workload("shop", "redis", kind="Deployment")
+
+
+async def test_owned_returns_the_objects_not_just_names():
+    rs = replicaset("cart-5d4f7b8c9", "cart")
+    owned_pod = pod("cart-5d4f7b8c9-x2kqz", "ReplicaSet", "cart-5d4f7b8c9", "cart")
+    k, _, _ = make_kube(objects=[deployment("cart")], replicasets=[rs], pods=[owned_pod])
+    kind, obj = await k.read_workload("shop", "cart")
+    assert await k.owned(kind, obj, "shop") == ([rs], [owned_pod])
+
+
+async def test_namespace_exists():
+    k, _, _ = make_kube()
+    assert await k.namespace_exists("shop") is True
+    assert await k.namespace_exists("ghost") is False
+
+
+async def test_read_pod():
+    p = pod("cart-0", "StatefulSet", "cart", "cart")
+    k, _, _ = make_kube(pods=[p])
+    assert await k.read_pod("shop", "cart-0") is p
+    with pytest.raises(ToolError, match="no Pod named ghost-0 in namespace shop"):
+        await k.read_pod("shop", "ghost-0")
+
+
 async def test_selector_without_match_labels_lists_everything_and_relies_on_ownership():
     d = deployment("cart")
     d.spec.selector.match_labels = None
@@ -206,6 +237,7 @@ async def test_every_api_call_carries_the_timeout():
     )
     await k.list_events("shop")
     await k.resolve_workload("shop", "cart")
+    await k.namespace_exists("shop")
     assert core.timeouts and apps.timeouts
     assert set(core.timeouts + apps.timeouts) == {(5.0, 20.0)}
 

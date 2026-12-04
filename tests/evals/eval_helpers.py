@@ -37,6 +37,60 @@ EVENTS: dict[str, Any] = {
     ],
 }
 
+DESCRIBE: dict[str, Any] = {
+    "namespace": "shop",
+    "kind": "Deployment",
+    "name": "cart",
+    "replicas": {"desired": 1, "ready": 0, "updated": 1, "available": 0},
+    "revision": "2",
+    "pod_template_hash": "5d4f7b8c9",
+    "conditions": [],
+    "containers": [],
+    "pods_total": 1,
+    "truncated": False,
+    "pods": [
+        {
+            "name": "cart-5d4f7b8c9-x2kqz",
+            "phase": "Pending",
+            "revision_hash": "5d4f7b8c9",
+            "node": "kind-worker",
+            "ready": False,
+            "restarts": 0,
+            "containers": [
+                {
+                    "name": "server",
+                    "init": False,
+                    "ready": False,
+                    "restarts": 0,
+                    "waiting_reason": "ErrImagePull",
+                    "waiting_message": "",
+                    "last_terminated_reason": None,
+                    "last_exit_code": None,
+                    "last_finished_at": None,
+                    "last_message": "",
+                }
+            ],
+        }
+    ],
+}
+_WINDOW = {
+    "from": "2026-12-01T11:45:00+00:00",
+    "to": "2026-12-01T12:00:00+00:00",
+    "lines": 0,
+    "truncated": False,
+}
+LOGS: dict[str, Any] = {
+    "namespace": "shop",
+    "workload": "cart",
+    "window": "15m",
+    "selector": '{namespace="shop", app="cart"}',
+    "incident": _WINDOW,
+    "baseline": _WINDOW,
+    "templates_total": 0,
+    "truncated": False,
+    "templates": [],
+}
+
 
 def scenario_dict(**overrides: Any) -> dict[str, Any]:
     raw: dict[str, Any] = {
@@ -60,7 +114,17 @@ def scenario_dict(**overrides: Any) -> dict[str, Any]:
                 "tool": "kube_events",
                 "args": {"namespace": "shop", "workload": "cart", "since_minutes": 60},
                 "response": EVENTS,
-            }
+            },
+            {
+                "tool": "kube_describe",
+                "args": {"namespace": "shop", "kind": None, "name": "cart"},
+                "response": DESCRIBE,
+            },
+            {
+                "tool": "loki_query",
+                "args": {"namespace": "shop", "workload": "cart", "window": "15m", "compare_baseline": True},
+                "response": LOGS,
+            },
         ],
     }
     raw.update(overrides)

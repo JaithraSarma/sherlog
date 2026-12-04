@@ -1,7 +1,61 @@
 {
-  "estimated_tokens": 326,
+  "estimated_tokens": 1459,
   "spec_revision": "2025-11-25",
   "tools": [
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Spec and status of a Deployment, StatefulSet, DaemonSet or Pod: replicas, conditions, current revision, containers (image, requests/limits, probes, env var names) and up to 10 pods, failing first, with phase, restarts, revision hash, waiting reason and last termination (reason, exit code, time). Without `kind`, the Deployment, StatefulSet or DaemonSet of that name. Annotations and env values are never returned.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "Deployment",
+                  "StatefulSet",
+                  "DaemonSet",
+                  "Pod"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Object kind; omit to find the Deployment, StatefulSet or DaemonSet by name.",
+            "title": "Kind"
+          },
+          "name": {
+            "description": "Object name.",
+            "maxLength": 253,
+            "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)*$",
+            "title": "Name",
+            "type": "string"
+          },
+          "namespace": {
+            "description": "Namespace of the object.",
+            "maxLength": 63,
+            "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$",
+            "title": "Namespace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "namespace",
+          "name"
+        ],
+        "title": "KubeDescribeArgs",
+        "type": "object"
+      },
+      "name": "kube_describe"
+    },
     {
       "annotations": {
         "destructiveHint": false,
@@ -51,6 +105,120 @@
         "type": "object"
       },
       "name": "kube_events"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "A workload's logs, mined into templates and compared with the same window 24 h earlier: new templates, error templates and rate changes, at most 30, each with code-computed facts (signal such as dns-error, pool-exhausted, conn-refused, tls-error, oom; count; new; rate change) plus a severity and short summary. Raw log lines are never returned.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "compare_baseline": {
+            "default": true,
+            "description": "Also read the same window 24 h earlier and report only what changed.",
+            "title": "Compare Baseline",
+            "type": "boolean"
+          },
+          "namespace": {
+            "description": "Namespace of the workload.",
+            "maxLength": 63,
+            "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$",
+            "title": "Namespace",
+            "type": "string"
+          },
+          "window": {
+            "description": "How far back from now to read.",
+            "enum": [
+              "15m",
+              "1h"
+            ],
+            "title": "Window",
+            "type": "string"
+          },
+          "workload": {
+            "description": "Workload name, as its pods' app label carries it.",
+            "maxLength": 253,
+            "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)*$",
+            "title": "Workload",
+            "type": "string"
+          }
+        },
+        "required": [
+          "namespace",
+          "workload",
+          "window"
+        ],
+        "title": "LokiQueryArgs",
+        "type": "object"
+      },
+      "name": "loki_query"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Prometheus metrics for a workload from a fixed template catalogue (no free-form PromQL): restarts, oom_kills, memory_working_set_vs_limit, cpu_usage_vs_limit, cpu_throttling_ratio, http_5xx_rate, http_p99_latency (ms), http_request_rate, pod_ready_ratio. Returns min/max/last/mean/trend per series (at most 10); `no_data` (with a reason) means no series, which is not the same as zero.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "namespace": {
+            "description": "Namespace of the workload.",
+            "maxLength": 63,
+            "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$",
+            "title": "Namespace",
+            "type": "string"
+          },
+          "template": {
+            "description": "Query template from the catalogue.",
+            "enum": [
+              "restarts",
+              "oom_kills",
+              "memory_working_set_vs_limit",
+              "cpu_usage_vs_limit",
+              "cpu_throttling_ratio",
+              "http_5xx_rate",
+              "http_p99_latency",
+              "http_request_rate",
+              "pod_ready_ratio"
+            ],
+            "title": "Template",
+            "type": "string"
+          },
+          "window": {
+            "description": "How far back from now to query.",
+            "enum": [
+              "15m",
+              "1h",
+              "6h"
+            ],
+            "title": "Window",
+            "type": "string"
+          },
+          "workload": {
+            "description": "Deployment, StatefulSet or DaemonSet name.",
+            "maxLength": 253,
+            "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)*$",
+            "title": "Workload",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template",
+          "namespace",
+          "workload",
+          "window"
+        ],
+        "title": "PromQueryArgs",
+        "type": "object"
+      },
+      "name": "prom_query"
     }
   ]
 }

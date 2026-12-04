@@ -46,6 +46,7 @@ def test_defaults():
     assert s.coalesce_window_s == 600
     assert s.retention_days == 14
     assert s.worker_concurrency == 1
+    assert s.loki_app_label == "app"
     assert s.database_url is None
 
 
@@ -159,7 +160,15 @@ def test_list_settings_from_env(monkeypatch):
 
 @pytest.mark.parametrize(
     "overrides",
-    [{"breaker_ratio": 0}, {"breaker_ratio": 1.5}, {"worker_concurrency": 0}, {"reasoning_effort": "max"}],
+    [
+        {"breaker_ratio": 0},
+        {"breaker_ratio": 1.5},
+        {"worker_concurrency": 0},
+        {"reasoning_effort": "max"},
+        # Goes into LogQL selectors: anything but a label name could change the query.
+        {"loki_app_label": 'app="x",namespace'},
+        {"loki_app_label": "app.kubernetes.io/name"},
+    ],
 )
 def test_invalid_values_rejected(overrides):
     with pytest.raises(ValidationError):

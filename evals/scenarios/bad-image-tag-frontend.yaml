@@ -1,8 +1,12 @@
 # A rollout set frontend's image to a tag that does not exist in the registry; the new pod never starts and
 # the rollout stalls while the old ReplicaSet keeps serving.
 #
-# Fixtures were produced by running the real kube_events handler over hand-written events modelled on Online
-# Boutique v0.10.2 on kind; they are not a recording from a live cluster.
+# The new pod waits in ImagePullBackOff; the old pod keeps logging the same requests as a day earlier, so the log
+# diff is empty.
+#
+# Fixtures were produced by running the real kube_events, kube_describe and loki_query handlers (no triage
+# model) over hand-written events, objects and log lines modelled on Online Boutique v0.10.2 on kind; they are
+# not a recording from a live cluster.
 id: bad-image-tag-frontend
 title: frontend rollout to an image tag that does not exist
 synthetic: true
@@ -97,3 +101,128 @@ fixtures:
           count: 1
           first_seen: "2026-11-25T09:26:41+00:00"
           last_seen: "2026-11-25T09:26:41+00:00"
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: null
+      name: frontend
+    response:
+      namespace: boutique
+      kind: Deployment
+      name: frontend
+      replicas:
+        desired: 1
+        ready: 1
+        updated: 1
+        available: 1
+      revision: '2'
+      pod_template_hash: 7d9f8c6b5d
+      conditions:
+      - type: Available
+        status: 'True'
+        reason: MinimumReplicasAvailable
+        message: Deployment has minimum availability.
+      - type: Progressing
+        status: 'False'
+        reason: ProgressDeadlineExceeded
+        message: ReplicaSet "frontend-7d9f8c6b5d" has timed out progressing.
+      containers:
+      - name: server
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.22
+        requests:
+          cpu: 100m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: http
+            path: /_healthz
+            port: '8080'
+            initial_delay_s: 10
+            period_s: null
+            timeout_s: null
+            failure_threshold: null
+          readiness:
+            action: http
+            path: /_healthz
+            port: '8080'
+            initial_delay_s: 10
+            period_s: null
+            timeout_s: null
+            failure_threshold: null
+          startup: null
+        env_names:
+        - PORT
+        - PRODUCT_CATALOG_SERVICE_ADDR
+        - CURRENCY_SERVICE_ADDR
+        - CART_SERVICE_ADDR
+        - RECOMMENDATION_SERVICE_ADDR
+        - SHIPPING_SERVICE_ADDR
+        - CHECKOUT_SERVICE_ADDR
+        - AD_SERVICE_ADDR
+        - SHOPPING_ASSISTANT_SERVICE_ADDR
+        - ENABLE_PROFILER
+        env_from: []
+      pods_total: 2
+      truncated: false
+      pods:
+      - name: frontend-7d9f8c6b5d-m4ntp
+        phase: Pending
+        revision_hash: 7d9f8c6b5d
+        node: kind-worker
+        ready: false
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: false
+          restarts: 0
+          waiting_reason: ImagePullBackOff
+          waiting_message: Back-off pulling image "us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.22"
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+      - name: frontend-5c8d6f9b47-x2kqz
+        phase: Running
+        revision_hash: 5c8d6f9b47
+        node: kind-worker2
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: loki_query
+    args:
+      namespace: boutique
+      workload: frontend
+      window: 15m
+      compare_baseline: true
+    response:
+      namespace: boutique
+      workload: frontend
+      window: 15m
+      selector: '{namespace="boutique", app="frontend"}'
+      incident:
+        from: '2026-11-25T09:32:00+00:00'
+        to: '2026-11-25T09:47:00+00:00'
+        lines: 264
+        truncated: false
+      baseline:
+        from: '2026-11-24T09:32:00+00:00'
+        to: '2026-11-24T09:47:00+00:00'
+        lines: 274
+        truncated: false
+      templates_total: 0
+      truncated: false
+      templates: []

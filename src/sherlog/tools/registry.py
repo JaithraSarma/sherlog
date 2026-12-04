@@ -5,13 +5,16 @@ Every tool is read-only by construction: handlers only list and read, and no wri
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
 from sherlog.clock import Clock, utc_now
 from sherlog.config import Settings
 from sherlog.tools.kube import Kube
+
+if TYPE_CHECKING:
+    from sherlog.llm.client import LLMSession
 
 
 @dataclass(frozen=True)
@@ -21,7 +24,7 @@ class ToolContext:
 
     settings: Settings
     kube: Kube | None = None
-    triage_llm: object | None = None
+    triage_llm: "LLMSession | None" = None
     clock: Clock = utc_now
 
 
@@ -40,7 +43,7 @@ class Tool:
 def build_registry(settings: Settings) -> dict[str, Tool]:
     """Every tool, by name."""
     # Imported here because tool modules import `Tool`/`ToolContext` from this module.
-    from sherlog.tools import kube_events
+    from sherlog.tools import kube_describe, kube_events, loki, prom
 
     tools = [
         Tool(
@@ -49,6 +52,29 @@ def build_registry(settings: Settings) -> dict[str, Tool]:
             args_model=kube_events.KubeEventsArgs,
             handler=kube_events.handle,
             digest=kube_events.digest,
+        ),
+        Tool(
+            name="kube_describe",
+            description=kube_describe.DESCRIPTION,
+            args_model=kube_describe.KubeDescribeArgs,
+            handler=kube_describe.handle,
+            digest=kube_describe.digest,
+        ),
+        Tool(
+            name="prom_query",
+            description=prom.DESCRIPTION,
+            args_model=prom.PromQueryArgs,
+            handler=prom.handle,
+            digest=prom.digest,
+            cacheable_s=60,
+        ),
+        Tool(
+            name="loki_query",
+            description=loki.DESCRIPTION,
+            args_model=loki.LokiQueryArgs,
+            handler=loki.handle,
+            digest=loki.digest,
+            cacheable_s=60,
         ),
     ]
     return {tool.name: tool for tool in tools}

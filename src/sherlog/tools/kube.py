@@ -19,6 +19,12 @@ from sherlog.errors import FrameworkError, ToolError
 from sherlog.k8s_names import POD_SUFFIX
 
 _ORDINAL = re.compile(r"[0-9]+")
+# Workload kinds and the AppsV1Api method that reads each; tried in this order when the kind is not given.
+WORKLOAD_KINDS = {
+    "Deployment": "read_namespaced_deployment",
+    "StatefulSet": "read_namespaced_stateful_set",
+    "DaemonSet": "read_namespaced_daemon_set",
+}
 
 
 @dataclass(frozen=True)
@@ -107,34 +113,49 @@ class Kube:
         """Core v1 events in `namespace` (the API keeps about an hour of them)."""
         return (await self._call(self._core.list_namespaced_event, namespace)).items
 
-    async def resolve_workload(self, namespace: str, name: str) -> Workload:
-        """The Deployment, StatefulSet or DaemonSet called `name`, tried in that order, with what it owns."""
-        readers = [
-            ("Deployment", self._apps.read_namespaced_deployment),
-            ("StatefulSet", self._apps.read_namespaced_stateful_set),
-            ("DaemonSet", self._apps.read_namespaced_daemon_set),
-        ]
-        for kind, reader in readers:
+    async def namespace_exists(self, name: str) -> bool:
+        """Whether namespace `name` exists."""
+        return await self._call(self._core.read_namespace, name, missing_ok=True) is not None
+
+    async def read_pod(self, namespace: str, name: str) -> Any:
+        """Pod `name`; a missing pod is a ToolError the model can correct."""
+        found = await self._call(self._core.read_namespaced_pod, name, namespace, missing_ok=True)
+        if found is None:
+            raise ToolError(f"no Pod named {name} in namespace {namespace}")
+        return found
+
+    async def read_workload(self, namespace: str, name: str, kind: str | None = None) -> tuple[str, Any]:
+        """(kind, object) for the workload `name` of `kind`, or without `kind` the first Deployment,
+        StatefulSet or DaemonSet of that name, tried in that order."""
+        for candidate in [kind] if kind else list(WORKLOAD_KINDS):
+            reader = getattr(self._apps, WORKLOAD_KINDS[candidate])
             obj = await self._call(reader, name, namespace, missing_ok=True)
             if obj is not None:
-                return await self._with_owned(kind, obj, namespace)
-        raise ToolError(f"no Deployment, StatefulSet or DaemonSet named {name} in namespace {namespace}")
+                return candidate, obj
+        what = kind or "Deployment, StatefulSet or DaemonSet"
+        raise ToolError(f"no {what} named {name} in namespace {namespace}")
 
-    async def _with_owned(self, kind: str, obj: Any, namespace: str) -> Workload:
+    async def resolve_workload(self, namespace: str, name: str) -> Workload:
+        """The Deployment, StatefulSet or DaemonSet called `name`, tried in that order, with what it owns."""
+        kind, obj = await self.read_workload(namespace, name)
+        replicasets, pods = await self.owned(kind, obj, namespace)
+        return Workload(
+            kind=kind,
+            name=obj.metadata.name,
+            replicasets=frozenset(rs.metadata.name for rs in replicasets),
+            pods=frozenset(p.metadata.name for p in pods),
+        )
+
+    async def owned(self, kind: str, obj: Any, namespace: str) -> tuple[list[Any], list[Any]]:
+        """(ReplicaSets, pods) the workload owns now. Only a Deployment owns ReplicaSets."""
         selector = _label_selector(obj.spec.selector)
         owner_uids = {obj.metadata.uid}
-        replicasets: set[str] = set()
+        replicasets: list[Any] = []
         if kind == "Deployment":
             listed = await self._call(
                 self._apps.list_namespaced_replica_set, namespace, label_selector=selector
             )
-            owned = [rs for rs in listed.items if _owned_by(rs, owner_uids)]
-            replicasets = {rs.metadata.name for rs in owned}
-            owner_uids = {rs.metadata.uid for rs in owned}
+            replicasets = [rs for rs in listed.items if _owned_by(rs, owner_uids)]
+            owner_uids = {rs.metadata.uid for rs in replicasets}
         pods = await self._call(self._core.list_namespaced_pod, namespace, label_selector=selector)
-        return Workload(
-            kind=kind,
-            name=obj.metadata.name,
-            replicasets=frozenset(replicasets),
-            pods=frozenset(p.metadata.name for p in pods.items if _owned_by(p, owner_uids)),
-        )
+        return replicasets, [p for p in pods.items if _owned_by(p, owner_uids)]

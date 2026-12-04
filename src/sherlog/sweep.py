@@ -9,7 +9,11 @@ from sherlog.tools.gateway import ToolGateway, ToolResult
 async def first_sweep(gateway: ToolGateway, alert: Alert) -> list[ToolResult]:
     """Evidence gathered before any reasoning, through `gateway` like every other call.
 
-    An alert without a namespace label has nothing namespace-scoped to sweep, so no tool budget is spent.
+    Events for the alert's namespace (narrowed to its workload when the alert names one); then, for a named
+    workload, its status and its logs against yesterday's. Without a workload there is nothing to describe,
+    and logs are never read with a bare namespace selector. An alert without a namespace label has nothing
+    namespace-scoped to sweep, so no tool budget is spent. Tool failures come back as error results and do
+    not stop the later calls.
     """
     namespace = alert.labels.get("namespace")
     if namespace is None:
@@ -18,4 +22,12 @@ async def first_sweep(gateway: ToolGateway, alert: Alert) -> list[ToolResult]:
     workload = workload_of(alert)
     if workload is not None:
         args["workload"] = workload
-    return [await gateway.call("kube_events", args)]
+    results = [await gateway.call("kube_events", args)]
+    if workload is None:
+        return results
+    results.append(await gateway.call("kube_describe", {"namespace": namespace, "name": workload}))
+    # 15 minutes: the alert fired minutes ago, and a longer window dilutes its templates' rates.
+    results.append(
+        await gateway.call("loki_query", {"namespace": namespace, "workload": workload, "window": "15m"})
+    )
+    return results

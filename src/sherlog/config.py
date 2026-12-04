@@ -165,6 +165,9 @@ class Settings(BaseSettings):
 
     prometheus_url: str | None = None
     loki_url: str | None = None
+    # The static Loki stream label that names a workload (Promtail's Kubernetes config sets `app`). It goes
+    # into every LogQL selector, so it is held to Loki's label-name grammar.
+    loki_app_label: str = Field(default="app", pattern=r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
     github_token: SecretStr | None = None
     github_token_file: Path | None = None
