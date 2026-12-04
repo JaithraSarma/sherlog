@@ -20,6 +20,7 @@ from sherlog.llm.budget import InvestigationBudget, MemoryDailyBudget
 from sherlog.llm.cassette import LLMCassette
 from sherlog.llm.client import LLMClient, estimate_tokens
 from sherlog.llm.limiter import RateLimiter
+from sherlog.vocab import Category
 
 GROQ = ProviderConfig(
     name="groq",
@@ -296,6 +297,16 @@ async def test_a_refused_tool_call_comes_back_as_a_reply_the_model_can_correct()
     assert (reply.prompt_tokens, reply.completion_tokens) == (estimate, 0)
     assert await daily.used("big") == estimate
     assert len(server.chat_bodies()) == 1
+
+
+async def test_a_refusal_listing_every_category_reaches_the_model_whole():
+    allowed = ", ".join(f"'{c.value}'" for c in Category)
+    message = f"parameters for tool submit_verdict did not match schema: /primary_category: one of {allowed}"
+    client, server, _, _ = make()
+    server.replies.append(tool_use_failed(message))
+    session = await client.for_investigation("inv-1")
+    reply = await session.chat("reasoning", MESSAGES)
+    assert reply.error.endswith("'unknown'")
 
 
 async def test_other_bad_requests_are_bugs_and_propagate():

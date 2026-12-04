@@ -6,7 +6,7 @@ from dataclasses import replace
 import httpx2
 import pytest
 from fake_llm import PROVIDER, ScriptedLLM, call, client, reply, settings
-from test_investigator import OOM, OOM_EVENTS_ARGS, finding, replay_gateway, verdict
+from test_investigator import NS_EVENTS_ARGS, OOM, UNANSWERED, finding, replay_gateway, verdict
 
 from sherlog.config import ProviderConfig
 from sherlog.integrations.alertmanager import dedup_key, stored_alert
@@ -117,7 +117,7 @@ async def investigation(pool) -> dict:
 @pytest.mark.pg
 async def test_a_failed_attempt_resumes_from_its_checkpoint_in_the_next(pg_pool):
     llm = ScriptedLLM(
-        [reply(call("kube_events", OOM_EVENTS_ARGS), finding()), httpx2.Response(401, json={"error": "no"})]
+        [reply(call("kube_events", NS_EVENTS_ARGS), finding()), httpx2.Response(401, json={"error": "no"})]
     )
     w = pg_worker(pg_pool, llm)
     await w.queue.enqueue_or_coalesce(dedup_key(OOM.alert), stored_alert(OOM.alert))
@@ -127,7 +127,7 @@ async def test_a_failed_attempt_resumes_from_its_checkpoint_in_the_next(pg_pool)
 
     async with pg_pool.connection() as conn:
         await conn.execute("UPDATE investigations SET run_after = now()")
-    llm.script += [reply(call("kube_events", OOM_EVENTS_ARGS)), reply(call("submit_verdict", verdict()))]
+    llm.script += [reply(call("kube_describe", UNANSWERED)), reply(call("submit_verdict", verdict()))]
     assert await w.run_once()
     done = await investigation(pg_pool)
     assert (done["state"], done["stopped_by"], done["provider"]) == ("done", "verdict", "groq")

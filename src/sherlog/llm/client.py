@@ -1,4 +1,4 @@
-"""The one LLM client: any OpenAI-compatible endpoint, with the provider pinned per investigation (Â§27).
+"""The one LLM client: any OpenAI-compatible endpoint, with the provider pinned per investigation (§27).
 
 Providers differ only in data (`ProviderConfig`), never in code paths, so there is no provider hierarchy.
 Every call is bounded before it is sent (prompt size, investigation budget, per-model rate limit) and
@@ -32,7 +32,8 @@ MAX_ATTEMPTS = 3
 MAX_RETRY_AFTER_S = MAX_BLOCK_S
 # Groq's error code for a model-written tool call that breaks the schema it was given.
 TOOL_USE_FAILED = "tool_use_failed"
-_REFUSAL_MAX_CHARS = 300
+# Long enough for a refusal that lists every allowed enum value (the full root-cause vocabulary).
+_REFUSAL_MAX_CHARS = 1000
 # OpenAI's SDK refuses to build a client without a key and would otherwise fall back to OPENAI_API_KEY from
 # the environment, which must never be sent to some other provider. Keyless endpoints (Ollama) ignore it.
 _NO_KEY = "unused"

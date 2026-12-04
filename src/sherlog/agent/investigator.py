@@ -1,14 +1,16 @@
-"""The investigator: a hand-rolled state machine whose working memory is the findings ledger (Ã‚Â§17).
+"""The investigator: a hand-rolled state machine whose working memory is the findings ledger (§17).
 
 TOOL_CALL runs queued investigation tools (the first sweep's calls open the queue); EVIDENCE_EVAL indexes
 what came back; HYPOTHESIS_UPDATE applies the model's ledger actions and judges its verdict; PLAN rebuilds the
 prompt from state (never from chat history) and asks the reasoning model for its next actions; STOP ends it.
 
-Budgets are enforced here and in the LLM session, not in the prompt. When one runs low the model gets one
-forced submit_verdict. A verdict that fails validation is fed back once; a second failure, or a budget spent
-without a valid verdict, ends with the rules baseline over the same results (`baseline_fallback`).
-FrameworkErrors propagate: the worker retries the attempt, and the next attempt resumes from the checkpoint
-saved after every tool call.
+Budgets are enforced here and in the LLM session, not in the prompt. The investigation moves to its verdict
+phase while two LLM calls are still left: when a budget runs low, or after two turns in a row that gathered
+nothing new (a call that repeats an executed one is not run again). In that phase submit_verdict is forced,
+and a refused or invalid verdict is fed back for one retry. Outside it, an invalid verdict is fed back once.
+Either way, a verdict that still fails ends with the rules baseline over the same results
+(`baseline_fallback`). FrameworkErrors propagate: the worker retries the attempt, and the next attempt
+resumes from the checkpoint saved after every tool call.
 """
 
 import json
@@ -34,6 +36,7 @@ from sherlog.agent.prompts import (
 )
 from sherlog.baseline import diagnose
 from sherlog.clock import Clock, utc_now
+from sherlog.context.redact import redact
 from sherlog.errors import BudgetExceeded, FrameworkError, MixedProviderRun
 from sherlog.integrations.alertmanager import Alert, alert_digest
 from sherlog.llm.budget import BudgetKind, InvestigationBudget
@@ -41,16 +44,22 @@ from sherlog.llm.client import LLMSession, estimate_tokens
 from sherlog.observability import span
 from sherlog.sweep import sweep_calls
 from sherlog.tools.gateway import ToolGateway, ToolResult
+from sherlog.tools.recorder import canonical_json
 from sherlog.verdict import FindingsLedger, Verdict
 
 log = logging.getLogger(__name__)
 
-CHECKPOINT_VERSION = 1
+CHECKPOINT_VERSION = 2
 CheckpointSink = Callable[[dict[str, Any]], Awaitable[bool]]
-# Notes shown back to the model per turn, and the length of each: bounded so a reply full of bad calls
-# cannot crowd the evidence out of the next prompt.
+# Notes shown back to the model per turn: bounded in number and in total size so a reply full of bad calls
+# cannot crowd the evidence out of the next prompt. One note fits a provider refusal that lists the enum.
 _MAX_NOTES = 12
-_NOTE_MAX_CHARS = 400
+_NOTE_MAX_CHARS = 1000
+_NOTES_MAX_CHARS = 2400
+# Model turns in a row that may gather nothing new before the verdict phase starts.
+MAX_STALLED_TURNS = 2
+# Verdict-phase turns: the forced one and its single retry.
+MAX_FINAL_TURNS = 2
 
 
 class Phase(StrEnum):
@@ -66,6 +75,8 @@ class Action(BaseModel):
 
     name: str
     arguments: str | dict[str, Any]
+    # One of the opening sweep's calls, whose digest stays in every prompt.
+    opening: bool = False
 
 
 @dataclass(frozen=True)
@@ -124,18 +135,24 @@ class Investigator:
         self.phase = Phase.TOOL_CALL
         self.queue: list[Action] = []
         self.actions: list[Action] = []
-        # Refs of results the model has not been shown yet, and what its last actions did.
-        self.fresh: list[str] = []
+        # Refs of the opening sweep's results, and what the model's last actions did.
+        self.opening: list[str] = []
         self.notes: list[str] = []
         self.verdict_failures = 0
-        # The budget that forced the final verdict turn, once one has.
-        self.forced: BudgetKind | None = None
+        # Why the verdict phase started (`budget_<kind>` or `no_progress`), once it has, and its turns so far.
+        self.ending: str | None = None
+        self.final_turns = 0
+        self.stalled = 0
+        # Whether the model's current turn has gathered anything new; None outside a model turn (the sweep).
+        self.progress: bool | None = None
         self.verdict: Verdict | None = None
         self.stopped_by = ""
         self._indexed = 0
         self._timeline: ToolResult | None = None
         self._eligible: dict[str, list[bool]] = {}
         self._implicated: set[str] = set()
+        # Executed calls by (tool, validated args), so a repeat is answered from the record, not run again.
+        self._calls: dict[str, str] = {}
 
     async def run(self, alert: Alert, checkpoint: dict[str, Any] | None = None) -> InvestigationResult:
         """Investigate `alert`, or carry on from a previous attempt's `checkpoint`."""
@@ -143,7 +160,7 @@ class Investigator:
         if checkpoint is not None:
             self._restore(checkpoint)
         else:
-            self.queue = [Action(name=name, arguments=args) for name, args in sweep_calls(alert)]
+            self.queue = [Action(name=n, arguments=a, opening=True) for n, a in sweep_calls(alert)]
             if not self.queue:
                 # No namespace label: nothing to sweep and no evidence to reason over.
                 return self._result("no_namespace")
@@ -165,18 +182,30 @@ class Investigator:
     async def _tool_call(self) -> Phase:
         while self.queue:
             action = self.queue.pop(0)
+            args = _json_object(action.arguments)
+            key = self._call_key(action.name, args)
+            if key is not None and key in self._calls:
+                self._note(
+                    f"{action.name} not run: duplicate of {self._calls[key]}; its digest is in Opening "
+                    "evidence or Recent evidence"
+                )
+                continue
             try:
                 self.budget.check("tool_calls")
                 self.budget.check("wall_clock")
             except BudgetExceeded as e:
                 self._note(f"{action.name} not run: the {e.limit} budget is spent")
                 continue
-            args = _json_object(action.arguments)
             # Unparseable arguments still go through the gateway, which records and reports them.
             result = await self.gateway.call(action.name, args if args is not None else action.arguments)
             self.budget.spend("tool_calls")
             self.results.append(result)
-            self.fresh.append(result.ref)
+            if key is not None:
+                self._calls[key] = result.ref
+            if action.opening:
+                self.opening.append(result.ref)
+            if not result.is_error and self.progress is not None:
+                self.progress = True
             await self._checkpoint(Phase.TOOL_CALL)
         return Phase.EVIDENCE_EVAL
 
@@ -201,75 +230,89 @@ class Investigator:
             verdict, problems = self._judge(verdicts[0])
             if verdict is not None and not problems:
                 self.verdict = verdict
-                self.stopped_by = f"budget_{self.forced}" if self.forced else "verdict"
+                self.stopped_by = self.ending or "verdict"
                 return Phase.STOP
-            self.verdict_failures += 1
-            if self.verdict_failures >= 2:
-                return self._fallback("invalid_verdict")
             # Guidance first: a long problem (an enum listing every category) is what the cap cuts.
-            self._note(
-                "submit_verdict rejected; fix and resubmit, a second rejection ends the investigation: "
-                + "; ".join(problems)
-            )
-        if self.forced is not None:
-            # The forced turn was the last one, and it produced no valid verdict.
-            return self._fallback(f"budget_{self.forced}")
+            if self.ending is None:
+                self.verdict_failures += 1
+                if self.verdict_failures >= 2:
+                    return self._fallback("invalid_verdict")
+                self._note(
+                    "submit_verdict rejected; fix and resubmit, a second rejection ends the investigation: "
+                    + "; ".join(problems)
+                )
+            else:
+                self._note("submit_verdict rejected; fix and resubmit: " + "; ".join(problems))
+        model_turn = self.progress is not None
+        if self.ending is not None and model_turn:
+            self.final_turns += 1
+            if self.final_turns >= MAX_FINAL_TURNS:
+                return self._fallback(self.ending)
+        elif model_turn:
+            self.stalled = 0 if self.progress else self.stalled + 1
+            if self.stalled >= MAX_STALLED_TURNS:
+                self.ending = "no_progress"
+        self.progress = None
         await self._checkpoint(Phase.PLAN)
         return Phase.PLAN
 
     async def _plan(self) -> Phase:
         left = self.budget.remaining()
+        if self.ending is None:
+            need = self._need(self._messages(left))
+            low = self._running_low(left, need)
+            if low is not None:
+                self.ending = f"budget_{low}"
         messages = self._messages(left)
-        need = estimate_tokens(messages, self.tools) + self.settings.completion_cap("reasoning")
-        if self.forced is None:
-            self.forced = self._running_low(left, need)
-            if self.forced is not None:
-                messages = self._messages(left)
-                need = estimate_tokens(messages, self.tools) + self.settings.completion_cap("reasoning")
+        need = self._need(messages)
         if left["llm_calls"] < 1 or left["tokens"] < need or left["wall_clock"] <= 0:
-            return self._fallback(f"budget_{self.forced or 'tokens'}")
+            return self._fallback(self.ending or "budget_tokens")
         try:
             response = await self.session.chat(
                 "reasoning",
                 messages,
                 tools=self.tools,
-                tool_choice=FORCE_VERDICT if self.forced else None,
+                tool_choice=FORCE_VERDICT if self.ending else None,
             )
         except BudgetExceeded as e:
             return self._fallback(f"budget_{e.limit}")
         pinned = (self.session.provider.name, self.session.model_for("reasoning"))
         if (response.provider, response.model) != pinned:
             raise MixedProviderRun(f"reply from {response.provider} {response.model}, pinned to {pinned}")
-        # Shown now, so they are no longer news; state changes only after the call succeeded, so a retried
-        # attempt resumes with the same context.
-        self.fresh, self.notes = [], []
+        # State changes only after the call succeeded, so a retried attempt resumes with the same context.
+        self.notes = []
+        self.progress = False
         calls = [Action(name=c.name, arguments=c.arguments) for c in response.tool_calls]
         self.actions = [a for a in calls if a.name in LOCAL_TOOLS]
-        self.queue = [] if self.forced else [a for a in calls if a.name not in LOCAL_TOOLS]
+        self.queue = [] if self.ending else [a for a in calls if a.name not in LOCAL_TOOLS]
         if response.error is not None:
             self._note(f"the provider refused your last tool call: {response.error}")
         elif not calls:
-            self._note("your last reply called no tool; call a tool, record findings or submit_verdict")
+            self._note("your last reply called no tool; call a tool or submit_verdict")
         return Phase.TOOL_CALL
 
     # Helpers
 
+    def _need(self, messages: list[dict[str, Any]]) -> int:
+        return estimate_tokens(messages, self.tools) + self.settings.completion_cap("reasoning")
+
     def _running_low(self, left: dict[BudgetKind, int | float], need: int) -> BudgetKind | None:
-        """The budget that leaves room for nothing but the final verdict call, or None."""
+        """The budget that leaves room for nothing but the verdict phase's two calls, or None."""
         if left["tool_calls"] < 1:
             return "tool_calls"
-        if left["llm_calls"] < 2:
+        if left["llm_calls"] < 1 + MAX_FINAL_TURNS:
             return "llm_calls"
-        if left["tokens"] < 2 * need:
+        if left["tokens"] < (1 + MAX_FINAL_TURNS) * need:
             return "tokens"
         # A slow provider reply may take the whole HTTP timeout.
-        if left["wall_clock"] < 2 * self.settings.llm_timeout_s:
+        if left["wall_clock"] < (1 + MAX_FINAL_TURNS) * self.settings.llm_timeout_s:
             return "wall_clock"
         return None
 
     def _messages(self, left: dict[BudgetKind, int | float]) -> list[dict[str, Any]]:
-        by_ref = {r.ref: r for r in self.results}
         changes = self._timeline
+        shown = [r for r in self.results if changes is None or r.ref != changes.ref]
+        opening = set(self.opening)
         turn = Turn(
             alert=alert_digest(self.alert),
             # Wall clock is left out: it differs between a recording and its replay.
@@ -281,18 +324,27 @@ class Investigator:
             ledger=self.ledger.active(),
             calls=[r.ref + (" (error)" if r.is_error else "") for r in self.results],
             changes=None if changes is None else Evidence(changes.ref, changes.digest),
-            fresh=[
-                Evidence(ref, by_ref[ref].digest)
-                for ref in self.fresh
-                if changes is None or ref != changes.ref
-            ],
-            final=self.forced is not None,
+            opening=[Evidence(r.ref, r.digest) for r in shown if r.ref in opening],
+            recent=[Evidence(r.ref, r.digest) for r in reversed(shown) if r.ref not in opening],
+            final=self.ending is not None,
         )
         return fit_messages(turn, self._tag, self.tools, self.settings.prompt_token_limit)
 
     def _note(self, text: str) -> None:
-        if len(self.notes) < _MAX_NOTES:
-            self.notes.append(text[:_NOTE_MAX_CHARS])
+        used = sum(len(n) for n in self.notes)
+        if len(self.notes) < _MAX_NOTES and used < _NOTES_MAX_CHARS:
+            self.notes.append(text[: min(_NOTE_MAX_CHARS, _NOTES_MAX_CHARS - used)])
+
+    def _call_key(self, name: str, args: dict[str, Any] | None) -> str | None:
+        """The identity of a call as the gateway would record it (validated, redacted args), or None when the
+        gateway would refuse it anyway."""
+        if args is None or name not in self.gateway.allowlist:
+            return None
+        try:
+            parsed = self.gateway.tools[name].args_model.model_validate(args)
+        except ValidationError:
+            return None
+        return canonical_json([name, redact(parsed.model_dump(mode="json"))])
 
     def _index(self, result: ToolResult) -> None:
         """Note what the verdict check needs: ranked changes' eligibility and the objects results show."""
@@ -331,6 +383,7 @@ class Investigator:
             return "record_finding rejected: evidence_ref is not the ref of a call made in this investigation"
         if len(self.ledger.active()) >= MAX_ACTIVE_FINDINGS:
             return f"record_finding rejected: the ledger holds {MAX_ACTIVE_FINDINGS} active findings"
+        self.progress = True
         return f"record_finding: recorded {self.ledger.add(args.claim, args.evidence_ref).id}"
 
     def _retract(self, action: Action) -> str:
@@ -347,6 +400,7 @@ class Investigator:
         # The ledger only lets a later finding retract an earlier one: the retraction is itself evidence.
         by = self.ledger.add(f"retracts {args.finding_id}: {args.reason}", args.evidence_ref)
         self.ledger.retract(args.finding_id, by.id)
+        self.progress = True
         return f"retract_finding: {args.finding_id} retracted by {by.id}"
 
     def _judge(self, action: Action) -> tuple[Verdict | None, list[str]]:
@@ -406,10 +460,13 @@ class Investigator:
             "phase": phase.value,
             "queue": [a.model_dump() for a in self.queue],
             "actions": [a.model_dump() for a in self.actions],
-            "fresh": self.fresh,
+            "opening": self.opening,
             "notes": self.notes,
             "verdict_failures": self.verdict_failures,
-            "forced": self.forced,
+            "ending": self.ending,
+            "final_turns": self.final_turns,
+            "stalled": self.stalled,
+            "progress": self.progress,
             "ledger": self.ledger.to_dict(),
             # Redacted results (the gateway's output) with their digests and refs; the fallback needs data.
             "results": [r.model_dump(mode="json") for r in self.results],
@@ -430,13 +487,19 @@ class Investigator:
         self.phase = Phase(state["phase"])
         self.queue = [Action.model_validate(a) for a in state["queue"]]
         self.actions = [Action.model_validate(a) for a in state["actions"]]
-        self.fresh = list(state["fresh"])
+        self.opening = list(state["opening"])
         self.notes = list(state["notes"])
         self.verdict_failures = state["verdict_failures"]
-        self.forced = state["forced"]
+        self.ending = state["ending"]
+        self.final_turns = state["final_turns"]
+        self.stalled = state["stalled"]
+        self.progress = state["progress"]
         self.ledger = FindingsLedger.from_dict(state["ledger"], clock=self._clock)
         for kind, amount in state["budget"].items():
             self.budget.spend(kind, amount)
         for result in self.results:
             self._index(result)
+            key = self._call_key(result.tool, result.args)
+            if key is not None:
+                self._calls.setdefault(key, result.ref)
         self._indexed = len(self.results)

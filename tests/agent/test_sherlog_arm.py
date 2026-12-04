@@ -87,6 +87,19 @@ async def test_a_stale_llm_cassette_fails_the_run_instead_of_being_scored(tmp_pa
         await run_scenario(UPSTREAM, 0, "sherlog", settings=config, arm=arm)
 
 
+async def test_a_replay_that_ends_before_the_recording_is_drift(tmp_path):
+    config = settings()
+    record = sherlog_arm(client(tricked(), config), "groq", tmp_path, "record")
+    await run_scenario(UPSTREAM, 0, "sherlog", settings=config, arm=record)
+    path = cassette_path(tmp_path, UPSTREAM.id, 0)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["entries"].append(data["entries"][0] | {"turn": 1})
+    path.write_text(json.dumps(data), encoding="utf-8")
+    arm = sherlog_arm(client(ScriptedLLM([])), "groq", tmp_path, "replay")
+    with pytest.raises(CassetteDrift, match="replay ended at turn 1 but recording has 2 turns"):
+        await run_scenario(UPSTREAM, 0, "sherlog", settings=config, arm=arm)
+
+
 async def test_a_failed_recording_saves_no_cassette(tmp_path):
     llm = ScriptedLLM([httpx2.Response(401, json={"error": "bad key"})])
     config = settings()

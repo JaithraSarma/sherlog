@@ -1,9 +1,10 @@
 """What the reasoning model is sent: one system prompt, the tool payload, and a context rebuilt every turn.
 
 Findings replace chat history (§17): each turn is the system prompt plus one freshly assembled user message
-(alert, budget, outcomes of last turn's actions, active ledger, calls made, ranked changes, and the digests
-gathered since the last turn). Nothing accumulates, so the prompt stays inside Groq's 8K TPM whatever the
-turn number, and `fit_messages` enforces the cap in code before anything is sent.
+(alert, budget, outcomes of last turn's actions, active ledger, calls made, ranked changes, the opening
+sweep's digests, pinned, and later calls' digests, newest first). No conversation accumulates, and
+`fit_messages` keeps the prompt inside Groq's 8K TPM in code before anything is sent, letting the oldest
+later digests give way first.
 """
 
 from collections.abc import Collection, Mapping, Sequence
@@ -25,8 +26,8 @@ You are Sherlog, investigating a Kubernetes alert with read-only tools. Recommen
 human operator, who decides what to run.
 
 Each turn shows the alert, the budget left, what your last actions did, your findings ledger, the calls \
-made so far, the namespace's ranked recent changes, and digests of the tool results gathered since your \
-last turn. Earlier digests are not shown again, so record what matters as findings.
+made so far, the namespace's ranked recent changes, the opening evidence (always shown), and digests of \
+later calls, newest first; the oldest of those may be left out to fit, so record what matters as findings.
 
 How to work:
 - Call tools to test a hypothesis; prefer the call whose answer would most change your mind.
@@ -124,7 +125,10 @@ class Turn:
     ledger: Sequence[Finding]
     calls: Sequence[str]
     changes: Evidence | None
-    fresh: Sequence[Evidence]
+    # The opening sweep's digests, shown every turn.
+    opening: Sequence[Evidence]
+    # Later calls' digests, newest first; the oldest give way when the prompt is too large.
+    recent: Sequence[Evidence]
     final: bool
 
 
@@ -132,13 +136,13 @@ def _section(title: str, body: str) -> str:
     return f"{title}\n{body}"
 
 
-def render(turn: Turn, session: str, *, fresh: Sequence[Evidence], dropped: Sequence[str], cap: int) -> str:
+def render(turn: Turn, session: str, *, recent: Sequence[Evidence], dropped: Sequence[str], cap: int) -> str:
     """The user message. Code-built text is shown as is; anything carrying cluster-sourced strings (the alert,
     every digest) is fenced in sentinels and cut to `cap` characters."""
     parts = [
         _section("Alert:", wrap_untrusted(turn.alert, session, cap)),
         f"Budget left: {turn.budget}."
-        + (" The budget is spent: call submit_verdict now." if turn.final else ""),
+        + (" The investigation is ending: call submit_verdict now." if turn.final else ""),
     ]
     if turn.notes:
         parts.append(_section("Last turn:", "\n".join(f"- {n}" for n in turn.notes)))
@@ -151,35 +155,39 @@ def render(turn: Turn, session: str, *, fresh: Sequence[Evidence], dropped: Sequ
                 f"Ranked changes ({turn.changes.ref}):", wrap_untrusted(turn.changes.digest, session, cap)
             )
         )
-    evidence = [f"{ref}: digest left out to fit the prompt; still citable" for ref in dropped]
-    evidence += [f"{e.ref}\n{wrap_untrusted(e.digest, session, cap)}" for e in fresh]
+    if turn.opening:
+        opening = [f"{e.ref}\n{wrap_untrusted(e.digest, session, cap)}" for e in turn.opening]
+        parts.append(_section("Opening evidence:", "\n".join(opening)))
+    evidence = [f"{e.ref}\n{wrap_untrusted(e.digest, session, cap)}" for e in recent]
+    evidence += [f"{ref}: digest left out to fit the prompt; still citable" for ref in dropped]
     if evidence:
-        parts.append(_section("New evidence:", "\n".join(evidence)))
+        parts.append(_section("Recent evidence (newest first):", "\n".join(evidence)))
     return "\n\n".join(parts)
 
 
 def fit_messages(turn: Turn, session: str, tools: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
     """System prompt and user message within `limit` estimated tokens, tool schemas included.
 
-    Deterministic: drop the oldest new-evidence digests (down to the newest one), then halve the cap on every
-    fenced block, then drop the last digest too. Dropped digests stay listed by ref, so they remain citable.
+    Deterministic: drop the oldest recent digests (down to the newest one), then halve the cap on every
+    fenced block, then drop the last recent digest too. The opening evidence is never dropped, only cut.
+    Dropped digests stay listed by ref, so they remain citable.
     """
-    fresh = list(turn.fresh)
+    recent = list(turn.recent)
     dropped: list[str] = []
     cap = DIGEST_MAX_CHARS
     while True:
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": render(turn, session, fresh=fresh, dropped=dropped, cap=cap)},
+            {"role": "user", "content": render(turn, session, recent=recent, dropped=dropped, cap=cap)},
         ]
         estimate = estimate_tokens(messages, tools)
         if estimate <= limit:
             return messages
-        if len(fresh) > 1:
-            dropped.append(fresh.pop(0).ref)
+        if len(recent) > 1:
+            dropped.insert(0, recent.pop().ref)
         elif cap > MIN_DIGEST_CHARS:
             cap = max(MIN_DIGEST_CHARS, cap // 2)
-        elif fresh:
-            dropped.append(fresh.pop(0).ref)
+        elif recent:
+            dropped.insert(0, recent.pop().ref)
         else:
             raise PromptTooLarge(f"prompt is ~{estimate} tokens with every digest cut; limit {limit}")

@@ -73,6 +73,8 @@ class LLMCassette:
         self.run = run
         self.mode = mode
         self.entries = list(entries or [])
+        # Turns served so far in replay, to tell a run that ended early from one that matched the recording.
+        self.replayed = 0
 
     @classmethod
     def load(cls, path: Path) -> "LLMCassette":
@@ -94,7 +96,17 @@ class LLMCassette:
         entry = self.entries[turn]
         if entry.role != role or entry.prompt_sha256 != prompt_hash:
             raise CassetteDrift(f"{where} turn {turn}: prompt changed, re-record required")
+        self.replayed = max(self.replayed, turn + 1)
         return entry.response
+
+    def check_finished(self) -> None:
+        """Raise `CassetteDrift` when a replay used fewer turns than were recorded: the run took another path
+        than the recording (it stopped early), so the recording no longer describes it."""
+        if self.mode == "replay" and self.replayed != len(self.entries):
+            raise CassetteDrift(
+                f"{self.scenario_id} run {self.run}: replay ended at turn {self.replayed} but recording has "
+                f"{len(self.entries)} turns; re-record required"
+            )
 
     def record(self, turn: int, role: Role, prompt_hash: str, response: LLMResponse) -> None:
         """Append `turn`; turns arrive in call order, so any gap or repeat is a caller bug."""

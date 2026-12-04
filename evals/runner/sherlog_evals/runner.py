@@ -96,6 +96,7 @@ def sherlog_arm(client: LLMClient, provider: str, cassette_dir: Path, mode: Cass
         # Saved only once the run completed: a run cut short by a framework error is not a recording.
         if mode == "record":
             cassette.save(path)
+        cassette.check_finished()
         return ArmOutput(
             result.verdict,
             llm_calls=result.llm_calls,

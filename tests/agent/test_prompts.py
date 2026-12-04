@@ -87,7 +87,8 @@ def test_the_verdict_vocabulary_is_the_category_enum_and_source_is_not_offered()
     assert schema["$defs"]["Category"]["enum"] == [c.value for c in Category]
 
 
-def turn(fresh: int, digest: str = "d" * 1500) -> Turn:
+def turn(recent: int, digest: str = "d" * 1500, opening: int = 0) -> Turn:
+    """Recent evidence newest first, as the investigator orders it: kube_events/<highest> leads."""
     return Turn(
         alert="alertname: X",
         budget="1 tool calls",
@@ -95,12 +96,13 @@ def turn(fresh: int, digest: str = "d" * 1500) -> Turn:
         ledger=[],
         calls=[],
         changes=Evidence("tool_call://deploy_timeline/1", digest),
-        fresh=[Evidence(f"tool_call://kube_events/{i}", digest) for i in range(2, 2 + fresh)],
+        opening=[Evidence(f"tool_call://kube_describe/{i}", digest) for i in range(10, 10 + opening)],
+        recent=[Evidence(f"tool_call://kube_events/{i}", digest) for i in reversed(range(2, 2 + recent))],
         final=False,
     )
 
 
-def test_fitting_drops_oldest_digests_then_cuts_then_drops_the_last():
+def test_fitting_drops_oldest_recent_digests_then_cuts_then_drops_the_last():
     tools = tool_payload(build_registry(settings()), [])
     base = estimate_tokens(fit_messages(turn(0), "s", tools, 10_000), tools)
 
@@ -109,7 +111,7 @@ def test_fitting_drops_oldest_digests_then_cuts_then_drops_the_last():
     content = messages[1]["content"]
     assert "tool_call://kube_events/2: digest left out" in content
     assert "tool_call://kube_events/3: digest left out" in content
-    assert "tool_call://kube_events/4\n<<<LOG_BEGIN" in content
+    assert "Recent evidence (newest first):\ntool_call://kube_events/4\n<<<LOG_BEGIN" in content
     assert estimate_tokens(messages, tools) <= base + 500
 
     # Less room: digests are cut (marked with "...") before the newest one is dropped.
@@ -120,3 +122,18 @@ def test_fitting_drops_oldest_digests_then_cuts_then_drops_the_last():
 
     with pytest.raises(PromptTooLarge):
         fit_messages(turn(1), "s", tools, 100)
+
+
+def test_opening_evidence_is_cut_but_never_dropped():
+    tools = tool_payload(build_registry(settings()), [])
+    base = estimate_tokens(fit_messages(turn(0, opening=3), "s", tools, 10_000), tools)
+    messages = fit_messages(turn(2, opening=3), "s", tools, base - 500)
+    content = messages[1]["content"]
+    for i in range(10, 13):
+        assert f"tool_call://kube_describe/{i}\n<<<LOG_BEGIN" in content
+    assert "...\n<<<LOG_END>>>" in content
+    # The oldest recent digest went first; the newest stays, cut like the rest.
+    assert "tool_call://kube_events/2: digest left out" in content
+    assert "tool_call://kube_events/3\n<<<LOG_BEGIN" in content
+    with pytest.raises(PromptTooLarge):
+        fit_messages(turn(0, opening=3), "s", tools, 500)
