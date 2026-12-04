@@ -174,7 +174,7 @@ async def test_single_run_has_no_ci(tmp_path):
     summary = await run_arm("baseline", scenarios, 1, tmp_path, settings=SETTINGS)
     assert summary.scenarios[0].ci95 is None
     md = (tmp_path / "summary.md").read_text(encoding="utf-8")
-    assert "| 1.00 - |" in md
+    assert "| 1.00 [n<2] |" in md
     assert "[1.00, 1.00]" not in md
 
 

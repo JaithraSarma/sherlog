@@ -144,7 +144,8 @@ def render_markdown(summary: Summary) -> str:
         "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for s in summary.scenarios:
-        ci = f" [{_num(s.ci95[0])}, {_num(s.ci95[1])}]" if s.ci95 else " -"
+        # A bootstrap interval needs at least two scored runs; say so rather than leave a bare dash.
+        ci = f" [{_num(s.ci95[0])}, {_num(s.ci95[1])}]" if s.ci95 else " [n<2]"
         flags = [f for f, on in (("synthetic", s.synthetic), ("fixtures stale?", s.fixtures_stale)) if on]
         if s.framework_errors:
             flags.append(f"{s.framework_errors} framework error(s)")

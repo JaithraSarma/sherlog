@@ -85,6 +85,14 @@ def test_new_is_held_to_the_base_planned_n(tmp_path, capsys):
     assert "a: new scored n=1 < expected n=20" in capsys.readouterr().out
 
 
+def test_new_is_held_to_its_own_planned_n_when_larger(tmp_path, capsys):
+    # The larger of the two plans wins: a new run that planned 30 and scored 25 is short even though 25 >= 20.
+    base = summary(scenario_summary("a", 1.0, 20))
+    new = summary(scenario_summary("a", 1.0, 25, n_expected=30))
+    assert gate(tmp_path, base, new) == 1
+    assert "a: new scored n=25 < expected n=30" in capsys.readouterr().out
+
+
 def test_compare_fails_across_arms(tmp_path, capsys):
     base = summary(scenario_summary("a", 1.0, 20))
     new = summary(scenario_summary("a", 1.0, 20), arm="sherlog")
