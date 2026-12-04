@@ -132,6 +132,8 @@ class Settings(BaseSettings):
     database_url: SecretStr | None = None
     database_url_file: Path | None = None
 
+    # False runs the worker on the rules baseline alone (no model is called); true runs the investigator.
+    llm_enabled: bool = True
     # LLM: providers are tried in order at investigation start, then pinned for the whole run.
     llm_providers: list[ProviderConfig] = Field(default=DEFAULT_PROVIDERS, min_length=1)
     reasoning_effort: Literal["low", "medium", "high"] = "low"

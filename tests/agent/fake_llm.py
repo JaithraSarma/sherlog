@@ -87,13 +87,12 @@ class ScriptedLLM:
 
 
 def settings(**overrides: Any) -> Settings:
-    return Settings(
-        _env_file=None,
-        llm_providers=[PROVIDER],
-        model_limits={m: ModelLimits(rpm=1000, tpm=1_000_000, tpd=10_000_000) for m in ("big", "small")},
-        groq_api_key="gsk_test_key_never_logged_0123456789",
-        **overrides,
-    )
+    fields: dict[str, Any] = {
+        "llm_providers": [PROVIDER],
+        "model_limits": {m: ModelLimits(rpm=1000, tpm=1_000_000, tpd=10_000_000) for m in ("big", "small")},
+        "groq_api_key": "gsk_test_key_never_logged_0123456789",
+    }
+    return Settings(_env_file=None, **(fields | overrides))
 
 
 def client(llm: ScriptedLLM, config: Settings | None = None) -> LLMClient:

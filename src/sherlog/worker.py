@@ -1,8 +1,8 @@
 """The worker: claim a job, investigate it under a heartbeated lease, store the outcome, and drain the Slack
 outbox.
 
-`run_investigation` is the seam: for now it is the first sweep plus the rules baseline; the LLM investigator
-replaces it later without the loop changing. Nothing here holds a database transaction while investigating:
+`run_investigation` is the seam: the LLM investigator (`llm_investigation`), or with `llm_enabled` off the
+first sweep plus the rules baseline. Nothing here holds a database transaction while investigating:
 claim, heartbeat, checkpoint and completion are each one short statement. The loop survives the database
 going away (it backs off and retries) and bugs in one investigation (the job is failed, the loop goes on).
 """
@@ -15,7 +15,7 @@ import signal
 import socket
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import anyio
@@ -23,11 +23,15 @@ import httpx
 from opentelemetry.trace import Span
 from prometheus_client import start_http_server
 
+from sherlog.agent.investigator import Investigator
 from sherlog.baseline import diagnose
 from sherlog.config import Settings
 from sherlog.errors import DatabaseUnavailable, FrameworkError
 from sherlog.integrations.alertmanager import Alert
 from sherlog.integrations.slack import SlackClient, SlackError, format_verdict, refire_text, summary_text
+from sherlog.llm.budget import DailyBudget, InvestigationBudget
+from sherlog.llm.client import LLMClient
+from sherlog.llm.limiter import RateLimiter
 from sherlog.observability import (
     INVESTIGATION_DURATION,
     INVESTIGATIONS,
@@ -104,6 +108,50 @@ async def baseline_investigation(ctx: RunContext) -> Outcome:
     with span("diagnose"):
         verdict = diagnose(results, ledger)
     return Outcome(verdict=verdict, ledger=ledger, stopped_by="baseline", tool_calls=len(results))
+
+
+def llm_investigation(client: LLMClient) -> RunInvestigation:
+    """The investigator over the job's first alert, on a provider pinned for this attempt, resuming from the
+    job's checkpoint when an earlier attempt left one."""
+
+    async def run(ctx: RunContext) -> Outcome:
+        budget = InvestigationBudget(client.settings)
+        session = await client.for_investigation(str(ctx.job.id), budget=budget)
+        gateway = ctx.gateway
+        if gateway.ctx is not None:
+            # The loki tool's triage model runs on the same pinned session: one investigation, one provider.
+            gateway.ctx = replace(gateway.ctx, triage_llm=session)
+        investigator = Investigator(session, gateway, budget, ctx.save_checkpoint)
+        result = await investigator.run(ctx.alerts[0], checkpoint=ctx.job.checkpoint)
+        return Outcome(
+            verdict=result.verdict,
+            ledger=result.ledger,
+            stopped_by=result.stopped_by,
+            tool_calls=result.tool_calls,
+            provider=result.provider,
+            tokens=result.tokens,
+        )
+
+    return run
+
+
+def breaker_gate(settings: Settings, budget: DailyBudget) -> MayStart:
+    """May a new investigation start: is there a provider the investigator could pin, with a key when it needs
+    one and neither its reasoning nor its triage model's daily breaker tripped? Mirrors the pinning order in
+    `LLMClient.for_investigation`, without its network probe. When none, jobs stay ready rather than start
+    and fail."""
+
+    async def may_start() -> bool:
+        for provider in settings.llm_providers:
+            if provider.requires_api_key and provider.api_key() is None:
+                continue
+            if not await budget.tripped(provider.reasoning_model) and not await budget.tripped(
+                provider.triage_model
+            ):
+                return True
+        return False
+
+    return may_start
 
 
 class _AttemptRecorder:
@@ -418,19 +466,22 @@ async def serve(settings: Settings, stop: anyio.Event) -> None:
                 pool, coalesce_window_s=settings.coalesce_window_s, stale_after_s=settings.stale_after_s
             )
             slack = SlackClient.from_settings(settings, http)
-            budget = PgDailyBudget(pool, settings)
-            model = settings.llm_providers[0].reasoning_model
-
-            async def may_start() -> bool:
+            run: RunInvestigation = baseline_investigation
+            may_start: MayStart = always
+            if settings.llm_enabled:
+                budget = PgDailyBudget(pool, settings)
+                # One client per process: its limiter is the one view of the providers' per-minute quotas.
+                client = LLMClient(settings, daily_budget=budget, limiter=RateLimiter(settings))
+                run = llm_investigation(client)
                 # The breaker gates new investigations only; a tripped day leaves jobs ready, not failed.
-                return not await budget.tripped(model)
+                may_start = breaker_gate(settings, budget)
 
             host = f"{socket.gethostname()}-{os.getpid()}"
             async with anyio.create_task_group() as tg:
                 for i in range(settings.worker_concurrency):
                     worker = Worker(
                         queue,
-                        baseline_investigation,
+                        run,
                         make_gateway,
                         recorder=recorder,
                         worker_id=f"{host}-{i}",

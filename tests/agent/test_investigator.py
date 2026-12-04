@@ -55,7 +55,12 @@ def finding(ref: str = "tool_call://kube_describe/2", claim: str = "server conta
 
 
 def replay_gateway(
-    scenario: Scenario, recorder=None, *, start_step: int = 1, attempt: int = 1
+    scenario: Scenario,
+    recorder=None,
+    *,
+    start_step: int = 1,
+    attempt: int = 1,
+    investigation_id: str = "inv-1",
 ) -> ToolGateway:
     tools = build_registry(settings())
     now = eval_clock(scenario)
@@ -63,7 +68,7 @@ def replay_gateway(
         tools,
         list(tools),
         recorder if recorder is not None else MemoryRecorder(),
-        "inv-1",
+        investigation_id,
         attempt=attempt,
         start_step=start_step,
         mode="replay",
