@@ -1,0 +1,263 @@
+import re
+from collections import defaultdict
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from sherlog.context.logmine import (
+    MinedWindow,
+    Signal,
+    classify,
+    diff,
+    is_error_line,
+    mine,
+    template_id,
+    templated,
+)
+
+T0 = datetime(2026, 12, 4, 10, 0, tzinfo=UTC)
+CORPUS = Path(__file__).parents[1] / "fixtures" / "k8s_logs_labelled.tsv"
+IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
+UUID = re.compile(r"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def at(seconds: float) -> datetime:
+    return T0 + timedelta(seconds=seconds)
+
+
+def only_template(*lines: str) -> str:
+    window = mine([(at(i), line) for i, line in enumerate(lines)])
+    assert len(window.templates) == 1, [t.template for t in window.templates]
+    return window.templates[0].template
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        (
+            ["pulled image for cartservice-7d9f8c6b5-x2k4j", "pulled image for cartservice-5b4c7d8f9-q7wzp"],
+            "pulled image for cartservice-<POD>",
+        ),
+        (
+            ["scaled replicaset cartservice-7d9f8c6b5 up", "scaled replicaset cartservice-6c8d4f9b7 up"],
+            "scaled replicaset cartservice-<RS> up",
+        ),
+        (["node-exporter-x2k4j ready", "node-exporter-z9r7m ready"], "node-exporter-<POD> ready"),
+        (
+            ["user 8cc3f23e-28d4-b113-dff1-94ce9eccd2a9 ok", "user 0b7e5c11-9a2f-4d33-8e6a-1f2c3d4e5f60 ok"],
+            "user <UUID> ok",
+        ),
+        (["dial tcp 10.0.3.7:6379 failed", "dial tcp 10.96.0.10:53 failed"], "dial tcp <IP> failed"),
+        (["peer [fd00:10:244::1a]:8080 up", "peer fe80::1 up"], "peer <IP> up"),
+        (["took 12ms total", "took 1.5s total", "took 1m30s total"], "took <DURATION> total"),
+        (
+            [
+                "2026-12-04T10:00:00.123Z started",
+                "2026-12-04 11:22:33+05:30 started",
+                "12:30:45.123456 started",
+            ],
+            "<TS> started",
+        ),
+        (["retry 3 of 5", "retry 4 of 10"], "retry <NUM> of <NUM>"),
+    ],
+)
+def test_masks(lines, expected):
+    assert only_template(*lines) == expected
+
+
+def test_trace_span_and_hex_masks():
+    assert (
+        mine([(T0, "trace 4bf92f3577b34da6a3ce929d0e0e4736 done")]).templates[0].template
+        == "trace <TRACE_ID> done"
+    )
+    assert mine([(T0, "span 00f067aa0ba902b7 done")]).templates[0].template == "span <SPAN_ID> done"
+    assert mine([(T0, "sha deadbeef12 x")]).templates[0].template == "sha <HEX> x"
+
+
+def test_masks_leave_words_and_clock_free_pairs_alone():
+    template = mine([(T0, "connection-refused by redis-cart key a:b feedback-loop")]).templates[0].template
+    assert template == "connection-refused by redis-cart key a:b feedback-loop"
+
+
+def test_mine_counts_and_times_templates_most_frequent_first():
+    lines = [
+        (at(5), "GET /cart 200 in 12ms"),
+        (at(1), "GET /cart 200 in 30ms"),
+        (at(9), "GET /cart 200 in 7ms"),
+        (at(3), "redis connection refused"),
+    ]
+    window = mine(lines, window=(T0, at(60)))
+    first, second = window.templates
+    assert (first.template, first.count, first.first_seen, first.last_seen) == (
+        "GET /cart <NUM> in <DURATION>",
+        3,
+        at(1),
+        at(9),
+    )
+    assert first.id == template_id(first.template)
+    assert len(first.id) == 16
+    assert (second.count, second.is_error, second.signal) == (1, True, Signal.CONN_REFUSED)
+    assert not first.is_error and first.signal is Signal.NONE
+    assert (window.covered_from, window.covered_to, window.truncated) == (T0, at(60), False)
+
+
+def test_mine_redacts_before_mining():
+    window = mine([(T0, "login failed password=hunter2-very-secret for admin")])
+    assert "hunter2" not in window.templates[0].template
+
+
+def test_truncation_keeps_the_latest_lines_and_covers_only_them():
+    lines = [(at(i), f"tick {i}") for i in range(10)]
+    window = mine(lines, window=(T0, at(100)), max_lines=4)
+    assert window.truncated
+    assert window.templates[0].count == 4
+    assert (window.covered_from, window.covered_to) == (at(6), at(100))
+    # A source that already cut its answer is truncated too, even under max_lines.
+    assert mine(lines[:2], truncated=True, window=(T0, at(100))).covered_from == at(0)
+
+
+def test_an_empty_window():
+    window = mine([])
+    assert (window.templates, window.covered_from, window.covered_to, window.truncated) == (
+        [],
+        None,
+        None,
+        False,
+    )
+    assert window.span_seconds() == 1.0
+    assert diff(window, window) == []
+
+
+def make_window(counts: dict[str, int], span_s: float, *, truncated: bool = False) -> MinedWindow:
+    lines = [(at(i * span_s / max(n, 1)), text) for text, n in counts.items() for i in range(n)]
+    return mine(lines, window=(T0, at(span_s)), truncated=truncated)
+
+
+def test_diff_reports_new_error_and_moved_templates_in_order():
+    baseline = make_window(
+        {"GET /cart ok": 100, "cache warm": 100, "heartbeat sent": 100, "ERROR disk slow": 10}, 3600
+    )
+    incident = make_window(
+        {
+            "GET /cart ok": 100,  # same rate: dropped
+            "cache warm": 2,  # rate fell 50x
+            "heartbeat sent": 1000,  # rate rose 10x
+            "ERROR disk slow": 10,  # stable but an error: kept
+            "dial tcp 10.0.0.9:6379: connect: connection refused": 40,  # new
+        },
+        3600,
+    )
+    deltas = diff(incident, baseline)
+    assert [d.template for d in deltas] == [
+        "dial tcp <IP>: connect: connection refused",
+        "ERROR disk slow",
+        "cache warm",
+        "heartbeat sent",
+    ]
+    new, error, fell, rose = deltas
+    assert new.is_new and new.rate_change is None and new.baseline_count == 0
+    assert new.signal is Signal.CONN_REFUSED and new.is_error
+    assert error.rate_change == pytest.approx(1.0)
+    assert fell.rate_change == pytest.approx(0.02)
+    assert rose.rate_change == pytest.approx(10.0)
+    assert rose.baseline_count == 100
+
+
+def test_rates_use_each_windows_covered_span():
+    # 5000 lines in the last minute of a truncated incident vs 5000 over a full hour: a 60x rate rise that
+    # raw counts (5000 vs 5000) would hide.
+    baseline = make_window({"GET /cart ok": 5000}, 3600)
+    lines = [(at(3540 + i * 60 / 5000), "GET /cart ok") for i in range(5000)]
+    incident = mine(lines, window=(T0, at(3600)), truncated=True)
+    [delta] = diff(incident, baseline)
+    assert delta.rate_change == pytest.approx(60.0, rel=0.01)
+
+
+def test_diff_refuses_a_factor_that_flags_everything():
+    with pytest.raises(ValueError, match="above 1"):
+        diff(mine([]), mine([]), rate_factor=1.0)
+
+
+@pytest.mark.parametrize(
+    ("line", "signal"),
+    [
+        ("Last State: Terminated Reason: OOMKilled", Signal.OOM),
+        ("java.lang.OutOfMemoryError: Java heap space", Signal.OOM),
+        ("panic: runtime error: index out of range", Signal.PANIC),
+        ("Readiness probe failed: dial tcp 10.0.0.1:8080: connect: connection refused", Signal.PROBE_FAILED),
+        ("x509: certificate has expired or is not yet valid", Signal.TLS_ERROR),
+        ("dial tcp: lookup redis-cart on 10.96.0.10:53: no such host", Signal.DNS_ERROR),
+        ("FATAL: remaining connection slots are reserved", Signal.POOL_EXHAUSTED),
+        ("QueuePool limit of size 5 overflow 10 reached", Signal.POOL_EXHAUSTED),
+        ("connect ECONNREFUSED 10.0.0.5:5432", Signal.CONN_REFUSED),
+        ("upstream returned 429 Too Many Requests", Signal.RATE_LIMITED),
+        ("GET /cart 200 in 12ms", Signal.NONE),
+    ],
+)
+def test_classify(line, signal):
+    assert classify(line) is signal
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("level=error msg=boom", True),
+        ('{"level":50,"msg":"x"}', True),
+        ("GET /cart status=503", True),
+        ("E1204 10:00:00.000000 1 controller.go:12] sync failed", True),
+        ("Unhandled exception. System.Exception", True),
+        ("GET /cart status=200", False),
+        ("errorless operation completed", False),
+    ],
+)
+def test_is_error_line(line, expected):
+    assert is_error_line(line) is expected
+
+
+LINE_TEXT = st.text(alphabet=st.characters(codec="utf-8", exclude_categories=("Cs",)), max_size=120)
+IPV4_ADDR = st.tuples(*[st.integers(0, 255)] * 4).map(lambda p: ".".join(map(str, p)))
+PORT = st.one_of(st.just(""), st.integers(1, 65535).map(lambda p: f":{p}"))
+UUIDS = st.uuids().map(str)
+
+
+@given(st.lists(st.tuples(st.integers(0, 10_000), LINE_TEXT), max_size=30))
+def test_mine_and_diff_never_raise(raw):
+    window = mine([(at(s), text) for s, text in raw])
+    assert sum(t.count for t in window.templates) == len(raw)
+    diff(window, mine([(at(s), text) for s, text in raw[: len(raw) // 2]]))
+
+
+ADDRESSED_LINE = st.tuples(
+    st.text("abc xyz=:/", max_size=12), IPV4_ADDR, PORT, UUIDS, st.text("abc ", max_size=8)
+)
+
+
+@given(st.lists(ADDRESSED_LINE, min_size=1, max_size=10))
+def test_no_raw_ips_or_uuids_survive_in_templates(parts):
+    lines = [(at(i), f"{a} {ip}{port} {u} {b}") for i, (a, ip, port, u, b) in enumerate(parts)]
+    for t in mine(lines).templates:
+        assert not IPV4.search(t.template), t.template
+        assert not UUID.search(t.template), t.template
+
+
+def test_grouping_accuracy_on_a_labelled_k8s_corpus():
+    # Grouping accuracy as in the loghub benchmarks: a line counts only when its predicted group holds
+    # exactly the lines that share its true label.
+    rows = [
+        line.split("\t", 1)
+        for line in CORPUS.read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith("#")
+    ]
+    predicted = [template for template, _ in templated(text for _, text in rows)]
+    labels = [label for label, _ in rows]
+
+    pred_groups: defaultdict[str, set[int]] = defaultdict(set)
+    true_groups: defaultdict[str, set[int]] = defaultdict(set)
+    for i, (p, label) in enumerate(zip(predicted, labels, strict=True)):
+        pred_groups[p].add(i)
+        true_groups[label].add(i)
+    correct = sum(pred_groups[predicted[i]] == true_groups[labels[i]] for i in range(len(rows)))
+    assert correct / len(rows) >= 0.85

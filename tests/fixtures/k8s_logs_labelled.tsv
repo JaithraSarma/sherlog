@@ -1,0 +1,622 @@
+# Labelled Kubernetes-style log lines (Online Boutique shapes, synthetic): label<TAB>line.
+# Generated once with a fixed seed; the grouping-accuracy test reads it. Values are fake.
+fe_req_start	2026-12-04T00:24:29.200808Z severity=debug http.req.id=8cc3f23e-28d4-b113-dff1-94ce9eccd2a9 http.req.method=GET http.req.path=/product/66VCHSJNUP msg="request started"
+fe_cart_err	2026-12-04T13:30:56.160887Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.215.156.97:7070: connect: connection refused\""
+redis_save	1:M 25 Dec 2026 14:06:13.734 * 50 changes in 60 seconds. Saving...
+email_send	2026-12-04T12:50:44.621361Z INFO [emailservice] A request to send order confirmation email to bob@example.com has been received.
+payment_charge	{"level":30,"time":1784560781419,"pid":1,"hostname":"paymentservice-5bgfkc2ws-qp2hz","name":"paymentservice-charge","msg":"Transaction processed: visa ending 2871 Amount: EUR125.56"}
+cart_oom	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown. at cartservice.services.CartService.GetCart in /app/services/CartService.cs:line 61
+reco_list	2026-12-04T07:06:08.751888Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['1YMWWN1N4O', '2ZYFJ3GM2N', 'LS4PSXUNUM']
+cart_get	info: cartservice.cartstore.RedisCartStore[0] GetCartAsync called with userId=5f3d5012-f8a8-802f-97cf-927fe49ba9ed
+checkout_place	{"message":"[PlaceOrder] user_id=\"6625029a-f578-d8ed-8d43-c942802afab2\" user_currency=\"USD\"","severity":"info","timestamp":"2026-12-04T03:26:08.608481Z"}
+currency_conv	{"severity":"info","time":"2026-12-04T06:36:23.306516Z","pid":1,"hostname":"currencyservice-zwhmr84ldx-hw6zn","name":"currencyservice-server","message":"conversion request successful"}
+reco_list	2026-12-04T08:48:47.114103Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['0PUK6V6EV0', '6E92ZMYYFZ', '1YMWWN1N4O']
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=aa59b064-e6d3-b077-5bfb-bd2a1924fb8a, productId=OLJCESPC7Z, quantity=5
+payment_charge	{"level":30,"time":1737192331126,"pid":1,"hostname":"paymentservice-7sts22f9s-rq8l7","name":"paymentservice-charge","msg":"Transaction processed: visa ending 3035 Amount: EUR302.69"}
+fe_req_done	2026-12-04T05:54:27.917116Z severity=debug http.req.id=73eb53ee-5930-23f3-6fed-5e631418e82b http.resp.status=302 http.resp.took_ms=126 msg="request complete"
+ipv6_conn	2026-12-04T17:10:44.050374Z INFO [loadgenerator] connected to frontend at [fd00:10:244:3::8a]:8080 in 376ms
+reco_list	2026-12-04T23:26:50.954462Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['OLJCESPC7Z', 'LS4PSXUNUM', '1YMWWN1N4O']
+email_send	2026-12-04T23:55:52.939669Z INFO [emailservice] A request to send order confirmation email to carol@example.com has been received.
+pg_pool	2026-12-04T22:44:59.260892Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 11 overflow 9 reached, connection timed out, timeout 24.00
+redis_save	1:M 12 Dec 2026 23:02:48.937 * 96 changes in 300 seconds. Saving...
+fe_req_start	2026-12-04T01:51:05.834251Z severity=debug http.req.id=f21200a7-1135-e87c-4e37-3d08b821a635 http.req.method=GET http.req.path=/product/OLJCESPC7Z msg="request started"
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0xae pc=0xff690c]
+checkout_place	{"message":"[PlaceOrder] user_id=\"3ba2b94a-bfa4-fc06-eccd-3f2800446cf0\" user_currency=\"GBP\"","severity":"info","timestamp":"2026-12-04T21:32:16.383328Z"}
+redis_save	1:M 08 Dec 2026 04:57:09.292 * 30 changes in 300 seconds. Saving...
+payment_tls	{"level":50,"time":1700680746265,"pid":1,"hostname":"paymentservice-8hd4bc8js-mvkp7","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T07:36:05.944285Z is after 2026-12-01T00:00:00Z"}
+fe_cart_err	2026-12-04T19:34:20.078407Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.170.254.232:7070: connect: connection refused\""
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x4a pc=0x76034f]
+ipv6_conn	2026-12-04T00:41:09.839506Z INFO [loadgenerator] connected to frontend at [fd00:10:244:2::75]:8080 in 954µs
+ipv6_conn	2026-12-04T02:40:59.425482Z INFO [loadgenerator] connected to frontend at [fd00:10:244:8::30]:8080 in 619ms
+redis_save	1:M 11 Dec 2026 01:49:43.102 * 27 changes in 300 seconds. Saving...
+fe_currency	2026-12-04T21:59:15.088283Z severity=info session=0d6ba23f-a09c-f0fa-2300-957faed4914f msg="setting currency to GBP"
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 6209ms
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 2409ms
+checkout_order	{"message":"payment went through (transaction_id: e2e9026c-7e66-aa41-77eb-710f6e60361f)","severity":"info","timestamp":"2026-12-04T18:11:09.212771Z"}
+ratelimit	2026-12-04T10:20:29.312893Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 469ms (attempt 3)
+ratelimit	2026-12-04T17:32:28.944179Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 484µs (attempt 1)
+checkout_order	{"message":"payment went through (transaction_id: 37b63c1c-9902-16f3-783f-9fd87dfe396d)","severity":"info","timestamp":"2026-12-04T01:51:14.852511Z"}
+payment_tls	{"level":50,"time":1790953374749,"pid":1,"hostname":"paymentservice-j7tfslq96f-6cnwt","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T01:41:57.593846Z is after 2026-12-01T00:00:00Z"}
+payment_charge	{"level":30,"time":1744399525992,"pid":1,"hostname":"paymentservice-prs8tdjc8-jlkr7","name":"paymentservice-charge","msg":"Transaction processed: visa ending 5674 Amount: GBP244.38"}
+checkout_dns	{"message":"failed to get product #\"9SIQT8TOJO\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.144.119.198:53: no such host","severity":"error","timestamp":"2026-12-04T14:58:09.646428Z"}
+checkout_place	{"message":"[PlaceOrder] user_id=\"f02891c9-b0ec-d31f-e4ff-5cd52e606442\" user_currency=\"GBP\"","severity":"info","timestamp":"2026-12-04T09:12:10.534882Z"}
+redis_save	1:M 11 Dec 2026 00:31:38.368 * 78 changes in 3600 seconds. Saving...
+ipv6_conn	2026-12-04T23:04:39.648547Z INFO [loadgenerator] connected to frontend at [fd00:10:244:6::e3]:8080 in 461µs
+ipv6_conn	2026-12-04T08:49:24.630437Z INFO [loadgenerator] connected to frontend at [fd00:10:244:6::a0]:8080 in 867ms
+fe_req_start	2026-12-04T18:48:30.727250Z severity=debug http.req.id=cc259ead-061f-9840-88ea-768596deaf1c http.req.method=GET http.req.path=/product/0PUK6V6EV0 msg="request started"
+checkout_order	{"message":"payment went through (transaction_id: 346c8dd2-13fb-890e-dcd3-df2f08c7b593)","severity":"info","timestamp":"2026-12-04T21:31:12.091886Z"}
+payment_charge	{"level":30,"time":1764294379795,"pid":1,"hostname":"paymentservice-4k296gdcnm-pss2f","name":"paymentservice-charge","msg":"Transaction processed: visa ending 3584 Amount: JPY165.56"}
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=117bd4e6-c6d8-36a7-b009-9b6a03e6cc18, productId=LS4PSXUNUM, quantity=2
+envoy_access	[2026-12-04T09:45:45.753560Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 45 340 1 9 "-" "grpc-go/1.57.0" "1892deb9-62f2-92bb-7e54-898d4b023913" "productcatalogservice:3550" "10.148.238.192:3550"
+kubelet_probe	Readiness probe failed: Get "http://10.145.184.253:3550/healthz": context deadline exceeded (Client.Timeout exceeded while awaiting headers) pod=frontend-ld96hxxw29-g9xsf
+envoy_access	[2026-12-04T11:06:37.026848Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 29 837 30 24 "-" "grpc-go/1.64.0" "b8a02793-9ce7-2402-c94b-5b6177dc6ccc" "productcatalogservice:3550" "10.116.53.175:3550"
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=fedc7b33-2e39-04b1-5aa8-19b8d2114dbb, productId=OLJCESPC7Z, quantity=3
+envoy_access	[2026-12-04T18:59:22.004289Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 29 113 26 7 "-" "grpc-go/1.54.0" "7ebac3b7-c13b-0c50-49df-f110a9db03a9" "productcatalogservice:3550" "10.156.34.137:3550"
+ratelimit	2026-12-04T11:36:59.265265Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 979µs (attempt 2)
+redis_save	1:M 21 Dec 2026 05:35:51.960 * 26 changes in 3600 seconds. Saving...
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0xaf pc=0x159723]
+cart_oom	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown. at cartservice.services.CartService.GetCart in /app/services/CartService.cs:line 131
+ipv6_conn	2026-12-04T01:48:25.905761Z INFO [loadgenerator] connected to frontend at [fd00:10:244:5::83]:8080 in 522ms
+ratelimit	2026-12-04T23:39:29.890051Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 887µs (attempt 4)
+pg_pool	2026-12-04T08:36:57.801687Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 9 overflow 10 reached, connection timed out, timeout 14.00
+shipping_quote	{"message":"[GetQuote] completed request","severity":"info","timestamp":"2026-12-04T03:03:13.110579Z","trace_id":"be35e261a534b665b068461b1e6b9361","span_id":"d8cc314887737bea"}
+pg_pool	2026-12-04T12:26:42.453501Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 13 overflow 10 reached, connection timed out, timeout 30.00
+fe_req_start	2026-12-04T05:41:16.743941Z severity=debug http.req.id=4d2ef0f5-b13e-dca2-62d3-d58775cb4493 http.req.method=GET http.req.path=/product/0PUK6V6EV0 msg="request started"
+envoy_access	[2026-12-04T15:02:52.499710Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 27 708 19 3 "-" "grpc-go/1.66.0" "6a39575b-7700-9948-219a-773284cbcc7b" "productcatalogservice:3550" "10.142.178.97:3550"
+payment_tls	{"level":50,"time":1776763670555,"pid":1,"hostname":"paymentservice-m72gtppvw-qg64j","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T19:07:18.993759Z is after 2026-12-01T00:00:00Z"}
+cart_get	info: cartservice.cartstore.RedisCartStore[0] GetCartAsync called with userId=b5755b6f-92b0-43d3-0b86-70cc7fc5fb8e
+fe_cart_err	2026-12-04T06:55:47.404234Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.109.190.223:7070: connect: connection refused\""
+redis_save	1:M 17 Dec 2026 07:38:43.225 * 98 changes in 3600 seconds. Saving...
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 4096ms
+fe_req_done	2026-12-04T10:16:47.263137Z severity=debug http.req.id=25027bf0-9902-6ff9-ebeb-0461e11be87d http.resp.status=200 http.resp.took_ms=212 msg="request complete"
+fe_currency	2026-12-04T10:21:16.416527Z severity=info session=f02891c9-b0ec-d31f-e4ff-5cd52e606442 msg="setting currency to CAD"
+cart_oom	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown. at cartservice.services.CartService.GetCart in /app/services/CartService.cs:line 64
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x77 pc=0xd26bc7]
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=117bd4e6-c6d8-36a7-b009-9b6a03e6cc18, productId=6E92ZMYYFZ, quantity=2
+fe_cart_err	2026-12-04T18:50:00.437869Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.247.40.110:7070: connect: connection refused\""
+fe_currency	2026-12-04T05:17:06.627853Z severity=info session=974ca429-ae93-1132-0918-d60b1f6a71e8 msg="setting currency to GBP"
+email_send	2026-12-04T03:16:12.336554Z INFO [emailservice] A request to send order confirmation email to alice@example.com has been received.
+checkout_place	{"message":"[PlaceOrder] user_id=\"1376fc15-a0aa-0120-5f27-112a0563b46b\" user_currency=\"JPY\"","severity":"info","timestamp":"2026-12-04T20:52:56.798681Z"}
+fe_cart_err	2026-12-04T10:45:58.804449Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.139.50.254:7070: connect: connection refused\""
+redis_save	1:M 20 Dec 2026 21:21:53.820 * 15 changes in 300 seconds. Saving...
+currency_conv	{"severity":"info","time":"2026-12-04T03:44:23.357960Z","pid":1,"hostname":"currencyservice-bgkzsxqh9-tmlp7","name":"currencyservice-server","message":"conversion request successful"}
+fe_req_done	2026-12-04T00:44:16.998653Z severity=debug http.req.id=253f668a-c7d4-f616-e5a7-27faae08e9f4 http.resp.status=200 http.resp.took_ms=21 msg="request complete"
+cart_oom	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown. at cartservice.services.CartService.GetCart in /app/services/CartService.cs:line 182
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0xc0 pc=0x64983e]
+fe_cart_err	2026-12-04T04:02:40.296674Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.180.245.102:7070: connect: connection refused\""
+fe_currency	2026-12-04T03:28:21.287961Z severity=info session=fc13609a-f52b-1617-d960-4d41eed966b0 msg="setting currency to CAD"
+fe_req_start	2026-12-04T23:40:30.315302Z severity=debug http.req.id=cb930958-046f-504c-eb96-8649bfd49421 http.req.method=GET http.req.path=/product/66VCHSJNUP msg="request started"
+payment_tls	{"level":50,"time":1782589714849,"pid":1,"hostname":"paymentservice-xwc69kqsh-p5rrw","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T17:38:07.796345Z is after 2026-12-01T00:00:00Z"}
+currency_conv	{"severity":"info","time":"2026-12-04T03:12:57.345958Z","pid":1,"hostname":"currencyservice-gbstgb5pfp-vctw7","name":"currencyservice-server","message":"conversion request successful"}
+checkout_place	{"message":"[PlaceOrder] user_id=\"ed59bd3a-9fda-995e-a191-7604ffbf5b87\" user_currency=\"GBP\"","severity":"info","timestamp":"2026-12-04T14:36:40.424639Z"}
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0xb8 pc=0x656dcd]
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x6a pc=0xce43d1]
+envoy_access	[2026-12-04T17:20:56.627934Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 26 598 24 9 "-" "grpc-go/1.70.0" "6b1e1d1e-c8d5-b2f0-8f48-145cb98b464f" "productcatalogservice:3550" "10.28.11.187:3550"
+fe_req_start	2026-12-04T22:33:05.545451Z severity=debug http.req.id=3906e139-1f81-02fe-b226-6cd00f60d266 http.req.method=GET http.req.path=/product/2ZYFJ3GM2N msg="request started"
+checkout_dns	{"message":"failed to get product #\"LS4PSXUNUM\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.146.162.220:53: no such host","severity":"error","timestamp":"2026-12-04T19:56:54.707698Z"}
+fe_cart_err	2026-12-04T14:40:54.598779Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.32.36.96:7070: connect: connection refused\""
+payment_tls	{"level":50,"time":1785452873940,"pid":1,"hostname":"paymentservice-hfc98f6zz-zg4xx","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T21:14:11.015736Z is after 2026-12-01T00:00:00Z"}
+cart_get	info: cartservice.cartstore.RedisCartStore[0] GetCartAsync called with userId=6625029a-f578-d8ed-8d43-c942802afab2
+checkout_place	{"message":"[PlaceOrder] user_id=\"9d24fbdc-47af-4800-a55c-08b77b458238\" user_currency=\"CAD\"","severity":"info","timestamp":"2026-12-04T16:30:15.845284Z"}
+fe_req_done	2026-12-04T15:13:57.739052Z severity=debug http.req.id=475cc3e8-387e-f3b8-b43c-bedf71c215c7 http.resp.status=200 http.resp.took_ms=177 msg="request complete"
+fe_currency	2026-12-04T16:29:03.853049Z severity=info session=d4b6d94f-f23e-31c2-ad64-3c243d66a0c8 msg="setting currency to USD"
+payment_tls	{"level":50,"time":1737271008375,"pid":1,"hostname":"paymentservice-shtf925qbm-8gsr7","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T19:44:52.404708Z is after 2026-12-01T00:00:00Z"}
+ipv6_conn	2026-12-04T21:57:31.953602Z INFO [loadgenerator] connected to frontend at [fd00:10:244:6::d2]:8080 in 681µs
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 4874ms
+fe_req_done	2026-12-04T07:42:17.515435Z severity=debug http.req.id=16cf2b2d-8a2f-66f4-7a9f-54cc86d41f18 http.resp.status=200 http.resp.took_ms=71 msg="request complete"
+payment_charge	{"level":30,"time":1780622473442,"pid":1,"hostname":"paymentservice-b82bxk5277-w8zf2","name":"paymentservice-charge","msg":"Transaction processed: visa ending 5792 Amount: CAD925.33"}
+cart_oom	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown. at cartservice.services.CartService.GetCart in /app/services/CartService.cs:line 151
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x3c pc=0xf3a0c6]
+shipping_quote	{"message":"[GetQuote] completed request","severity":"info","timestamp":"2026-12-04T11:26:46.927342Z","trace_id":"4be66f23a934c789a4d1d493e10bcee4","span_id":"76dfec3338968bf2"}
+envoy_access	[2026-12-04T20:39:14.530576Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 38 128 30 27 "-" "grpc-go/1.66.0" "38043305-6f7d-5123-b1a8-3497ddf3a218" "productcatalogservice:3550" "10.0.35.75:3550"
+fe_currency	2026-12-04T02:03:28.070404Z severity=info session=2f88b732-d761-ae0f-5472-89de824e5a3e msg="setting currency to EUR"
+ratelimit	2026-12-04T15:03:35.911073Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 5.7s (attempt 2)
+checkout_place	{"message":"[PlaceOrder] user_id=\"4bfa8822-90ac-c7a9-00a1-c69e323b0ef9\" user_currency=\"JPY\"","severity":"info","timestamp":"2026-12-04T21:00:47.864452Z"}
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 2954ms
+redis_save	1:M 09 Dec 2026 03:38:03.617 * 33 changes in 60 seconds. Saving...
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 3322ms
+cart_oom	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown. at cartservice.services.CartService.GetCart in /app/services/CartService.cs:line 159
+fe_currency	2026-12-04T16:31:24.727198Z severity=info session=3ae35e33-3df8-078a-7320-887f0d8fa442 msg="setting currency to CAD"
+redis_save	1:M 11 Dec 2026 16:02:39.656 * 21 changes in 3600 seconds. Saving...
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 4267ms
+ipv6_conn	2026-12-04T15:33:33.005044Z INFO [loadgenerator] connected to frontend at [fd00:10:244:4::2a]:8080 in 691ms
+payment_charge	{"level":30,"time":1761776880099,"pid":1,"hostname":"paymentservice-d6jwncw5nn-flkv7","name":"paymentservice-charge","msg":"Transaction processed: visa ending 6559 Amount: JPY656.73"}
+fe_req_done	2026-12-04T03:24:06.043794Z severity=debug http.req.id=08f1d02c-0041-6dd1-8bc4-f3708c5a53a6 http.resp.status=200 http.resp.took_ms=92 msg="request complete"
+fe_req_done	2026-12-04T20:00:32.854646Z severity=debug http.req.id=a26eaad5-5c95-b21b-a811-5f8d70c4f2fb http.resp.status=200 http.resp.took_ms=73 msg="request complete"
+fe_req_start	2026-12-04T21:27:36.399148Z severity=debug http.req.id=4172fb30-7849-9b92-858f-71f891ca133f http.req.method=GET http.req.path=/product/OLJCESPC7Z msg="request started"
+fe_req_start	2026-12-04T08:09:11.528409Z severity=debug http.req.id=9feaa5e1-8381-bf51-9d95-497912faf8f3 http.req.method=GET http.req.path=/product/L9ECAV7KIM msg="request started"
+envoy_access	[2026-12-04T07:43:50.247981Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 28 721 18 11 "-" "grpc-go/1.67.0" "8242bf52-330f-3d65-e3b4-f31b8746a22e" "productcatalogservice:3550" "10.1.24.121:3550"
+envoy_access	[2026-12-04T09:54:31.030076Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 41 460 21 3 "-" "grpc-go/1.64.0" "c0af7da9-8333-8806-5ac9-2d1dd5ce0dbc" "productcatalogservice:3550" "10.243.91.252:3550"
+payment_tls	{"level":50,"time":1756015897142,"pid":1,"hostname":"paymentservice-kzhw9zpr6-qzmb7","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T01:23:34.838264Z is after 2026-12-01T00:00:00Z"}
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=5f3d5012-f8a8-802f-97cf-927fe49ba9ed, productId=0PUK6V6EV0, quantity=3
+checkout_dns	{"message":"failed to get product #\"2ZYFJ3GM2N\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.150.65.203:53: no such host","severity":"error","timestamp":"2026-12-04T14:41:49.858388Z"}
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x15 pc=0x1bb0c9]
+fe_currency	2026-12-04T12:43:25.039150Z severity=info session=fedc7b33-2e39-04b1-5aa8-19b8d2114dbb msg="setting currency to JPY"
+fe_currency	2026-12-04T21:09:11.736763Z severity=info session=2d070527-5f3f-9a0c-3426-2e598f6d470d msg="setting currency to JPY"
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=ed59bd3a-9fda-995e-a191-7604ffbf5b87, productId=6E92ZMYYFZ, quantity=6
+checkout_order	{"message":"payment went through (transaction_id: b189c032-8f49-3016-2b76-64be8431abb4)","severity":"info","timestamp":"2026-12-04T11:53:47.624234Z"}
+ratelimit	2026-12-04T09:10:27.647471Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 8.1s (attempt 1)
+checkout_dns	{"message":"failed to get product #\"L9ECAV7KIM\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.93.115.60:53: no such host","severity":"error","timestamp":"2026-12-04T03:17:45.020813Z"}
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0xd5 pc=0xad8aa5]
+currency_conv	{"severity":"info","time":"2026-12-04T09:48:56.512257Z","pid":1,"hostname":"currencyservice-2kvsrkpsp-wgz5l","name":"currencyservice-server","message":"conversion request successful"}
+payment_charge	{"level":30,"time":1700215731049,"pid":1,"hostname":"paymentservice-hb7q6q9g6r-r5qcc","name":"paymentservice-charge","msg":"Transaction processed: visa ending 3247 Amount: CAD168.71"}
+checkout_order	{"message":"payment went through (transaction_id: b8830040-42a3-2a2a-abda-d5af7982a101)","severity":"info","timestamp":"2026-12-04T14:18:58.988989Z"}
+envoy_access	[2026-12-04T20:28:40.330651Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 28 529 7 24 "-" "grpc-go/1.61.0" "40c6f09a-c6b0-5667-463f-207682cd8ac6" "productcatalogservice:3550" "10.23.66.60:3550"
+fe_currency	2026-12-04T02:32:46.572500Z severity=info session=fc13609a-f52b-1617-d960-4d41eed966b0 msg="setting currency to USD"
+payment_charge	{"level":30,"time":1748393682441,"pid":1,"hostname":"paymentservice-8q5nbkq55r-9vgg8","name":"paymentservice-charge","msg":"Transaction processed: visa ending 3206 Amount: JPY695.80"}
+checkout_dns	{"message":"failed to get product #\"9SIQT8TOJO\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.201.88.29:53: no such host","severity":"error","timestamp":"2026-12-04T20:28:27.785856Z"}
+envoy_access	[2026-12-04T06:53:33.858183Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 21 499 8 20 "-" "grpc-go/1.52.0" "bf8892d7-18cf-a40f-a006-aa4c6eed02d9" "productcatalogservice:3550" "10.223.126.9:3550"
+pg_pool	2026-12-04T04:31:21.514479Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 6 overflow 11 reached, connection timed out, timeout 23.00
+ratelimit	2026-12-04T23:03:07.543808Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 122µs (attempt 3)
+pg_pool	2026-12-04T01:40:35.863491Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 20 overflow 9 reached, connection timed out, timeout 27.00
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x13 pc=0xc87185]
+shipping_quote	{"message":"[GetQuote] completed request","severity":"info","timestamp":"2026-12-04T07:55:45.610981Z","trace_id":"848cce9fc9d8f35ede825a7fd4d96ac6","span_id":"3ae923193d04de2c"}
+fe_currency	2026-12-04T07:07:22.914659Z severity=info session=974ca429-ae93-1132-0918-d60b1f6a71e8 msg="setting currency to USD"
+envoy_access	[2026-12-04T01:27:11.491765Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 47 554 26 13 "-" "grpc-go/1.57.0" "f83e55d3-d011-649e-db61-1156db1c4c63" "productcatalogservice:3550" "10.194.144.95:3550"
+redis_save	1:M 23 Dec 2026 03:31:10.409 * 60 changes in 300 seconds. Saving...
+cart_get	info: cartservice.cartstore.RedisCartStore[0] GetCartAsync called with userId=e15dd35f-55dc-1ef1-a484-f1748d2ab540
+checkout_dns	{"message":"failed to get product #\"66VCHSJNUP\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.125.16.229:53: no such host","severity":"error","timestamp":"2026-12-04T21:34:04.967473Z"}
+pg_pool	2026-12-04T17:43:06.412216Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 5 overflow 20 reached, connection timed out, timeout 21.00
+cart_oom	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown. at cartservice.services.CartService.GetCart in /app/services/CartService.cs:line 50
+fe_req_start	2026-12-04T10:22:09.661719Z severity=debug http.req.id=92f88a67-90e3-fe20-4436-98882dcef153 http.req.method=GET http.req.path=/product/OLJCESPC7Z msg="request started"
+redis_save	1:M 25 Dec 2026 14:28:52.394 * 27 changes in 300 seconds. Saving...
+ratelimit	2026-12-04T02:59:54.415436Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 221µs (attempt 4)
+checkout_order	{"message":"payment went through (transaction_id: 0b403bce-9c16-47f9-7efb-e16fd49a7b73)","severity":"info","timestamp":"2026-12-04T15:55:35.313236Z"}
+fe_cart_err	2026-12-04T16:36:19.106088Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.209.62.88:7070: connect: connection refused\""
+envoy_access	[2026-12-04T16:53:28.281094Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 8 191 2 8 "-" "grpc-go/1.54.0" "fbf963c9-44ec-73ef-97be-2163582ccb07" "productcatalogservice:3550" "10.51.15.139:3550"
+kubelet_probe	Readiness probe failed: Get "http://10.208.40.146:8080/healthz": context deadline exceeded (Client.Timeout exceeded while awaiting headers) pod=frontend-qrd2bvwcrk-6dfb4
+reco_list	2026-12-04T10:12:47.807265Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['0PUK6V6EV0', 'OLJCESPC7Z', '9SIQT8TOJO']
+envoy_access	[2026-12-04T19:47:37.615364Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 16 698 25 8 "-" "grpc-go/1.63.0" "3bc1a0d8-558b-846d-8437-869e03727603" "productcatalogservice:3550" "10.153.60.199:3550"
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=0d6ba23f-a09c-f0fa-2300-957faed4914f, productId=2ZYFJ3GM2N, quantity=10
+checkout_dns	{"message":"failed to get product #\"2ZYFJ3GM2N\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.128.73.108:53: no such host","severity":"error","timestamp":"2026-12-04T04:43:28.820615Z"}
+checkout_dns	{"message":"failed to get product #\"66VCHSJNUP\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.223.49.197:53: no such host","severity":"error","timestamp":"2026-12-04T07:23:56.659093Z"}
+fe_cart_err	2026-12-04T06:36:26.579361Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.218.197.48:7070: connect: connection refused\""
+checkout_order	{"message":"payment went through (transaction_id: 6328470f-0d8b-60ca-eb49-4e10e5a706c7)","severity":"info","timestamp":"2026-12-04T03:00:32.981295Z"}
+ipv6_conn	2026-12-04T02:21:35.593852Z INFO [loadgenerator] connected to frontend at [fd00:10:244:3::40]:8080 in 827µs
+currency_conv	{"severity":"info","time":"2026-12-04T10:00:44.956302Z","pid":1,"hostname":"currencyservice-t7twn2nl8-qt6ws","name":"currencyservice-server","message":"conversion request successful"}
+fe_req_done	2026-12-04T23:33:00.545669Z severity=debug http.req.id=7820ff45-a18c-b54e-eaf1-fe3fb9680c06 http.resp.status=302 http.resp.took_ms=138 msg="request complete"
+ipv6_conn	2026-12-04T09:47:20.292081Z INFO [loadgenerator] connected to frontend at [fd00:10:244:5::0b]:8080 in 285ms
+shipping_quote	{"message":"[GetQuote] completed request","severity":"info","timestamp":"2026-12-04T14:31:12.663598Z","trace_id":"86affd412e4412e069d490154bb2b0b2","span_id":"926779294a7984c5"}
+envoy_access	[2026-12-04T15:10:37.080927Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 31 494 30 28 "-" "grpc-go/1.52.0" "88f1aeff-eceb-40df-f35c-9abdd6ef8fed" "productcatalogservice:3550" "10.136.52.55:3550"
+fe_currency	2026-12-04T11:12:59.333463Z severity=info session=974ca429-ae93-1132-0918-d60b1f6a71e8 msg="setting currency to GBP"
+ratelimit	2026-12-04T22:04:43.378453Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 244ms (attempt 4)
+pg_pool	2026-12-04T10:45:17.093588Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 11 overflow 6 reached, connection timed out, timeout 17.00
+payment_charge	{"level":30,"time":1746198871500,"pid":1,"hostname":"paymentservice-7kcslp7cjc-2jsc4","name":"paymentservice-charge","msg":"Transaction processed: visa ending 5775 Amount: USD128.94"}
+kubelet_probe	Readiness probe failed: Get "http://10.70.118.8:3550/healthz": context deadline exceeded (Client.Timeout exceeded while awaiting headers) pod=frontend-jv8lxspgb4-mssh7
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 8455ms
+ipv6_conn	2026-12-04T12:45:02.042692Z INFO [loadgenerator] connected to frontend at [fd00:10:244:5::49]:8080 in 375µs
+redis_save	1:M 15 Dec 2026 12:41:58.227 * 7 changes in 3600 seconds. Saving...
+fe_currency	2026-12-04T12:44:46.721750Z severity=info session=fc13609a-f52b-1617-d960-4d41eed966b0 msg="setting currency to JPY"
+fe_req_start	2026-12-04T16:45:38.670045Z severity=debug http.req.id=220bd8af-2100-f0e4-d7fe-21c53716a142 http.req.method=GET http.req.path=/product/0PUK6V6EV0 msg="request started"
+fe_req_start	2026-12-04T18:16:43.109414Z severity=debug http.req.id=423d2695-db93-b273-1614-56e30d8eb295 http.req.method=GET http.req.path=/product/L9ECAV7KIM msg="request started"
+payment_tls	{"level":50,"time":1786487846251,"pid":1,"hostname":"paymentservice-gzr9fnxr4-j7dvd","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T08:57:40.182300Z is after 2026-12-01T00:00:00Z"}
+fe_req_done	2026-12-04T03:33:33.751757Z severity=debug http.req.id=4f9f48c2-34f2-f093-b1c0-e861c8fb2cc6 http.resp.status=302 http.resp.took_ms=360 msg="request complete"
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0xe3 pc=0xf8d15f]
+fe_req_start	2026-12-04T02:31:39.342047Z severity=debug http.req.id=a3c7e13d-9ee2-77e2-6bb8-c842d3ebf5b5 http.req.method=GET http.req.path=/product/OLJCESPC7Z msg="request started"
+checkout_order	{"message":"payment went through (transaction_id: 92d09dd6-9fee-8bc8-ebba-87392f55e7e7)","severity":"info","timestamp":"2026-12-04T14:41:41.068815Z"}
+fe_req_start	2026-12-04T06:35:32.096106Z severity=debug http.req.id=6aabb639-de8d-e8ef-5c0a-d93db93b1f6d http.req.method=GET http.req.path=/product/LS4PSXUNUM msg="request started"
+fe_req_start	2026-12-04T15:35:22.226455Z severity=debug http.req.id=698ed15f-1306-6c8b-e2a8-2da3d5ce92ac http.req.method=GET http.req.path=/product/0PUK6V6EV0 msg="request started"
+checkout_place	{"message":"[PlaceOrder] user_id=\"0463893e-fc6a-e0e5-1405-dc3a332b333c\" user_currency=\"CAD\"","severity":"info","timestamp":"2026-12-04T22:58:11.968948Z"}
+reco_list	2026-12-04T10:21:44.250615Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['OLJCESPC7Z', 'L9ECAV7KIM', '66VCHSJNUP']
+payment_tls	{"level":50,"time":1750700784467,"pid":1,"hostname":"paymentservice-j4c7f5th87-8jlbl","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T03:18:43.573304Z is after 2026-12-01T00:00:00Z"}
+currency_conv	{"severity":"info","time":"2026-12-04T05:28:19.663631Z","pid":1,"hostname":"currencyservice-zqrzqlmm8p-gmnc7","name":"currencyservice-server","message":"conversion request successful"}
+redis_save	1:M 25 Dec 2026 08:37:58.838 * 51 changes in 300 seconds. Saving...
+reco_list	2026-12-04T21:02:28.505118Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['9SIQT8TOJO', '1YMWWN1N4O', '6E92ZMYYFZ']
+fe_req_done	2026-12-04T03:55:03.373400Z severity=debug http.req.id=06d35c0a-b055-cce9-c1ae-0b22969b6203 http.resp.status=200 http.resp.took_ms=200 msg="request complete"
+pg_pool	2026-12-04T07:45:33.152100Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 10 overflow 6 reached, connection timed out, timeout 15.00
+ratelimit	2026-12-04T20:04:05.329458Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 5.4s (attempt 4)
+envoy_access	[2026-12-04T21:49:35.770463Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 38 858 2 30 "-" "grpc-go/1.67.0" "951100ba-6a7b-2034-fffd-6fa78c3c2562" "productcatalogservice:3550" "10.104.83.148:3550"
+fe_req_start	2026-12-04T19:22:01.088566Z severity=debug http.req.id=e8040d8a-91e5-f4c1-4ae3-d1720ab14a96 http.req.method=GET http.req.path=/product/L9ECAV7KIM msg="request started"
+redis_save	1:M 03 Dec 2026 12:29:51.357 * 67 changes in 3600 seconds. Saving...
+checkout_place	{"message":"[PlaceOrder] user_id=\"21edafa6-388b-6bc5-c5a6-eeeffa50595d\" user_currency=\"GBP\"","severity":"info","timestamp":"2026-12-04T23:50:02.411608Z"}
+checkout_order	{"message":"payment went through (transaction_id: b44c7b41-3e1e-b274-d418-6312cbf804f9)","severity":"info","timestamp":"2026-12-04T01:02:02.128250Z"}
+reco_list	2026-12-04T20:18:27.842950Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['6E92ZMYYFZ', '66VCHSJNUP', 'LS4PSXUNUM']
+checkout_order	{"message":"payment went through (transaction_id: d6bfa1af-9f33-aba1-98dd-20da26d7524e)","severity":"info","timestamp":"2026-12-04T20:57:21.749328Z"}
+checkout_place	{"message":"[PlaceOrder] user_id=\"3ba2b94a-bfa4-fc06-eccd-3f2800446cf0\" user_currency=\"CAD\"","severity":"info","timestamp":"2026-12-04T17:50:37.153117Z"}
+checkout_order	{"message":"payment went through (transaction_id: 87bdf4c5-a5cc-b216-0e02-777cece3d81f)","severity":"info","timestamp":"2026-12-04T05:59:10.447995Z"}
+pg_pool	2026-12-04T17:02:05.360271Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 20 overflow 11 reached, connection timed out, timeout 27.00
+cart_get	info: cartservice.cartstore.RedisCartStore[0] GetCartAsync called with userId=4bfa8822-90ac-c7a9-00a1-c69e323b0ef9
+shipping_quote	{"message":"[GetQuote] completed request","severity":"info","timestamp":"2026-12-04T17:23:42.146767Z","trace_id":"21f9f88e8c04acca50c2acf849fbad2a","span_id":"10c7d5fd99c762c4"}
+fe_req_done	2026-12-04T14:24:56.637259Z severity=debug http.req.id=9fac12cb-1a03-6e10-c7ab-884d78af455b http.resp.status=200 http.resp.took_ms=172 msg="request complete"
+fe_req_start	2026-12-04T21:02:57.811142Z severity=debug http.req.id=55c791fc-117e-ce6e-50ef-cd10dff828da http.req.method=GET http.req.path=/product/66VCHSJNUP msg="request started"
+payment_tls	{"level":50,"time":1712730195773,"pid":1,"hostname":"paymentservice-782vtbnq4-7fcm9","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T07:12:34.967994Z is after 2026-12-01T00:00:00Z"}
+checkout_dns	{"message":"failed to get product #\"L9ECAV7KIM\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.103.159.5:53: no such host","severity":"error","timestamp":"2026-12-04T19:00:46.536096Z"}
+checkout_dns	{"message":"failed to get product #\"1YMWWN1N4O\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.123.245.45:53: no such host","severity":"error","timestamp":"2026-12-04T01:39:33.854953Z"}
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0xe3 pc=0x9b8179]
+shipping_quote	{"message":"[GetQuote] completed request","severity":"info","timestamp":"2026-12-04T07:28:22.536205Z","trace_id":"928835a418944bdd3bfa74b4ddf93803","span_id":"c49c5a2c3897bf1d"}
+cart_oom	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown. at cartservice.services.CartService.GetCart in /app/services/CartService.cs:line 161
+checkout_order	{"message":"payment went through (transaction_id: 9d895907-e7c8-e6c2-9a30-6099b5e107f9)","severity":"info","timestamp":"2026-12-04T12:03:32.972929Z"}
+pg_pool	2026-12-04T21:20:08.031308Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 6 overflow 14 reached, connection timed out, timeout 17.00
+fe_currency	2026-12-04T01:30:02.601046Z severity=info session=d4b6d94f-f23e-31c2-ad64-3c243d66a0c8 msg="setting currency to JPY"
+checkout_place	{"message":"[PlaceOrder] user_id=\"b5755b6f-92b0-43d3-0b86-70cc7fc5fb8e\" user_currency=\"GBP\"","severity":"info","timestamp":"2026-12-04T14:36:27.414745Z"}
+kubelet_probe	Readiness probe failed: Get "http://10.131.227.226:7070/healthz": context deadline exceeded (Client.Timeout exceeded while awaiting headers) pod=frontend-9pnzk78ppz-j9tnq
+fe_currency	2026-12-04T08:22:37.031678Z severity=info session=29aaf9b1-c8f1-b0e4-449c-96c4e47be022 msg="setting currency to USD"
+fe_currency	2026-12-04T05:17:14.527396Z severity=info session=fedc7b33-2e39-04b1-5aa8-19b8d2114dbb msg="setting currency to JPY"
+fe_cart_err	2026-12-04T08:24:17.564256Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.168.207.244:7070: connect: connection refused\""
+checkout_order	{"message":"payment went through (transaction_id: d8baa8c8-6200-80e8-457f-b0397c246f0d)","severity":"info","timestamp":"2026-12-04T08:31:38.423238Z"}
+ipv6_conn	2026-12-04T21:19:17.483590Z INFO [loadgenerator] connected to frontend at [fd00:10:244:8::da]:8080 in 3.4s
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x25 pc=0x2a46c5]
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x3f pc=0xfa96f0]
+envoy_access	[2026-12-04T13:55:12.789722Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 41 514 29 5 "-" "grpc-go/1.63.0" "5740982d-4a24-8fe5-7c05-18004af731dd" "productcatalogservice:3550" "10.173.41.133:3550"
+fe_currency	2026-12-04T12:58:13.500529Z severity=info session=5f3d5012-f8a8-802f-97cf-927fe49ba9ed msg="setting currency to JPY"
+checkout_dns	{"message":"failed to get product #\"0PUK6V6EV0\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.78.46.221:53: no such host","severity":"error","timestamp":"2026-12-04T19:22:33.605417Z"}
+fe_cart_err	2026-12-04T22:45:40.312180Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.181.176.30:7070: connect: connection refused\""
+ipv6_conn	2026-12-04T11:59:10.747582Z INFO [loadgenerator] connected to frontend at [fd00:10:244:9::36]:8080 in 4.3s
+reco_list	2026-12-04T18:50:23.107667Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['LS4PSXUNUM', '0PUK6V6EV0', '1YMWWN1N4O']
+shipping_quote	{"message":"[GetQuote] completed request","severity":"info","timestamp":"2026-12-04T02:46:26.063564Z","trace_id":"aa8626db5e91aefcd1c42bfdb8206d9b","span_id":"d07673b8e77a76fb"}
+payment_charge	{"level":30,"time":1746547583147,"pid":1,"hostname":"paymentservice-kxjw9zgx7-zwv6w","name":"paymentservice-charge","msg":"Transaction processed: visa ending 3485 Amount: JPY189.35"}
+email_send	2026-12-04T09:08:09.227897Z INFO [emailservice] A request to send order confirmation email to carol@example.com has been received.
+redis_save	1:M 12 Dec 2026 01:38:54.270 * 87 changes in 3600 seconds. Saving...
+payment_charge	{"level":30,"time":1745145791009,"pid":1,"hostname":"paymentservice-dpc5swg5tz-hjj7p","name":"paymentservice-charge","msg":"Transaction processed: visa ending 8932 Amount: EUR65.61"}
+pg_pool	2026-12-04T15:33:17.392506Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 20 overflow 12 reached, connection timed out, timeout 22.00
+fe_req_done	2026-12-04T20:43:07.326937Z severity=debug http.req.id=c061f985-e1bd-7e99-a663-93c677662965 http.resp.status=302 http.resp.took_ms=222 msg="request complete"
+fe_req_start	2026-12-04T17:49:28.715892Z severity=debug http.req.id=2d9574fc-b241-79d4-887b-225bc83650b5 http.req.method=GET http.req.path=/product/LS4PSXUNUM msg="request started"
+fe_cart_err	2026-12-04T18:29:31.175056Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.90.173.120:7070: connect: connection refused\""
+ratelimit	2026-12-04T12:31:49.959979Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 428ms (attempt 3)
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x19 pc=0x62c29e]
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x52 pc=0xc0b088]
+kubelet_probe	Readiness probe failed: Get "http://10.96.255.162:3550/healthz": context deadline exceeded (Client.Timeout exceeded while awaiting headers) pod=frontend-tvq4smcdj-hkxb2
+cart_oom	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown. at cartservice.services.CartService.GetCart in /app/services/CartService.cs:line 61
+envoy_access	[2026-12-04T07:45:13.844606Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 24 889 29 29 "-" "grpc-go/1.67.0" "af2f0317-fcef-92b4-261b-7314c87d791d" "productcatalogservice:3550" "10.76.185.207:3550"
+fe_currency	2026-12-04T10:10:21.470654Z severity=info session=aa59b064-e6d3-b077-5bfb-bd2a1924fb8a msg="setting currency to JPY"
+fe_currency	2026-12-04T06:00:23.624035Z severity=info session=aa59b064-e6d3-b077-5bfb-bd2a1924fb8a msg="setting currency to USD"
+redis_save	1:M 11 Dec 2026 16:31:16.392 * 18 changes in 3600 seconds. Saving...
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=fedc7b33-2e39-04b1-5aa8-19b8d2114dbb, productId=2ZYFJ3GM2N, quantity=5
+payment_tls	{"level":50,"time":1788135291605,"pid":1,"hostname":"paymentservice-x75bgxd8qw-2hq7v","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T12:27:50.877170Z is after 2026-12-01T00:00:00Z"}
+payment_charge	{"level":30,"time":1759474687859,"pid":1,"hostname":"paymentservice-jf46qxpln9-fzwg7","name":"paymentservice-charge","msg":"Transaction processed: visa ending 3129 Amount: JPY695.42"}
+fe_currency	2026-12-04T11:27:59.650572Z severity=info session=21edafa6-388b-6bc5-c5a6-eeeffa50595d msg="setting currency to GBP"
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x0c pc=0x9f69c5]
+reco_list	2026-12-04T00:41:10.128078Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['6E92ZMYYFZ', 'OLJCESPC7Z', '1YMWWN1N4O']
+ratelimit	2026-12-04T21:20:56.126955Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 4.8s (attempt 5)
+checkout_dns	{"message":"failed to get product #\"9SIQT8TOJO\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.82.91.224:53: no such host","severity":"error","timestamp":"2026-12-04T00:07:06.549438Z"}
+checkout_place	{"message":"[PlaceOrder] user_id=\"1376fc15-a0aa-0120-5f27-112a0563b46b\" user_currency=\"USD\"","severity":"info","timestamp":"2026-12-04T11:58:30.103722Z"}
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0xcd pc=0x88d59b]
+payment_charge	{"level":30,"time":1753757045756,"pid":1,"hostname":"paymentservice-jzm4cjmcbc-2k2zj","name":"paymentservice-charge","msg":"Transaction processed: visa ending 1909 Amount: EUR194.74"}
+email_send	2026-12-04T00:53:25.996400Z INFO [emailservice] A request to send order confirmation email to alice@example.com has been received.
+shipping_quote	{"message":"[GetQuote] completed request","severity":"info","timestamp":"2026-12-04T16:53:27.012921Z","trace_id":"dae841ed92096ff94583814246af0dba","span_id":"c8644648ca0cd72d"}
+pg_pool	2026-12-04T21:34:53.356034Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 8 overflow 6 reached, connection timed out, timeout 16.00
+redis_save	1:M 23 Dec 2026 00:03:00.286 * 64 changes in 300 seconds. Saving...
+redis_save	1:M 01 Dec 2026 08:37:05.876 * 72 changes in 60 seconds. Saving...
+ipv6_conn	2026-12-04T06:15:45.466528Z INFO [loadgenerator] connected to frontend at [fd00:10:244:4::98]:8080 in 431µs
+ratelimit	2026-12-04T22:36:23.955077Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 3.1s (attempt 5)
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x83 pc=0xa2bf78]
+cart_oom	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown. at cartservice.services.CartService.GetCart in /app/services/CartService.cs:line 121
+fe_currency	2026-12-04T11:22:18.027472Z severity=info session=2c21a4b6-c51a-1990-3440-b0841534f73a msg="setting currency to GBP"
+fe_req_start	2026-12-04T08:42:03.377343Z severity=debug http.req.id=0ed3f613-73bd-4058-dc09-6a9e3cff61a6 http.req.method=GET http.req.path=/product/2ZYFJ3GM2N msg="request started"
+envoy_access	[2026-12-04T11:07:24.667638Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 7 597 24 12 "-" "grpc-go/1.63.0" "926f01ac-d95e-08be-9f22-ec3c56315795" "productcatalogservice:3550" "10.224.243.63:3550"
+envoy_access	[2026-12-04T17:59:21.247110Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 36 495 1 14 "-" "grpc-go/1.68.0" "e8b0b6fc-a654-4d61-0cfd-15cc0885056b" "productcatalogservice:3550" "10.199.98.185:3550"
+fe_req_done	2026-12-04T10:33:42.120435Z severity=debug http.req.id=cec95f73-f6cc-1ef1-4e48-d27725173ff6 http.resp.status=200 http.resp.took_ms=149 msg="request complete"
+payment_tls	{"level":50,"time":1759274927460,"pid":1,"hostname":"paymentservice-zvpd74c6h-knpg7","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T10:11:48.280159Z is after 2026-12-01T00:00:00Z"}
+checkout_place	{"message":"[PlaceOrder] user_id=\"9d24fbdc-47af-4800-a55c-08b77b458238\" user_currency=\"EUR\"","severity":"info","timestamp":"2026-12-04T12:32:54.840224Z"}
+fe_req_done	2026-12-04T14:06:07.123146Z severity=debug http.req.id=bfc9cc1a-1a10-221f-475e-6a8629891965 http.resp.status=302 http.resp.took_ms=340 msg="request complete"
+payment_charge	{"level":30,"time":1700516979783,"pid":1,"hostname":"paymentservice-5zc2pnqcq-l5lcb","name":"paymentservice-charge","msg":"Transaction processed: visa ending 3035 Amount: GBP974.79"}
+checkout_order	{"message":"payment went through (transaction_id: 9077999f-8740-ef16-825e-91842f2dd2c5)","severity":"info","timestamp":"2026-12-04T16:49:47.914197Z"}
+ratelimit	2026-12-04T05:16:05.179952Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 676µs (attempt 4)
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 4136ms
+fe_req_start	2026-12-04T12:21:40.573900Z severity=debug http.req.id=0a929b15-b21f-9e2e-4b6d-91ef0ec334a9 http.req.method=GET http.req.path=/product/LS4PSXUNUM msg="request started"
+fe_cart_err	2026-12-04T22:41:41.180994Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.207.137.4:7070: connect: connection refused\""
+fe_cart_err	2026-12-04T19:10:24.955272Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.175.202.128:7070: connect: connection refused\""
+pg_pool	2026-12-04T21:13:20.389823Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 6 overflow 10 reached, connection timed out, timeout 14.00
+fe_cart_err	2026-12-04T08:11:15.280752Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.218.97.17:7070: connect: connection refused\""
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x39 pc=0x82286c]
+cart_get	info: cartservice.cartstore.RedisCartStore[0] GetCartAsync called with userId=ed59bd3a-9fda-995e-a191-7604ffbf5b87
+email_send	2026-12-04T18:43:41.414198Z INFO [emailservice] A request to send order confirmation email to carol@example.com has been received.
+kubelet_probe	Readiness probe failed: Get "http://10.20.73.116:3550/healthz": context deadline exceeded (Client.Timeout exceeded while awaiting headers) pod=frontend-w85bsggtz-km9mw
+payment_charge	{"level":30,"time":1747701108653,"pid":1,"hostname":"paymentservice-sm7t886ptl-q85jt","name":"paymentservice-charge","msg":"Transaction processed: visa ending 2498 Amount: GBP766.27"}
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 4718ms
+payment_tls	{"level":50,"time":1751106408883,"pid":1,"hostname":"paymentservice-v6782phx24-p9nst","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T08:14:31.539572Z is after 2026-12-01T00:00:00Z"}
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 4297ms
+fe_currency	2026-12-04T04:56:51.629113Z severity=info session=e15dd35f-55dc-1ef1-a484-f1748d2ab540 msg="setting currency to JPY"
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=29aaf9b1-c8f1-b0e4-449c-96c4e47be022, productId=1YMWWN1N4O, quantity=2
+checkout_place	{"message":"[PlaceOrder] user_id=\"4bfa8822-90ac-c7a9-00a1-c69e323b0ef9\" user_currency=\"GBP\"","severity":"info","timestamp":"2026-12-04T16:23:47.693373Z"}
+pg_pool	2026-12-04T12:33:15.295504Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 7 overflow 14 reached, connection timed out, timeout 13.00
+redis_save	1:M 05 Dec 2026 20:47:28.618 * 48 changes in 3600 seconds. Saving...
+fe_req_start	2026-12-04T12:25:54.060156Z severity=debug http.req.id=c2cd2e96-c6b4-dfc7-8a51-4bf8f2957422 http.req.method=GET http.req.path=/product/0PUK6V6EV0 msg="request started"
+reco_list	2026-12-04T19:20:16.240959Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['6E92ZMYYFZ', '2ZYFJ3GM2N', 'LS4PSXUNUM']
+fe_req_start	2026-12-04T20:40:10.467047Z severity=debug http.req.id=85bf059e-057a-4bd1-fbb8-3372ad2f6833 http.req.method=GET http.req.path=/product/L9ECAV7KIM msg="request started"
+cart_oom	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown. at cartservice.services.CartService.GetCart in /app/services/CartService.cs:line 58
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 8458ms
+checkout_place	{"message":"[PlaceOrder] user_id=\"fedc7b33-2e39-04b1-5aa8-19b8d2114dbb\" user_currency=\"USD\"","severity":"info","timestamp":"2026-12-04T01:19:08.674620Z"}
+checkout_order	{"message":"payment went through (transaction_id: e34f401a-afdc-18e7-ae91-0a658312d969)","severity":"info","timestamp":"2026-12-04T22:50:36.531794Z"}
+ratelimit	2026-12-04T03:27:24.435599Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 109µs (attempt 5)
+fe_req_start	2026-12-04T04:20:25.133841Z severity=debug http.req.id=4e395350-c1dc-1d71-91bb-dd051630d05b http.req.method=GET http.req.path=/product/0PUK6V6EV0 msg="request started"
+payment_charge	{"level":30,"time":1785400229305,"pid":1,"hostname":"paymentservice-snq8b2bksr-nlt46","name":"paymentservice-charge","msg":"Transaction processed: visa ending 3778 Amount: EUR348.35"}
+checkout_order	{"message":"payment went through (transaction_id: 91eb525e-8194-5c29-fbd0-8ed74bc0a111)","severity":"info","timestamp":"2026-12-04T00:15:55.873428Z"}
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=0d6ba23f-a09c-f0fa-2300-957faed4914f, productId=66VCHSJNUP, quantity=4
+ratelimit	2026-12-04T19:54:38.640770Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 862µs (attempt 5)
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=974ca429-ae93-1132-0918-d60b1f6a71e8, productId=L9ECAV7KIM, quantity=3
+envoy_access	[2026-12-04T21:46:20.432929Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 18 448 22 8 "-" "grpc-go/1.57.0" "f08a877d-53be-e984-f8e3-563d7ba857f6" "productcatalogservice:3550" "10.206.50.144:3550"
+fe_req_start	2026-12-04T12:51:46.428964Z severity=debug http.req.id=839f85ef-a84b-8118-b63d-f3f4dea04c79 http.req.method=GET http.req.path=/product/0PUK6V6EV0 msg="request started"
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x4c pc=0x746143]
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x0b pc=0x1d94ee]
+redis_save	1:M 20 Dec 2026 16:06:36.620 * 54 changes in 60 seconds. Saving...
+checkout_dns	{"message":"failed to get product #\"L9ECAV7KIM\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.80.236.135:53: no such host","severity":"error","timestamp":"2026-12-04T08:56:49.969136Z"}
+checkout_dns	{"message":"failed to get product #\"OLJCESPC7Z\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.155.79.184:53: no such host","severity":"error","timestamp":"2026-12-04T04:30:18.889063Z"}
+fe_currency	2026-12-04T17:44:39.685563Z severity=info session=f02891c9-b0ec-d31f-e4ff-5cd52e606442 msg="setting currency to GBP"
+payment_charge	{"level":30,"time":1719579320779,"pid":1,"hostname":"paymentservice-6djcm5vhg-696nb","name":"paymentservice-charge","msg":"Transaction processed: visa ending 3112 Amount: GBP407.80"}
+currency_conv	{"severity":"info","time":"2026-12-04T23:42:09.366806Z","pid":1,"hostname":"currencyservice-khvnsrl47-dl6q4","name":"currencyservice-server","message":"conversion request successful"}
+shipping_quote	{"message":"[GetQuote] completed request","severity":"info","timestamp":"2026-12-04T01:07:05.247228Z","trace_id":"787046dfac07c64f80828a8898fab51e","span_id":"04410a2b38b1afad"}
+ipv6_conn	2026-12-04T13:49:29.655238Z INFO [loadgenerator] connected to frontend at [fd00:10:244:7::71]:8080 in 614ms
+payment_charge	{"level":30,"time":1792205846280,"pid":1,"hostname":"paymentservice-f548sw9wl-9lm72","name":"paymentservice-charge","msg":"Transaction processed: visa ending 3801 Amount: EUR543.81"}
+checkout_order	{"message":"payment went through (transaction_id: f5979861-0726-e774-1887-c9b0fa154ae2)","severity":"info","timestamp":"2026-12-04T18:31:13.156653Z"}
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x90 pc=0x288bc1]
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x67 pc=0xedc228]
+pg_pool	2026-12-04T10:20:44.099402Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 14 overflow 13 reached, connection timed out, timeout 16.00
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=3ae35e33-3df8-078a-7320-887f0d8fa442, productId=L9ECAV7KIM, quantity=2
+fe_req_start	2026-12-04T01:57:47.270659Z severity=debug http.req.id=b97f6646-f5c9-d6d8-730a-2fbe61d53ee2 http.req.method=GET http.req.path=/product/9SIQT8TOJO msg="request started"
+checkout_dns	{"message":"failed to get product #\"OLJCESPC7Z\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.128.5.72:53: no such host","severity":"error","timestamp":"2026-12-04T04:00:16.449575Z"}
+checkout_dns	{"message":"failed to get product #\"9SIQT8TOJO\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.14.36.160:53: no such host","severity":"error","timestamp":"2026-12-04T11:07:39.523914Z"}
+pg_pool	2026-12-04T01:25:56.984419Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 14 overflow 20 reached, connection timed out, timeout 28.00
+currency_conv	{"severity":"info","time":"2026-12-04T06:29:04.091053Z","pid":1,"hostname":"currencyservice-gp5tsmxtk-6hjhj","name":"currencyservice-server","message":"conversion request successful"}
+fe_req_start	2026-12-04T17:30:12.734989Z severity=debug http.req.id=10a58342-47bd-b6d3-946d-2dc50b75b4e3 http.req.method=GET http.req.path=/product/OLJCESPC7Z msg="request started"
+cart_get	info: cartservice.cartstore.RedisCartStore[0] GetCartAsync called with userId=c4298b58-ecb2-4e7e-2820-5af37c9a6a91
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=fc13609a-f52b-1617-d960-4d41eed966b0, productId=66VCHSJNUP, quantity=4
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 1496ms
+checkout_dns	{"message":"failed to get product #\"0PUK6V6EV0\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.80.53.98:53: no such host","severity":"error","timestamp":"2026-12-04T16:56:33.607888Z"}
+payment_tls	{"level":50,"time":1795126457291,"pid":1,"hostname":"paymentservice-4gh6zwxkpd-qsvf7","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T15:53:10.354447Z is after 2026-12-01T00:00:00Z"}
+reco_list	2026-12-04T23:21:21.425542Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['9SIQT8TOJO', 'L9ECAV7KIM', '66VCHSJNUP']
+checkout_order	{"message":"payment went through (transaction_id: 45b303a3-85b5-f4be-283c-b29050ebc7a9)","severity":"info","timestamp":"2026-12-04T17:44:12.155213Z"}
+checkout_order	{"message":"payment went through (transaction_id: cca5b069-0d2b-956b-00b2-b8072e161a26)","severity":"info","timestamp":"2026-12-04T16:52:16.128825Z"}
+currency_conv	{"severity":"info","time":"2026-12-04T03:40:49.588688Z","pid":1,"hostname":"currencyservice-5kbzfbwppt-4jn85","name":"currencyservice-server","message":"conversion request successful"}
+checkout_place	{"message":"[PlaceOrder] user_id=\"30051697-96f2-6acb-935e-320b435354c1\" user_currency=\"JPY\"","severity":"info","timestamp":"2026-12-04T13:00:31.877290Z"}
+payment_charge	{"level":30,"time":1719646444521,"pid":1,"hostname":"paymentservice-bjpp9tpdn-k98qg","name":"paymentservice-charge","msg":"Transaction processed: visa ending 4133 Amount: JPY936.13"}
+pg_pool	2026-12-04T13:58:17.554549Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 15 overflow 8 reached, connection timed out, timeout 29.00
+ratelimit	2026-12-04T02:13:17.140407Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 34ms (attempt 2)
+fe_req_done	2026-12-04T06:57:11.457471Z severity=debug http.req.id=7b82127c-f179-625f-e5eb-56467af9d469 http.resp.status=200 http.resp.took_ms=50 msg="request complete"
+ratelimit	2026-12-04T17:12:19.148469Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 772ms (attempt 4)
+email_send	2026-12-04T18:45:24.477718Z INFO [emailservice] A request to send order confirmation email to alice@example.com has been received.
+currency_conv	{"severity":"info","time":"2026-12-04T11:37:23.866402Z","pid":1,"hostname":"currencyservice-8snj2phm9r-2hdbs","name":"currencyservice-server","message":"conversion request successful"}
+pg_pool	2026-12-04T13:46:43.662552Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 6 overflow 18 reached, connection timed out, timeout 24.00
+checkout_order	{"message":"payment went through (transaction_id: f3664e05-e8eb-7d64-3381-3ef5ff0939d2)","severity":"info","timestamp":"2026-12-04T14:55:16.997137Z"}
+cart_get	info: cartservice.cartstore.RedisCartStore[0] GetCartAsync called with userId=29aaf9b1-c8f1-b0e4-449c-96c4e47be022
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=2d070527-5f3f-9a0c-3426-2e598f6d470d, productId=LS4PSXUNUM, quantity=5
+fe_req_done	2026-12-04T18:35:45.084483Z severity=debug http.req.id=251f2a42-e9e3-c5b0-b15e-74cd9ad6a84e http.resp.status=200 http.resp.took_ms=184 msg="request complete"
+payment_charge	{"level":30,"time":1776100992067,"pid":1,"hostname":"paymentservice-zpvcxpxw7-25w28","name":"paymentservice-charge","msg":"Transaction processed: visa ending 1702 Amount: CAD463.30"}
+fe_req_done	2026-12-04T18:58:34.643674Z severity=debug http.req.id=036d2f27-aec8-58e0-13de-62f82ca21178 http.resp.status=200 http.resp.took_ms=183 msg="request complete"
+pg_pool	2026-12-04T14:05:28.084086Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 20 overflow 6 reached, connection timed out, timeout 26.00
+fe_req_start	2026-12-04T11:51:17.941576Z severity=debug http.req.id=3dfe506c-e830-c3f9-3313-64aa0a754e92 http.req.method=GET http.req.path=/product/L9ECAV7KIM msg="request started"
+pg_pool	2026-12-04T02:46:40.906156Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 6 overflow 8 reached, connection timed out, timeout 15.00
+envoy_access	[2026-12-04T18:54:33.522791Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 28 842 14 28 "-" "grpc-go/1.56.0" "3050ccf7-7002-8cf2-f802-b5cd9749e92d" "productcatalogservice:3550" "10.123.160.39:3550"
+fe_req_start	2026-12-04T21:40:06.588606Z severity=debug http.req.id=5ba41b6f-b9e6-7eff-61ea-fdc069c6c22f http.req.method=GET http.req.path=/product/LS4PSXUNUM msg="request started"
+envoy_access	[2026-12-04T01:59:40.489244Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 12 401 1 12 "-" "grpc-go/1.65.0" "02bab3a4-502d-a7a9-fa00-5316fb59ef2a" "productcatalogservice:3550" "10.75.62.44:3550"
+pg_pool	2026-12-04T20:30:43.898845Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 10 overflow 6 reached, connection timed out, timeout 28.00
+fe_req_done	2026-12-04T03:17:39.412188Z severity=debug http.req.id=fb74cfd7-4946-cb81-fcc2-d2b48eae9324 http.resp.status=200 http.resp.took_ms=187 msg="request complete"
+redis_save	1:M 01 Dec 2026 10:57:20.681 * 83 changes in 60 seconds. Saving...
+reco_list	2026-12-04T03:12:57.938098Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['0PUK6V6EV0', '6E92ZMYYFZ', '66VCHSJNUP']
+fe_cart_err	2026-12-04T23:19:39.640198Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.10.126.231:7070: connect: connection refused\""
+redis_save	1:M 21 Dec 2026 14:10:15.224 * 47 changes in 3600 seconds. Saving...
+fe_req_done	2026-12-04T04:17:01.243210Z severity=debug http.req.id=c0d1457c-b126-93ff-0dba-abffff2d83aa http.resp.status=200 http.resp.took_ms=281 msg="request complete"
+envoy_access	[2026-12-04T03:27:14.467385Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 28 125 5 7 "-" "grpc-go/1.53.0" "2d3c2e58-9381-6eb0-0f61-cb54c075fbc0" "productcatalogservice:3550" "10.130.194.222:3550"
+checkout_dns	{"message":"failed to get product #\"OLJCESPC7Z\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.228.104.39:53: no such host","severity":"error","timestamp":"2026-12-04T17:18:55.177773Z"}
+fe_currency	2026-12-04T04:50:40.340231Z severity=info session=3ba2b94a-bfa4-fc06-eccd-3f2800446cf0 msg="setting currency to USD"
+payment_tls	{"level":50,"time":1746307510160,"pid":1,"hostname":"paymentservice-j9l95v74s-w5dhh","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T10:23:23.159689Z is after 2026-12-01T00:00:00Z"}
+pg_pool	2026-12-04T05:04:18.096532Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 14 overflow 5 reached, connection timed out, timeout 19.00
+checkout_order	{"message":"payment went through (transaction_id: 37ae6828-0018-c15a-140b-f167f6bfed5e)","severity":"info","timestamp":"2026-12-04T12:57:27.762842Z"}
+currency_conv	{"severity":"info","time":"2026-12-04T22:17:09.044775Z","pid":1,"hostname":"currencyservice-m688rq92wp-bw8l5","name":"currencyservice-server","message":"conversion request successful"}
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0xc1 pc=0x9c5094]
+cart_oom	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown. at cartservice.services.CartService.GetCart in /app/services/CartService.cs:line 31
+fe_currency	2026-12-04T01:19:24.801423Z severity=info session=d4b6d94f-f23e-31c2-ad64-3c243d66a0c8 msg="setting currency to USD"
+ratelimit	2026-12-04T18:48:05.694810Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 624µs (attempt 3)
+payment_tls	{"level":50,"time":1717271288521,"pid":1,"hostname":"paymentservice-m9fcvwrg9j-vt5gk","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T17:14:25.647482Z is after 2026-12-01T00:00:00Z"}
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x89 pc=0x5d619f]
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 8832ms
+reco_list	2026-12-04T18:24:57.118102Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['66VCHSJNUP', '2ZYFJ3GM2N', '6E92ZMYYFZ']
+checkout_order	{"message":"payment went through (transaction_id: 86892b09-d473-20c3-cf5d-7fa24613eea3)","severity":"info","timestamp":"2026-12-04T16:50:13.698351Z"}
+fe_cart_err	2026-12-04T21:04:38.457262Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.80.165.50:7070: connect: connection refused\""
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x89 pc=0x21142e]
+ratelimit	2026-12-04T19:14:48.873852Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 835µs (attempt 1)
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x54 pc=0x633b1a]
+ipv6_conn	2026-12-04T04:13:04.053321Z INFO [loadgenerator] connected to frontend at [fd00:10:244:8::c7]:8080 in 777µs
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=5a486531-0201-73e0-7d81-d544bb08d0dc, productId=LS4PSXUNUM, quantity=9
+payment_tls	{"level":50,"time":1701691457278,"pid":1,"hostname":"paymentservice-f9grbqhkmj-rqqc7","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T19:18:41.473051Z is after 2026-12-01T00:00:00Z"}
+ipv6_conn	2026-12-04T02:48:36.814591Z INFO [loadgenerator] connected to frontend at [fd00:10:244:5::89]:8080 in 6.5s
+payment_charge	{"level":30,"time":1722618407148,"pid":1,"hostname":"paymentservice-vcxw6sxjn-mcrr7","name":"paymentservice-charge","msg":"Transaction processed: visa ending 9214 Amount: JPY965.70"}
+fe_cart_err	2026-12-04T15:08:32.814726Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.119.179.64:7070: connect: connection refused\""
+cart_oom	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown. at cartservice.services.CartService.GetCart in /app/services/CartService.cs:line 51
+fe_req_start	2026-12-04T21:21:23.319075Z severity=debug http.req.id=c3cd9bb0-2d99-c493-1538-29be09eae023 http.req.method=GET http.req.path=/product/1YMWWN1N4O msg="request started"
+redis_save	1:M 13 Dec 2026 05:31:06.276 * 1 changes in 300 seconds. Saving...
+cart_oom	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown. at cartservice.services.CartService.GetCart in /app/services/CartService.cs:line 104
+reco_list	2026-12-04T16:13:28.689458Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['LS4PSXUNUM', '66VCHSJNUP', '2ZYFJ3GM2N']
+ratelimit	2026-12-04T17:28:23.107479Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 2.8s (attempt 3)
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=ed59bd3a-9fda-995e-a191-7604ffbf5b87, productId=66VCHSJNUP, quantity=8
+cart_oom	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown. at cartservice.services.CartService.GetCart in /app/services/CartService.cs:line 78
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0xac pc=0x7c545a]
+reco_list	2026-12-04T16:09:31.765734Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['LS4PSXUNUM', '2ZYFJ3GM2N', '0PUK6V6EV0']
+ipv6_conn	2026-12-04T13:20:23.652468Z INFO [loadgenerator] connected to frontend at [fd00:10:244:6::15]:8080 in 2.7s
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 8893ms
+fe_req_done	2026-12-04T04:48:06.223970Z severity=debug http.req.id=42fcca8f-0706-fb2d-d95a-e35d988f38a9 http.resp.status=302 http.resp.took_ms=274 msg="request complete"
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=974ca429-ae93-1132-0918-d60b1f6a71e8, productId=LS4PSXUNUM, quantity=9
+fe_currency	2026-12-04T03:47:43.023214Z severity=info session=1376fc15-a0aa-0120-5f27-112a0563b46b msg="setting currency to JPY"
+reco_list	2026-12-04T04:21:08.260582Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['OLJCESPC7Z', 'LS4PSXUNUM', '2ZYFJ3GM2N']
+checkout_place	{"message":"[PlaceOrder] user_id=\"0463893e-fc6a-e0e5-1405-dc3a332b333c\" user_currency=\"CAD\"","severity":"info","timestamp":"2026-12-04T07:42:34.649004Z"}
+currency_conv	{"severity":"info","time":"2026-12-04T12:17:59.203013Z","pid":1,"hostname":"currencyservice-55pdqbfvq-dwld7","name":"currencyservice-server","message":"conversion request successful"}
+ratelimit	2026-12-04T16:46:07.739215Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 7.9s (attempt 2)
+fe_req_start	2026-12-04T20:22:05.132656Z severity=debug http.req.id=5df6d900-41b7-3a8d-0866-540a4a0f4347 http.req.method=GET http.req.path=/product/OLJCESPC7Z msg="request started"
+pg_pool	2026-12-04T13:36:03.332081Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 12 overflow 14 reached, connection timed out, timeout 26.00
+currency_conv	{"severity":"info","time":"2026-12-04T17:37:21.280825Z","pid":1,"hostname":"currencyservice-8fd96d8pmh-cpf6q","name":"currencyservice-server","message":"conversion request successful"}
+kubelet_probe	Readiness probe failed: Get "http://10.191.12.228:8080/healthz": context deadline exceeded (Client.Timeout exceeded while awaiting headers) pod=frontend-2sg8274fq-dd9zt
+checkout_dns	{"message":"failed to get product #\"9SIQT8TOJO\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.104.196.59:53: no such host","severity":"error","timestamp":"2026-12-04T02:08:59.392637Z"}
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=8ac606ad-9b6f-2b16-33ce-e0b663141804, productId=L9ECAV7KIM, quantity=2
+currency_conv	{"severity":"info","time":"2026-12-04T13:09:59.673506Z","pid":1,"hostname":"currencyservice-4lqbzmwwf8-vhn6n","name":"currencyservice-server","message":"conversion request successful"}
+email_send	2026-12-04T16:12:43.943132Z INFO [emailservice] A request to send order confirmation email to dave@example.com has been received.
+redis_save	1:M 20 Dec 2026 20:13:12.518 * 37 changes in 3600 seconds. Saving...
+ipv6_conn	2026-12-04T14:18:57.314969Z INFO [loadgenerator] connected to frontend at [fd00:10:244:1::0e]:8080 in 9.8s
+checkout_order	{"message":"payment went through (transaction_id: 78b61979-d2a3-0d5f-d34f-33533e28d4b6)","severity":"info","timestamp":"2026-12-04T18:20:30.470671Z"}
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 2026ms
+ipv6_conn	2026-12-04T11:03:21.189357Z INFO [loadgenerator] connected to frontend at [fd00:10:244:6::c4]:8080 in 451µs
+checkout_order	{"message":"payment went through (transaction_id: a9a5b94e-17a6-7ca0-c909-997174342612)","severity":"info","timestamp":"2026-12-04T08:13:08.188888Z"}
+currency_conv	{"severity":"info","time":"2026-12-04T07:07:41.285828Z","pid":1,"hostname":"currencyservice-2z4vkntfpd-82jvb","name":"currencyservice-server","message":"conversion request successful"}
+envoy_access	[2026-12-04T15:19:16.928385Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 40 510 24 27 "-" "grpc-go/1.62.0" "34cfd6d5-3cec-22d2-93a1-b3dc627f24d0" "productcatalogservice:3550" "10.133.61.199:3550"
+checkout_dns	{"message":"failed to get product #\"L9ECAV7KIM\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.16.32.206:53: no such host","severity":"error","timestamp":"2026-12-04T00:37:25.765119Z"}
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 5495ms
+fe_req_done	2026-12-04T21:51:09.897661Z severity=debug http.req.id=496c080e-b282-a6de-cb0c-e1e2f51b2d31 http.resp.status=302 http.resp.took_ms=99 msg="request complete"
+checkout_order	{"message":"payment went through (transaction_id: 059ac5c6-3035-5695-b358-fc7e2ee17417)","severity":"info","timestamp":"2026-12-04T15:19:51.453887Z"}
+kubelet_probe	Readiness probe failed: Get "http://10.216.105.91:7070/healthz": context deadline exceeded (Client.Timeout exceeded while awaiting headers) pod=frontend-zwrfjrt9b7-p9d9s
+fe_req_done	2026-12-04T05:19:22.523605Z severity=debug http.req.id=62601d21-8136-aa6e-6f45-0e25af3f28c3 http.resp.status=302 http.resp.took_ms=313 msg="request complete"
+checkout_dns	{"message":"failed to get product #\"1YMWWN1N4O\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.247.231.160:53: no such host","severity":"error","timestamp":"2026-12-04T05:05:47.346282Z"}
+ipv6_conn	2026-12-04T10:44:35.614288Z INFO [loadgenerator] connected to frontend at [fd00:10:244:9::af]:8080 in 5.1s
+ratelimit	2026-12-04T19:36:01.685385Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 343µs (attempt 5)
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=0463893e-fc6a-e0e5-1405-dc3a332b333c, productId=L9ECAV7KIM, quantity=5
+fe_currency	2026-12-04T14:30:12.903871Z severity=info session=fedc7b33-2e39-04b1-5aa8-19b8d2114dbb msg="setting currency to EUR"
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=fc13609a-f52b-1617-d960-4d41eed966b0, productId=0PUK6V6EV0, quantity=10
+kubelet_probe	Readiness probe failed: Get "http://10.192.21.94:7070/healthz": context deadline exceeded (Client.Timeout exceeded while awaiting headers) pod=frontend-n5dz88cl68-2k9mn
+cart_oom	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown. at cartservice.services.CartService.GetCart in /app/services/CartService.cs:line 189
+fe_cart_err	2026-12-04T23:48:04.757875Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.50.103.92:7070: connect: connection refused\""
+currency_conv	{"severity":"info","time":"2026-12-04T08:19:34.808818Z","pid":1,"hostname":"currencyservice-259rdhmfg-r2sl8","name":"currencyservice-server","message":"conversion request successful"}
+pg_pool	2026-12-04T09:03:03.841190Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 10 overflow 13 reached, connection timed out, timeout 19.00
+checkout_place	{"message":"[PlaceOrder] user_id=\"974ca429-ae93-1132-0918-d60b1f6a71e8\" user_currency=\"CAD\"","severity":"info","timestamp":"2026-12-04T04:47:03.872746Z"}
+checkout_order	{"message":"payment went through (transaction_id: 5b7fdaba-5d16-49aa-7320-6386eaee4a8b)","severity":"info","timestamp":"2026-12-04T21:56:12.162975Z"}
+fe_currency	2026-12-04T14:42:27.193907Z severity=info session=4bfa8822-90ac-c7a9-00a1-c69e323b0ef9 msg="setting currency to EUR"
+ratelimit	2026-12-04T10:38:08.482547Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 6.6s (attempt 3)
+pg_pool	2026-12-04T14:51:39.133517Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 12 overflow 11 reached, connection timed out, timeout 10.00
+cart_oom	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown. at cartservice.services.CartService.GetCart in /app/services/CartService.cs:line 177
+fe_cart_err	2026-12-04T10:03:53.525299Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.155.175.10:7070: connect: connection refused\""
+ratelimit	2026-12-04T12:22:40.364936Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 9.3s (attempt 1)
+fe_req_done	2026-12-04T03:12:02.364165Z severity=debug http.req.id=d349121c-ddbd-e628-6c94-52b88ba18901 http.resp.status=200 http.resp.took_ms=230 msg="request complete"
+fe_currency	2026-12-04T05:49:08.502686Z severity=info session=117bd4e6-c6d8-36a7-b009-9b6a03e6cc18 msg="setting currency to USD"
+currency_conv	{"severity":"info","time":"2026-12-04T05:47:47.575465Z","pid":1,"hostname":"currencyservice-48wh77mqsm-l9xxv","name":"currencyservice-server","message":"conversion request successful"}
+payment_charge	{"level":30,"time":1718298773381,"pid":1,"hostname":"paymentservice-4bdpcdfwx-px4nw","name":"paymentservice-charge","msg":"Transaction processed: visa ending 1791 Amount: CAD359.67"}
+fe_req_start	2026-12-04T00:05:10.184530Z severity=debug http.req.id=9786bb4c-7aa2-cfe9-9daa-8cd51f443e3b http.req.method=GET http.req.path=/product/9SIQT8TOJO msg="request started"
+checkout_place	{"message":"[PlaceOrder] user_id=\"9d24fbdc-47af-4800-a55c-08b77b458238\" user_currency=\"EUR\"","severity":"info","timestamp":"2026-12-04T09:09:29.732816Z"}
+pg_pool	2026-12-04T19:06:11.242170Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 9 overflow 16 reached, connection timed out, timeout 29.00
+reco_list	2026-12-04T05:29:54.581745Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['L9ECAV7KIM', '1YMWWN1N4O', '66VCHSJNUP']
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x02 pc=0xd26f7d]
+email_send	2026-12-04T00:43:19.917375Z INFO [emailservice] A request to send order confirmation email to alice@example.com has been received.
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x06 pc=0x457e7f]
+envoy_access	[2026-12-04T16:20:33.836841Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 31 887 20 4 "-" "grpc-go/1.65.0" "23020400-6abc-d4cf-3acd-847d93d493f8" "productcatalogservice:3550" "10.131.98.224:3550"
+kubelet_probe	Readiness probe failed: Get "http://10.159.15.41:3550/healthz": context deadline exceeded (Client.Timeout exceeded while awaiting headers) pod=frontend-4g8zcgn5jd-8lv2f
+cart_oom	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown. at cartservice.services.CartService.GetCart in /app/services/CartService.cs:line 186
+fe_currency	2026-12-04T23:00:52.321379Z severity=info session=5a486531-0201-73e0-7d81-d544bb08d0dc msg="setting currency to CAD"
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 8852ms
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x60 pc=0x7026e2]
+fe_req_start	2026-12-04T10:04:09.684879Z severity=debug http.req.id=e92e4a1b-e620-c7e2-4f8d-1501c5e5e60e http.req.method=GET http.req.path=/product/L9ECAV7KIM msg="request started"
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x57 pc=0x062105]
+payment_charge	{"level":30,"time":1749928209913,"pid":1,"hostname":"paymentservice-4tk8gbd8gf-h7mj2","name":"paymentservice-charge","msg":"Transaction processed: visa ending 7695 Amount: JPY555.96"}
+payment_charge	{"level":30,"time":1716872977594,"pid":1,"hostname":"paymentservice-k8mjsk4nr-qgvx7","name":"paymentservice-charge","msg":"Transaction processed: visa ending 9970 Amount: JPY433.63"}
+shipping_quote	{"message":"[GetQuote] completed request","severity":"info","timestamp":"2026-12-04T18:05:45.854545Z","trace_id":"772bc39361e650c01da91f282a4d2dfd","span_id":"d6d06c18f88da954"}
+redis_save	1:M 04 Dec 2026 10:25:20.113 * 56 changes in 60 seconds. Saving...
+fe_req_done	2026-12-04T20:48:08.517974Z severity=debug http.req.id=1b4819cb-d156-05be-da4b-e672c7197526 http.resp.status=200 http.resp.took_ms=362 msg="request complete"
+fe_cart_err	2026-12-04T11:38:49.072688Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.213.186.33:7070: connect: connection refused\""
+kubelet_probe	Readiness probe failed: Get "http://10.238.114.82:3550/healthz": context deadline exceeded (Client.Timeout exceeded while awaiting headers) pod=frontend-w84q9llct-6vxr6
+kubelet_probe	Readiness probe failed: Get "http://10.10.45.78:7070/healthz": context deadline exceeded (Client.Timeout exceeded while awaiting headers) pod=frontend-8wbpqtjn7-2zxgq
+fe_currency	2026-12-04T00:10:36.168990Z severity=info session=d4b6d94f-f23e-31c2-ad64-3c243d66a0c8 msg="setting currency to JPY"
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 6764ms
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x94 pc=0x94ec2e]
+fe_req_start	2026-12-04T23:55:09.370362Z severity=debug http.req.id=f40d3038-76e0-3ff9-46b3-99d4882c0324 http.req.method=GET http.req.path=/product/9SIQT8TOJO msg="request started"
+pg_pool	2026-12-04T17:23:50.199106Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 14 overflow 20 reached, connection timed out, timeout 22.00
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 3621ms
+payment_charge	{"level":30,"time":1702864031432,"pid":1,"hostname":"paymentservice-9qw6mlmlp-ntb4n","name":"paymentservice-charge","msg":"Transaction processed: visa ending 1105 Amount: JPY686.77"}
+checkout_order	{"message":"payment went through (transaction_id: 7b03d9bd-a262-8e20-cab1-f5e22464a4b7)","severity":"info","timestamp":"2026-12-04T06:07:17.208275Z"}
+checkout_order	{"message":"payment went through (transaction_id: 5a17a86d-438f-b50b-3db1-f225d8d69037)","severity":"info","timestamp":"2026-12-04T22:33:55.241148Z"}
+pg_pool	2026-12-04T20:45:06.058277Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 20 overflow 20 reached, connection timed out, timeout 29.00
+checkout_order	{"message":"payment went through (transaction_id: 6694f3b9-1773-02b1-6a13-f1730f820974)","severity":"info","timestamp":"2026-12-04T20:40:27.255172Z"}
+ipv6_conn	2026-12-04T18:22:12.873412Z INFO [loadgenerator] connected to frontend at [fd00:10:244:7::2c]:8080 in 289ms
+fe_req_start	2026-12-04T02:14:25.928841Z severity=debug http.req.id=d4a45ca3-7dcd-e769-9339-1668b8aad1f0 http.req.method=GET http.req.path=/product/1YMWWN1N4O msg="request started"
+ipv6_conn	2026-12-04T07:08:19.330975Z INFO [loadgenerator] connected to frontend at [fd00:10:244:1::9b]:8080 in 9.2s
+checkout_place	{"message":"[PlaceOrder] user_id=\"5f3d5012-f8a8-802f-97cf-927fe49ba9ed\" user_currency=\"EUR\"","severity":"info","timestamp":"2026-12-04T20:56:38.044384Z"}
+payment_charge	{"level":30,"time":1732400661126,"pid":1,"hostname":"paymentservice-twxbjxqq6-fswz5","name":"paymentservice-charge","msg":"Transaction processed: visa ending 1174 Amount: CAD654.66"}
+checkout_place	{"message":"[PlaceOrder] user_id=\"30051697-96f2-6acb-935e-320b435354c1\" user_currency=\"JPY\"","severity":"info","timestamp":"2026-12-04T04:15:12.179441Z"}
+ratelimit	2026-12-04T19:28:11.895352Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 830ms (attempt 4)
+reco_list	2026-12-04T03:08:54.740479Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['6E92ZMYYFZ', 'LS4PSXUNUM', '1YMWWN1N4O']
+payment_tls	{"level":50,"time":1722819999412,"pid":1,"hostname":"paymentservice-qgl6bcmkdx-kwhm7","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T02:04:41.765017Z is after 2026-12-01T00:00:00Z"}
+shipping_quote	{"message":"[GetQuote] completed request","severity":"info","timestamp":"2026-12-04T18:50:55.740516Z","trace_id":"d5659fd1647a7b256b7717b8e5f36336","span_id":"0665c015b0ca5e1f"}
+ipv6_conn	2026-12-04T12:39:18.611129Z INFO [loadgenerator] connected to frontend at [fd00:10:244:6::fb]:8080 in 195µs
+checkout_dns	{"message":"failed to get product #\"0PUK6V6EV0\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.230.107.248:53: no such host","severity":"error","timestamp":"2026-12-04T02:54:38.045113Z"}
+checkout_order	{"message":"payment went through (transaction_id: 2aac21b4-ac12-9e44-2983-705f9652f661)","severity":"info","timestamp":"2026-12-04T14:09:19.016976Z"}
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 1799ms
+fe_currency	2026-12-04T09:40:28.317174Z severity=info session=0d6ba23f-a09c-f0fa-2300-957faed4914f msg="setting currency to USD"
+kubelet_probe	Readiness probe failed: Get "http://10.2.159.146:7070/healthz": context deadline exceeded (Client.Timeout exceeded while awaiting headers) pod=frontend-thp6x48mf-rwqj7
+cart_oom	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown. at cartservice.services.CartService.GetCart in /app/services/CartService.cs:line 146
+payment_charge	{"level":30,"time":1792890971003,"pid":1,"hostname":"paymentservice-kz9wz5j6wr-lh758","name":"paymentservice-charge","msg":"Transaction processed: visa ending 3738 Amount: EUR164.42"}
+redis_save	1:M 06 Dec 2026 22:16:22.608 * 78 changes in 300 seconds. Saving...
+fe_currency	2026-12-04T19:33:37.184418Z severity=info session=fc13609a-f52b-1617-d960-4d41eed966b0 msg="setting currency to CAD"
+shipping_quote	{"message":"[GetQuote] completed request","severity":"info","timestamp":"2026-12-04T15:56:15.307770Z","trace_id":"bd72b404373e1bda1319b0900f8405be","span_id":"79545124e54762c1"}
+cart_get	info: cartservice.cartstore.RedisCartStore[0] GetCartAsync called with userId=0d6ba23f-a09c-f0fa-2300-957faed4914f
+fe_req_done	2026-12-04T09:28:22.090004Z severity=debug http.req.id=cf186208-caff-308a-f5f4-4255a03e3472 http.resp.status=302 http.resp.took_ms=317 msg="request complete"
+shipping_quote	{"message":"[GetQuote] completed request","severity":"info","timestamp":"2026-12-04T23:12:57.267381Z","trace_id":"649d3c81d1b8a4e309ba298eb946ef6a","span_id":"928957bc6635ca79"}
+pg_pool	2026-12-04T01:46:51.622788Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 11 overflow 6 reached, connection timed out, timeout 22.00
+pg_pool	2026-12-04T18:39:43.429164Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 11 overflow 16 reached, connection timed out, timeout 20.00
+fe_currency	2026-12-04T01:37:47.354577Z severity=info session=b5755b6f-92b0-43d3-0b86-70cc7fc5fb8e msg="setting currency to GBP"
+kubelet_probe	Readiness probe failed: Get "http://10.239.8.238:8080/healthz": context deadline exceeded (Client.Timeout exceeded while awaiting headers) pod=frontend-2dfpz45m2-4552z
+shipping_quote	{"message":"[GetQuote] completed request","severity":"info","timestamp":"2026-12-04T10:59:53.792279Z","trace_id":"5193ffc6c024040a52640b5443eb13cd","span_id":"d40c582250855eaf"}
+payment_tls	{"level":50,"time":1795013830665,"pid":1,"hostname":"paymentservice-fpdp2pfkd-q6r4t","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T13:55:41.605046Z is after 2026-12-01T00:00:00Z"}
+reco_list	2026-12-04T03:37:40.964600Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['2ZYFJ3GM2N', '66VCHSJNUP', 'OLJCESPC7Z']
+reco_list	2026-12-04T00:03:45.383058Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['0PUK6V6EV0', 'OLJCESPC7Z', 'LS4PSXUNUM']
+ratelimit	2026-12-04T13:07:07.023129Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 628µs (attempt 5)
+fe_currency	2026-12-04T19:36:18.761665Z severity=info session=5a486531-0201-73e0-7d81-d544bb08d0dc msg="setting currency to EUR"
+checkout_order	{"message":"payment went through (transaction_id: 9b3c1c12-eacb-b70c-a192-8c27fb22af69)","severity":"info","timestamp":"2026-12-04T17:00:07.373536Z"}
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0xed pc=0x40d52a]
+cart_redis_fail	fail: cartservice.cartstore.RedisCartStore[0] Can't access cart storage. StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). ConnectTimeout after 8452ms
+payment_tls	{"level":50,"time":1766349969015,"pid":1,"hostname":"paymentservice-4xjv5csxm-cgs8j","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T19:52:09.553037Z is after 2026-12-01T00:00:00Z"}
+reco_list	2026-12-04T23:42:27.264466Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['2ZYFJ3GM2N', '66VCHSJNUP', 'OLJCESPC7Z']
+checkout_place	{"message":"[PlaceOrder] user_id=\"6625029a-f578-d8ed-8d43-c942802afab2\" user_currency=\"EUR\"","severity":"info","timestamp":"2026-12-04T23:15:47.060015Z"}
+ratelimit	2026-12-04T10:20:33.217800Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 765µs (attempt 3)
+fe_currency	2026-12-04T05:57:12.011630Z severity=info session=3ba2b94a-bfa4-fc06-eccd-3f2800446cf0 msg="setting currency to CAD"
+payment_tls	{"level":50,"time":1701716154172,"pid":1,"hostname":"paymentservice-9skvbzqf45-cvkk7","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T03:51:36.086699Z is after 2026-12-01T00:00:00Z"}
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x31 pc=0x0fbe28]
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x7a pc=0x5bfba8]
+kubelet_probe	Readiness probe failed: Get "http://10.139.222.49:3550/healthz": context deadline exceeded (Client.Timeout exceeded while awaiting headers) pod=frontend-x79qffqrk7-zrv2b
+checkout_order	{"message":"payment went through (transaction_id: 4be722b9-cb9b-93d4-ba12-376620d1eae1)","severity":"info","timestamp":"2026-12-04T07:51:53.161094Z"}
+checkout_place	{"message":"[PlaceOrder] user_id=\"5a486531-0201-73e0-7d81-d544bb08d0dc\" user_currency=\"JPY\"","severity":"info","timestamp":"2026-12-04T08:17:31.537347Z"}
+reco_list	2026-12-04T16:25:19.247135Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['L9ECAV7KIM', 'LS4PSXUNUM', '1YMWWN1N4O']
+payment_charge	{"level":30,"time":1766209085961,"pid":1,"hostname":"paymentservice-zpfqjzmd7-r58d9","name":"paymentservice-charge","msg":"Transaction processed: visa ending 2742 Amount: CAD675.85"}
+payment_charge	{"level":30,"time":1707672452786,"pid":1,"hostname":"paymentservice-b285sprm54-xpch7","name":"paymentservice-charge","msg":"Transaction processed: visa ending 3441 Amount: USD494.48"}
+fe_req_start	2026-12-04T01:52:26.160093Z severity=debug http.req.id=047a5295-69b3-5746-a91b-58a6b8ab8250 http.req.method=GET http.req.path=/product/1YMWWN1N4O msg="request started"
+fe_req_start	2026-12-04T08:26:28.719904Z severity=debug http.req.id=e912e714-b974-74ff-6c57-bfe8bfe79136 http.req.method=GET http.req.path=/product/0PUK6V6EV0 msg="request started"
+payment_charge	{"level":30,"time":1709514967993,"pid":1,"hostname":"paymentservice-mt8zbjbd8-85mdt","name":"paymentservice-charge","msg":"Transaction processed: visa ending 3162 Amount: EUR123.17"}
+pg_pool	2026-12-04T23:26:04.193384Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 11 overflow 11 reached, connection timed out, timeout 19.00
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=2c21a4b6-c51a-1990-3440-b0841534f73a, productId=0PUK6V6EV0, quantity=3
+cart_oom	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown. at cartservice.services.CartService.GetCart in /app/services/CartService.cs:line 175
+shipping_quote	{"message":"[GetQuote] completed request","severity":"info","timestamp":"2026-12-04T05:34:20.283652Z","trace_id":"8b0e2a764de93b1b81ba5632002db4bc","span_id":"c99cb3fe11507712"}
+payment_tls	{"level":50,"time":1747165163883,"pid":1,"hostname":"paymentservice-gs669rd9j-tg8zp","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T11:16:45.444698Z is after 2026-12-01T00:00:00Z"}
+ipv6_conn	2026-12-04T04:18:04.442981Z INFO [loadgenerator] connected to frontend at [fd00:10:244:9::8c]:8080 in 843µs
+ratelimit	2026-12-04T00:30:05.207492Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 1.8s (attempt 1)
+fe_req_start	2026-12-04T01:14:27.334143Z severity=debug http.req.id=f500628d-94d7-c45c-7eee-c9bdb821fd07 http.req.method=GET http.req.path=/product/OLJCESPC7Z msg="request started"
+email_send	2026-12-04T05:42:11.122854Z INFO [emailservice] A request to send order confirmation email to dave@example.com has been received.
+envoy_access	[2026-12-04T15:35:20.151287Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 16 895 27 17 "-" "grpc-go/1.68.0" "e2eecc3c-b88c-d169-aafa-7aad64550c87" "productcatalogservice:3550" "10.20.193.115:3550"
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=5a486531-0201-73e0-7d81-d544bb08d0dc, productId=1YMWWN1N4O, quantity=8
+envoy_access	[2026-12-04T07:46:23.712401Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 9 697 9 22 "-" "grpc-go/1.66.0" "465c63c9-0734-5bad-de20-d17836f4a94d" "productcatalogservice:3550" "10.74.142.249:3550"
+fe_cart_err	2026-12-04T18:34:44.703402Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.194.89.70:7070: connect: connection refused\""
+ipv6_conn	2026-12-04T13:25:41.915255Z INFO [loadgenerator] connected to frontend at [fd00:10:244:9::ca]:8080 in 756µs
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=2f88b732-d761-ae0f-5472-89de824e5a3e, productId=9SIQT8TOJO, quantity=7
+pg_pool	2026-12-04T22:10:00.944947Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 13 overflow 15 reached, connection timed out, timeout 22.00
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=d4b6d94f-f23e-31c2-ad64-3c243d66a0c8, productId=0PUK6V6EV0, quantity=1
+shipping_quote	{"message":"[GetQuote] completed request","severity":"info","timestamp":"2026-12-04T07:02:42.297307Z","trace_id":"2b916a520573ab10361c1cf86fc4633a","span_id":"8d99d39ff1cc6beb"}
+envoy_access	[2026-12-04T07:48:16.651358Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 31 162 15 21 "-" "grpc-go/1.57.0" "74adce78-e03a-ca77-533a-223717e37130" "productcatalogservice:3550" "10.235.139.182:3550"
+pg_pool	2026-12-04T17:54:27.057031Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 15 overflow 6 reached, connection timed out, timeout 26.00
+ratelimit	2026-12-04T20:32:21.969205Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 386ms (attempt 2)
+email_send	2026-12-04T10:11:01.953009Z INFO [emailservice] A request to send order confirmation email to carol@example.com has been received.
+reco_list	2026-12-04T21:56:52.673970Z INFO [recommendationservice] [Recv ListRecommendations] product_ids=['L9ECAV7KIM', '6E92ZMYYFZ', '66VCHSJNUP']
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x1e pc=0xdf9249]
+payment_charge	{"level":30,"time":1701729389503,"pid":1,"hostname":"paymentservice-qn7xxcn4z-bdqs7","name":"paymentservice-charge","msg":"Transaction processed: visa ending 5927 Amount: CAD645.95"}
+pg_pool	2026-12-04T02:45:53.313482Z ERROR [orders-api] sqlalchemy.exc.TimeoutError: QueuePool limit of size 18 overflow 16 reached, connection timed out, timeout 24.00
+go_panic	panic: runtime error: invalid memory address or nil pointer dereference [signal SIGSEGV: segmentation violation code=0x1 addr=0x62 pc=0xf64d6f]
+fe_currency	2026-12-04T09:46:08.586700Z severity=info session=77a35c3a-021b-e31f-96f6-ebf160890d93 msg="setting currency to JPY"
+cart_oom	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown. at cartservice.services.CartService.GetCart in /app/services/CartService.cs:line 49
+checkout_order	{"message":"payment went through (transaction_id: d67ad9cd-b1e8-eb91-cc3c-a206375b94a8)","severity":"info","timestamp":"2026-12-04T15:14:34.602678Z"}
+payment_tls	{"level":50,"time":1755854278372,"pid":1,"hostname":"paymentservice-mrs72rt4wl-85mpn","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T03:47:14.761535Z is after 2026-12-01T00:00:00Z"}
+cart_add	info: cartservice.cartstore.RedisCartStore[0] AddItemAsync called with userId=8ac606ad-9b6f-2b16-33ce-e0b663141804, productId=66VCHSJNUP, quantity=5
+payment_tls	{"level":50,"time":1789255877714,"pid":1,"hostname":"paymentservice-57mz465qkv-ldwv7","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T05:08:43.045440Z is after 2026-12-01T00:00:00Z"}
+fe_currency	2026-12-04T00:45:22.736556Z severity=info session=21edafa6-388b-6bc5-c5a6-eeeffa50595d msg="setting currency to JPY"
+shipping_quote	{"message":"[GetQuote] completed request","severity":"info","timestamp":"2026-12-04T09:32:58.170091Z","trace_id":"f4193fb6b18b3da6d60277d586446be5","span_id":"e7bee66b359449f7"}
+fe_cart_err	2026-12-04T22:49:33.719847Z severity=error msg="failed to get cart: rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 10.240.174.233:7070: connect: connection refused\""
+ratelimit	2026-12-04T06:09:45.804206Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 471µs (attempt 3)
+checkout_dns	{"message":"failed to get product #\"OLJCESPC7Z\": rpc error: code = Unavailable desc = dial tcp: lookup productcatalogservice on 10.63.11.224:53: no such host","severity":"error","timestamp":"2026-12-04T21:06:40.769499Z"}
+checkout_place	{"message":"[PlaceOrder] user_id=\"29aaf9b1-c8f1-b0e4-449c-96c4e47be022\" user_currency=\"CAD\"","severity":"info","timestamp":"2026-12-04T06:57:56.541137Z"}
+payment_charge	{"level":30,"time":1732726784165,"pid":1,"hostname":"paymentservice-d4nfqknbz-4x55n","name":"paymentservice-charge","msg":"Transaction processed: visa ending 3828 Amount: EUR957.47"}
+fe_currency	2026-12-04T20:03:02.131514Z severity=info session=77a35c3a-021b-e31f-96f6-ebf160890d93 msg="setting currency to EUR"
+envoy_access	[2026-12-04T01:17:43.053072Z] "GET /hipstershop.ProductCatalogService/GetProduct HTTP/2" 200 - via_upstream - "-" 14 854 30 21 "-" "grpc-go/1.58.0" "60aca6ef-eced-5414-1e70-b1dfc83222e6" "productcatalogservice:3550" "10.238.215.88:3550"
+payment_tls	{"level":50,"time":1701949212233,"pid":1,"hostname":"paymentservice-9zcptrbms4-trbm9","msg":"x509: certificate has expired or is not yet valid: current time 2026-12-04T21:01:53.662689Z is after 2026-12-01T00:00:00Z"}
+fe_req_start	2026-12-04T14:38:24.774041Z severity=debug http.req.id=1e885e3d-c9e4-5882-1c38-bdd1df8e0415 http.req.method=GET http.req.path=/product/66VCHSJNUP msg="request started"
+currency_conv	{"severity":"info","time":"2026-12-04T07:57:10.449597Z","pid":1,"hostname":"currencyservice-2lnf5vnzn-mjbd8","name":"currencyservice-server","message":"conversion request successful"}
+fe_req_done	2026-12-04T07:20:50.044304Z severity=debug http.req.id=3e1e7d33-56c3-da31-b511-7bb7d96aba3e http.resp.status=302 http.resp.took_ms=200 msg="request complete"
+checkout_order	{"message":"payment went through (transaction_id: eca293d3-f478-a2c2-e1e2-98c02eb46109)","severity":"info","timestamp":"2026-12-04T06:53:56.742007Z"}
+fe_req_start	2026-12-04T14:51:41.789325Z severity=debug http.req.id=9f33f63d-f0b7-eb1c-f23f-c809c5daa6a8 http.req.method=GET http.req.path=/product/66VCHSJNUP msg="request started"
+payment_charge	{"level":30,"time":1741469870457,"pid":1,"hostname":"paymentservice-2j4rqzr2sf-bxn6f","name":"paymentservice-charge","msg":"Transaction processed: visa ending 6170 Amount: CAD485.63"}
+fe_currency	2026-12-04T07:44:43.572431Z severity=info session=2f88b732-d761-ae0f-5472-89de824e5a3e msg="setting currency to GBP"
+fe_req_done	2026-12-04T09:03:09.912318Z severity=debug http.req.id=eb2f3cdc-f521-cf68-8fc2-8cf366d90641 http.resp.status=302 http.resp.took_ms=358 msg="request complete"
+shipping_quote	{"message":"[GetQuote] completed request","severity":"info","timestamp":"2026-12-04T13:48:55.269467Z","trace_id":"6ed45bead58a4267db581ff5a3ed9ef8","span_id":"109fb8ce0a88ddc3"}
+payment_charge	{"level":30,"time":1784001673555,"pid":1,"hostname":"paymentservice-75885cxr6-bxpq7","name":"paymentservice-charge","msg":"Transaction processed: visa ending 8948 Amount: EUR558.29"}
+shipping_quote	{"message":"[GetQuote] completed request","severity":"info","timestamp":"2026-12-04T13:54:02.351452Z","trace_id":"677b992b9b84e93229338f86052b6521","span_id":"3c25ca2712fb95af"}
+ratelimit	2026-12-04T19:39:07.727487Z WARN [adservice] upstream returned 429 Too Many Requests, retrying in 5.8s (attempt 2)
+checkout_place	{"message":"[PlaceOrder] user_id=\"fedc7b33-2e39-04b1-5aa8-19b8d2114dbb\" user_currency=\"USD\"","severity":"info","timestamp":"2026-12-04T22:12:42.931167Z"}
