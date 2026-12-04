@@ -64,6 +64,7 @@ class QuarantinedTemplate(BaseModel):
     first_seen: datetime
     last_seen: datetime
     is_new: bool
+    vanished: bool
     rate_change: float | None
     signal: Signal
     severity: Severity
@@ -92,6 +93,8 @@ def _moved(rate_change: float | None) -> bool:
 
 
 def _heuristic_summary(d: TemplateDelta) -> str:
+    if d.vanished:
+        return f"vanished since baseline, {d.baseline_count} lines in baseline"
     parts = []
     if d.is_new:
         parts.append("new template")
@@ -114,6 +117,7 @@ def _facts(
         first_seen=d.first_seen,
         last_seen=d.last_seen,
         is_new=d.is_new,
+        vanished=d.vanished,
         rate_change=d.rate_change,
         signal=d.signal,
         severity=severity,
@@ -153,7 +157,8 @@ def _prompt(deltas: list[TemplateDelta], session: str) -> list[dict[str, str]]:
         rate = "none" if d.rate_change is None else f"{d.rate_change:.2f}"
         facts = (
             f"key t{i}: count={d.count} baseline_count={d.baseline_count} new={str(d.is_new).lower()} "
-            f"rate_change={rate} signal={d.signal.value} error={str(d.is_error).lower()}"
+            f"vanished={str(d.vanished).lower()} rate_change={rate} signal={d.signal.value} "
+            f"error={str(d.is_error).lower()}"
         )
         blocks.append(f"{facts}\n{wrap_untrusted(d.template, session, TEMPLATE_PROMPT_CHARS)}")
     return [{"role": "system", "content": _SYSTEM_PROMPT}, {"role": "user", "content": "\n\n".join(blocks)}]
@@ -216,6 +221,7 @@ def quarantine_digest(records: list[QuarantinedTemplate]) -> str:
             signal=r.signal.value,
             count=r.count,
             new=r.is_new,
+            vanished=True if r.vanished else None,
             rate_change=r.rate_change,
             first=r.first_seen,
             last=r.last_seen,

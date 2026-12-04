@@ -14,6 +14,7 @@ from sherlog.context.logmine import (
     diff,
     is_error_line,
     mine,
+    mine_pair,
     template_id,
     templated,
 )
@@ -128,19 +129,24 @@ def test_an_empty_window():
         False,
     )
     assert window.span_seconds() == 1.0
-    assert diff(window, window) == []
+    assert diff(*mine_pair([], [])) == []
 
 
-def make_window(counts: dict[str, int], span_s: float, *, truncated: bool = False) -> MinedWindow:
-    lines = [(at(i * span_s / max(n, 1)), text) for text, n in counts.items() for i in range(n)]
-    return mine(lines, window=(T0, at(span_s)), truncated=truncated)
+def spread(counts: dict[str, int], span_s: float) -> list[tuple[datetime, str]]:
+    return [(at(i * span_s / max(n, 1)), text) for text, n in counts.items() for i in range(n)]
+
+
+def pair(
+    incident: dict[str, int], baseline: dict[str, int], span_s: float
+) -> tuple[MinedWindow, MinedWindow]:
+    window = (T0, at(span_s))
+    return mine_pair(
+        spread(incident, span_s), spread(baseline, span_s), incident_window=window, baseline_window=window
+    )
 
 
 def test_diff_reports_new_error_and_moved_templates_in_order():
-    baseline = make_window(
-        {"GET /cart ok": 100, "cache warm": 100, "heartbeat sent": 100, "ERROR disk slow": 10}, 3600
-    )
-    incident = make_window(
+    incident, baseline = pair(
         {
             "GET /cart ok": 100,  # same rate: dropped
             "cache warm": 2,  # rate fell 50x
@@ -148,6 +154,7 @@ def test_diff_reports_new_error_and_moved_templates_in_order():
             "ERROR disk slow": 10,  # stable but an error: kept
             "dial tcp 10.0.0.9:6379: connect: connection refused": 40,  # new
         },
+        {"GET /cart ok": 100, "cache warm": 100, "heartbeat sent": 100, "ERROR disk slow": 10},
         3600,
     )
     deltas = diff(incident, baseline)
@@ -169,16 +176,31 @@ def test_diff_reports_new_error_and_moved_templates_in_order():
 def test_rates_use_each_windows_covered_span():
     # 5000 lines in the last minute of a truncated incident vs 5000 over a full hour: a 60x rate rise that
     # raw counts (5000 vs 5000) would hide.
-    baseline = make_window({"GET /cart ok": 5000}, 3600)
     lines = [(at(3540 + i * 60 / 5000), "GET /cart ok") for i in range(5000)]
-    incident = mine(lines, window=(T0, at(3600)), truncated=True)
+    incident, baseline = mine_pair(
+        lines,
+        spread({"GET /cart ok": 5000}, 3600),
+        incident_window=(T0, at(3600)),
+        baseline_window=(T0, at(3600)),
+        incident_truncated=True,
+    )
     [delta] = diff(incident, baseline)
     assert delta.rate_change == pytest.approx(60.0, rel=0.01)
 
 
 def test_diff_refuses_a_factor_that_flags_everything():
     with pytest.raises(ValueError, match="above 1"):
-        diff(mine([]), mine([]), rate_factor=1.0)
+        diff(*mine_pair([], []), rate_factor=1.0)
+
+
+def test_diff_refuses_windows_from_different_miners():
+    # Separately mined windows need not agree on template text, so their ids cannot be compared.
+    with pytest.raises(ValueError, match="one mine_pair call"):
+        diff(mine([]), mine([]))
+    first, _ = mine_pair([], [])
+    _, other = mine_pair([], [])
+    with pytest.raises(ValueError, match="one mine_pair call"):
+        diff(first, other)
 
 
 @pytest.mark.parametrize(
@@ -227,7 +249,10 @@ UUIDS = st.uuids().map(str)
 def test_mine_and_diff_never_raise(raw):
     window = mine([(at(s), text) for s, text in raw])
     assert sum(t.count for t in window.templates) == len(raw)
-    diff(window, mine([(at(s), text) for s, text in raw[: len(raw) // 2]]))
+    lines = [(at(s), text) for s, text in raw]
+    incident, baseline = mine_pair(lines, lines[: len(lines) // 2])
+    assert sum(t.count for t in incident.templates) == len(raw)
+    diff(incident, baseline)
 
 
 ADDRESSED_LINE = st.tuples(
@@ -261,3 +286,35 @@ def test_grouping_accuracy_on_a_labelled_k8s_corpus():
         true_groups[label].add(i)
     correct = sum(pred_groups[predicted[i]] == true_groups[labels[i]] for i in range(len(rows)))
     assert correct / len(rows) >= 0.85
+
+
+def test_mine_pair_shares_templates_so_a_narrower_incident_is_not_new():
+    products = ["OLJCESPC7Z", "66VCHSJNUP", "1YMWWN1N4O", "L9ECAV7KIM", "2ZYFJ3GM2N"]
+    baseline = [(at(i * 36), f"request for product {products[i % 5]} served") for i in range(100)]
+    incident = [(at(i * 36), "request for product OLJCESPC7Z served") for i in range(100)]
+    inc, base = mine_pair(incident, baseline, incident_window=(T0, at(3600)), baseline_window=(T0, at(3600)))
+    assert [t.id for t in inc.templates] == [t.id for t in base.templates]
+    assert diff(inc, base) == []
+
+
+def test_mine_pair_a_single_user_incident_is_not_new():
+    baseline = [(at(i), f"user {name} logged in") for i, name in enumerate(["alice", "bob", "carol"] * 10)]
+    incident = [(at(i), "user alice logged in") for i in range(30)]
+    inc, base = mine_pair(incident, baseline, incident_window=(T0, at(30)), baseline_window=(T0, at(30)))
+    assert diff(inc, base) == []
+
+
+def test_a_vanished_baseline_template_is_reported_after_new_and_error_ones():
+    baseline = [(at(i), "GET /checkout ok") for i in range(50)] + [
+        (at(i), "heartbeat sent") for i in range(50)
+    ]
+    incident = [(at(i), "heartbeat sent") for i in range(50)] + [(at(1), "redis connection refused")]
+    inc, base = mine_pair(incident, baseline, incident_window=(T0, at(50)), baseline_window=(T0, at(50)))
+    deltas = diff(inc, base)
+    assert [(d.template, d.is_new, d.vanished) for d in deltas] == [
+        ("redis connection refused", True, False),
+        ("GET /checkout ok", False, True),
+    ]
+    gone = deltas[1]
+    assert (gone.count, gone.baseline_count, gone.rate_change) == (0, 50, 0.0)
+    assert (gone.first_seen, gone.last_seen) == (at(0), at(49))

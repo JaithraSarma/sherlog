@@ -6,7 +6,9 @@ templates. Every value below is computed by code; the quarantined summariser onl
 """
 
 import hashlib
+import math
 import re
+import uuid
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 from enum import StrEnum
@@ -14,7 +16,7 @@ from enum import StrEnum
 from drain3 import TemplateMiner
 from drain3.masking import MaskingInstruction
 from drain3.template_miner_config import TemplateMinerConfig
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from sherlog.context.redact import redact
 
@@ -133,6 +135,9 @@ class MinedWindow(BaseModel):
     covered_from: datetime | None
     covered_to: datetime | None
     truncated: bool
+    # Set by `mine_pair` on both windows it returns; `diff` refuses windows from different miners, whose
+    # template texts (and so ids) need not agree.
+    pair: str | None = Field(default=None, exclude=True)
 
     def span_seconds(self) -> float:
         if self.covered_from is None or self.covered_to is None:
@@ -143,11 +148,15 @@ class MinedWindow(BaseModel):
 class TemplateDelta(BaseModel):
     template_id: str
     template: str
+    # Incident lines; 0 for a template that vanished.
     count: int
     baseline_count: int
+    # From the incident window, or the baseline window for a vanished template.
     first_seen: datetime
     last_seen: datetime
     is_new: bool
+    # In the baseline and absent from the incident: success logs that stop are a signal too.
+    vanished: bool = False
     # Incident rate over baseline rate, both per second of covered span; None for a new template.
     rate_change: float | None
     is_error: bool
@@ -175,34 +184,26 @@ def templated(texts: Iterable[str]) -> list[tuple[str, str]]:
     return [(final[cluster_id], clean) for cluster_id, clean in clustered]
 
 
-def mine(
-    lines: Sequence[tuple[datetime, str]],
-    *,
-    window: tuple[datetime, datetime] | None = None,
-    truncated: bool = False,
-    max_lines: int = MAX_LINES,
-) -> MinedWindow:
-    """Templates for one window of log lines, most frequent first.
+Lines = Sequence[tuple[datetime, str]]
 
-    Lines are redacted here before anything else reads them, whatever the caller did. Past `max_lines`,
-    only the latest lines are kept and the window is marked truncated; `truncated` also records a source
-    that already cut its answer (Loki's line limit). A complete window's counts cover `window`; a truncated
-    one's cover only the kept lines, so rates are not diluted by time the lines do not represent.
-    """
+
+def _keep(
+    lines: Lines, window: tuple[datetime, datetime] | None, truncated: bool, max_lines: int
+) -> tuple[list[tuple[datetime, str]], datetime | None, datetime | None, bool]:
     ordered = sorted(lines, key=lambda line: line[0])
     if len(ordered) > max_lines:
         ordered = ordered[-max_lines:]
         truncated = True
     if window is not None and not truncated:
-        covered_from, covered_to = window
-    elif ordered:
-        covered_from = ordered[0][0]
-        covered_to = window[1] if window is not None else ordered[-1][0]
-    else:
-        covered_from = covered_to = None
+        return ordered, window[0], window[1], truncated
+    if ordered:
+        return ordered, ordered[0][0], window[1] if window is not None else ordered[-1][0], truncated
+    return ordered, None, None, truncated
 
+
+def _count(ordered: list[tuple[datetime, str]], texts: list[tuple[str, str]]) -> list[Template]:
     merged: dict[str, Template] = {}
-    for (ts, _), (text, clean) in zip(ordered, templated(text for _, text in ordered), strict=True):
+    for (ts, _), (text, clean) in zip(ordered, texts, strict=True):
         tid = template_id(text)
         signal, error = classify(clean), is_error_line(clean)
         current = merged.get(tid)
@@ -216,10 +217,63 @@ def mine(
         current.first_seen = min(current.first_seen, ts)
         current.is_error = current.is_error or error
         current.signal = _stronger(current.signal, signal)
-    templates = sorted(merged.values(), key=lambda t: (-t.count, t.id))
-    return MinedWindow(
-        templates=templates, covered_from=covered_from, covered_to=covered_to, truncated=truncated
+    return sorted(merged.values(), key=lambda t: (-t.count, t.id))
+
+
+def mine(
+    lines: Lines,
+    *,
+    window: tuple[datetime, datetime] | None = None,
+    truncated: bool = False,
+    max_lines: int = MAX_LINES,
+) -> MinedWindow:
+    """Templates for one window of log lines, most frequent first. To compare two windows, use `mine_pair`.
+
+    Lines are redacted here before anything else reads them, whatever the caller did. Past `max_lines`,
+    only the latest lines are kept and the window is marked truncated; `truncated` also records a source
+    that already cut its answer (Loki's line limit). A complete window's counts cover `window`; a truncated
+    one's cover only the kept lines, so rates are not diluted by time the lines do not represent.
+    """
+    ordered, start, end, truncated = _keep(lines, window, truncated, max_lines)
+    templates = _count(ordered, templated(text for _, text in ordered))
+    return MinedWindow(templates=templates, covered_from=start, covered_to=end, truncated=truncated)
+
+
+def mine_pair(
+    incident: Lines,
+    baseline: Lines,
+    *,
+    incident_window: tuple[datetime, datetime] | None = None,
+    baseline_window: tuple[datetime, datetime] | None = None,
+    incident_truncated: bool = False,
+    baseline_truncated: bool = False,
+    max_lines: int = MAX_LINES,
+) -> tuple[MinedWindow, MinedWindow]:
+    """(incident, baseline) windows mined by one shared miner, each as `mine` would treat it.
+
+    Sharing matters: Drain generalises a token to <*> only after seeing it vary, so a window that happens
+    to hold one product id or one user would otherwise keep that value in its template text, get a
+    different id, and show up as "new" next to the baseline's generalised twin.
+    """
+    inc, inc_from, inc_to, inc_cut = _keep(incident, incident_window, incident_truncated, max_lines)
+    base, base_from, base_to, base_cut = _keep(baseline, baseline_window, baseline_truncated, max_lines)
+    texts = templated([text for _, text in base] + [text for _, text in inc])
+    pair = uuid.uuid4().hex
+    incident_window_mined = MinedWindow(
+        templates=_count(inc, texts[len(base) :]),
+        covered_from=inc_from,
+        covered_to=inc_to,
+        truncated=inc_cut,
+        pair=pair,
     )
+    baseline_window_mined = MinedWindow(
+        templates=_count(base, texts[: len(base)]),
+        covered_from=base_from,
+        covered_to=base_to,
+        truncated=base_cut,
+        pair=pair,
+    )
+    return incident_window_mined, baseline_window_mined
 
 
 _SIGNAL_ORDER = [signal for signal, _ in _SIGNALS] + [Signal.NONE]
@@ -232,15 +286,18 @@ def _stronger(a: Signal, b: Signal) -> Signal:
 def diff(
     incident: MinedWindow, baseline: MinedWindow, rate_factor: float = RATE_FACTOR
 ) -> list[TemplateDelta]:
-    """The incident templates worth a look: new ones, error ones, and those whose rate moved by at least
-    `rate_factor` either way. Ordered new, then error, then by size of rate change."""
+    """The templates worth a look: new ones, error ones, those whose rate moved by at least `rate_factor`
+    either way, and baseline templates that vanished. Ordered new, then error, then by size of rate change
+    (a vanished template's is the largest). The windows must come from one `mine_pair` call."""
     if rate_factor <= 1:
         raise ValueError("rate_factor must be above 1")
+    if incident.pair is None or incident.pair != baseline.pair:
+        raise ValueError("diff needs both windows from one mine_pair call")
     before = {t.id: t for t in baseline.templates}
     incident_span, baseline_span = incident.span_seconds(), baseline.span_seconds()
     deltas: list[TemplateDelta] = []
     for t in incident.templates:
-        old = before.get(t.id)
+        old = before.pop(t.id, None)
         rate_change = None
         if old is not None:
             rate_change = (t.count / incident_span) / (old.count / baseline_span)
@@ -261,9 +318,32 @@ def diff(
                 signal=t.signal,
             )
         )
+    # What is left of the baseline did not occur in the incident at all.
+    for old in before.values():
+        deltas.append(
+            TemplateDelta(
+                template_id=old.id,
+                template=old.template,
+                count=0,
+                baseline_count=old.count,
+                first_seen=old.first_seen,
+                last_seen=old.last_seen,
+                is_new=False,
+                vanished=True,
+                rate_change=0.0,
+                is_error=old.is_error,
+                signal=old.signal,
+            )
+        )
 
     def order(d: TemplateDelta) -> tuple[bool, bool, float, int, str]:
-        magnitude = 0.0 if d.rate_change is None else max(d.rate_change, 1 / d.rate_change)
-        return (not d.is_new, not d.is_error, -magnitude, -d.count, d.template_id)
+        if d.rate_change is None:
+            magnitude = 0.0
+        elif d.rate_change == 0:
+            magnitude = math.inf
+        else:
+            magnitude = max(d.rate_change, 1 / d.rate_change)
+        # A vanished error template is not an error happening now, so it sorts with the rate changes.
+        return (not d.is_new, not (d.is_error and not d.vanished), -magnitude, -d.count, d.template_id)
 
     return sorted(deltas, key=order)

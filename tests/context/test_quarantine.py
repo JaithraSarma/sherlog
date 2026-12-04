@@ -273,3 +273,22 @@ async def test_digest_lists_anomalies_first_within_the_cap():
     assert text.startswith("log templates: 62 (61 anomalous)\n")
     assert text.endswith("more not shown)")
     assert quarantine_digest([]) == "log templates: 0 (0 anomalous)"
+
+
+async def test_a_vanished_template_is_reported_as_such():
+    gone = delta(
+        "GET /checkout ok",
+        count=0,
+        baseline_count=50,
+        is_new=False,
+        vanished=True,
+        rate_change=0.0,
+        is_error=False,
+        signal=Signal.NONE,
+    )
+    [out] = await summarise([gone], None, SESSION)
+    assert (out.vanished, out.anomaly, out.severity) == (True, True, "warning")
+    assert out.summary == "vanished since baseline, 50 lines in baseline"
+    triage = FakeTriage(lambda m: labels())
+    await summarise([gone], triage, SESSION)
+    assert "vanished=true" in triage.calls[0]["messages"][1]["content"]
