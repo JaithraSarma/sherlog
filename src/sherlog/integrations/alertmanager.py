@@ -1,16 +1,20 @@
 """Alertmanager webhook (payload version 4) models and the code-built alert summary the agent starts from."""
 
+import hashlib
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
+from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from sherlog.context.digest import join_capped
+from sherlog.context.redact import redact
 from sherlog.context.sanitize import untrusted_field
 from sherlog.k8s_names import OBJECT_NAME, POD_SUFFIX, TEMPLATE_HASH
 
 VALUE_MAX_CHARS = 160
 _KEY_MAX_CHARS = 64
+_DEDUP_PART_MAX = 200
 # Most specific first: controller labels name the workload directly; container and service names are guesses.
 _WORKLOAD_LABELS = ("deployment", "statefulset", "daemonset", "pod", "container", "service")
 
@@ -88,3 +92,29 @@ def alert_digest(alert: Alert) -> str:
         for key, value in sorted(alert.annotations.items())
     )
     return join_capped(lines)
+
+
+def _dedup_part(value: str | None) -> str:
+    if not value:
+        return "-"
+    # The key is persisted, so it is redacted like everything else (real names pass unchanged), and
+    # percent-encoded so a '|' in a label value cannot forge another key.
+    redacted = redact(value)
+    part = quote(redacted, safe="")
+    if len(part) > _DEDUP_PART_MAX:
+        # Label values are unbounded and a btree entry is not.
+        return "sha256:" + hashlib.sha256(redacted.encode()).hexdigest()
+    return part
+
+
+def dedup_key(alert: Alert) -> str:
+    """`namespace|workload`, or `namespace|alertname` when the alert names no workload: alerts sharing a key
+    are one investigation."""
+    target = workload_of(alert) or alert.labels.get("alertname")
+    return f"{_dedup_part(alert.labels.get('namespace'))}|{_dedup_part(target)}"
+
+
+def stored_alert(alert: Alert) -> dict[str, Any]:
+    """The alert as persisted: Alertmanager's own field names, redacted."""
+    stored: dict[str, Any] = redact(alert.model_dump(mode="json", by_alias=True))
+    return stored

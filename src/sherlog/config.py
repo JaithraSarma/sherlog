@@ -165,11 +165,16 @@ class Settings(BaseSettings):
     cf_api_token_file: Path | None = None
 
     coalesce_window_s: int = Field(default=600, gt=0)
+    # Ready jobs older than this are closed as stale instead of investigated: by then the incident has moved
+    # on and the evidence windows no longer cover its start.
+    stale_after_s: int = Field(default=3600, gt=0)
     retention_days: int = Field(default=14, gt=0)
     # Keep at 1: every worker shares the same per-model TPM, so more workers only queue on the limiter.
     worker_concurrency: int = Field(default=1, ge=1)
     # The worker serves its own /metrics here (the API serves its own on its port); 0 turns it off.
     worker_metrics_port: int = Field(default=9464, ge=0, le=65535)
+    # All interfaces, so Prometheus can scrape the pod; restrict with a NetworkPolicy or set 127.0.0.1.
+    worker_metrics_host: str = "0.0.0.0"  # noqa: S104
 
     @model_validator(mode="before")
     @classmethod

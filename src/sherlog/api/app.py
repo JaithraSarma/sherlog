@@ -1,6 +1,7 @@
 """The HTTP API: the Alertmanager webhook, Slack feedback buttons, the read API for the UI, and probes.
 
-Every error body is a fixed generic string: no validation details (they echo input), no stack traces.
+Every error body is a fixed generic string: no validation details (they echo input), no stack traces. The API
+makes no Slack calls; the worker drains the outbox.
 """
 
 import hashlib
@@ -10,18 +11,18 @@ import logging
 import os
 import time
 import uuid
+import warnings
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import parse_qs
 
-import httpx
-import psycopg
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
+from limits import parse as parse_limit
 from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 from pydantic import SecretStr, ValidationError
 from slowapi import Limiter
@@ -38,14 +39,9 @@ from sherlog.api.models import (
     WebhookResponse,
 )
 from sherlog.config import Settings
-from sherlog.integrations.alertmanager import AlertmanagerWebhook
-from sherlog.integrations.slack import (
-    FEEDBACK_CORRECT,
-    FEEDBACK_WRONG,
-    SlackClient,
-    SlackError,
-    refire_text,
-)
+from sherlog.errors import DatabaseUnavailable
+from sherlog.integrations.alertmanager import AlertmanagerWebhook, dedup_key, stored_alert
+from sherlog.integrations.slack import FEEDBACK_CORRECT, FEEDBACK_WRONG
 from sherlog.observability import configure_logging, configure_tracing
 from sherlog.store.db import Pool, database_url, open_pool
 from sherlog.store.investigations import (
@@ -55,16 +51,21 @@ from sherlog.store.investigations import (
     record_feedback,
     tool_steps,
 )
-from sherlog.store.queue import Enqueued, EnqueueOutcome, Queue
+from sherlog.store.queue import EnqueueOutcome, Queue
 
 log = logging.getLogger(__name__)
 
 MAX_BODY_BYTES = 1 << 20
-# Alertmanager sends one request per alert group per group_interval, so a single sender stays far below this;
-# the global limit bounds what a flood (or a leaked token) can push into the queue and the database.
+# Alertmanager sends one request per alert group per group_interval, so a single sender stays far below this.
 WEBHOOK_LIMIT = "60/minute"
+# Per client IP on every other route; probes every few seconds from one kubelet stay well inside it.
+CLIENT_LIMIT = "120/minute"
+# Counts only authenticated requests, so unauthenticated traffic (from any number of IPs) cannot use up the
+# budget Alertmanager and the UI depend on; it bounds what a leaked token can push into the database.
 GLOBAL_LIMIT = "600/minute"
 _READY_TIMEOUT_S = 5
+# A file that never exists: slowapi otherwise reads ./.env (through starlette's Config) for RATELIMIT_* keys.
+_NO_SLOWAPI_CONFIG = os.path.join(os.path.dirname(__file__), "slowapi-config-is-not-used.env")
 
 SECURITY_HEADERS = {
     "Strict-Transport-Security": "max-age=63072000; includeSubDomains",
@@ -118,17 +119,23 @@ def user_hash(salt: str, user_id: str) -> str:
     return hmac.new(salt.encode(), user_id.encode(), hashlib.sha256).hexdigest()
 
 
+def _limiter() -> Limiter:
+    with warnings.catch_warnings():
+        # The missing file is the point (see _NO_SLOWAPI_CONFIG); starlette warns about it.
+        warnings.filterwarnings("ignore", message="Config file .* not found")
+        return Limiter(key_func=get_remote_address, config_filename=_NO_SLOWAPI_CONFIG)
+
+
 def create_app(
     settings: Settings,
     *,
     pool: Pool | Any | None = None,
-    slack: SlackClient | None = None,
     webhook_limit: str = WEBHOOK_LIMIT,
+    client_limit: str = CLIENT_LIMIT,
     global_limit: str = GLOBAL_LIMIT,
     clock: Callable[[], float] = time.time,
 ) -> FastAPI:
-    """The API app. Without `pool`, one is opened from settings at startup; without `slack`, a client is built
-    from settings when Slack is configured (it is only used to note alert re-fires)."""
+    """The API app. Without `pool`, one is opened from settings at startup and closed at shutdown."""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -136,20 +143,22 @@ def create_app(
             yield
             return
         app.state.pool = await open_pool(database_url(settings))
-        async with httpx.AsyncClient(timeout=5) as http:
-            if app.state.slack is None:
-                app.state.slack = SlackClient.from_settings(settings, http)
-            try:
-                yield
-            finally:
-                await app.state.pool.close()
+        try:
+            yield
+        finally:
+            await app.state.pool.close()
 
     app = FastAPI(title="Sherlog", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.pool = pool
-    app.state.slack = slack
-    limiter = Limiter(key_func=get_remote_address)
+    limiter = _limiter()
     app.state.limiter = limiter
-    global_rate = limiter.shared_limit(global_limit, scope="global", key_func=lambda: "global")
+    per_client = limiter.limit(client_limit)
+    global_item = parse_limit(global_limit)
+
+    def authenticated() -> None:
+        """Count one authenticated request against the global limit."""
+        if not limiter.limiter.hit(global_item, "sherlog-global"):
+            raise HTTPException(429, "rate limited")
 
     if settings.cors_origins:
         app.add_middleware(
@@ -185,33 +194,37 @@ def create_app(
         return _error(500, "internal error")
 
     @app.post("/v1/alertmanager", status_code=202)
-    @global_rate
     @limiter.limit(webhook_limit)
     async def alertmanager(request: Request) -> WebhookResponse:
         """Enqueue (or coalesce) one investigation per firing alert."""
         _require_bearer(request, settings.alertmanager_token)
+        authenticated()
         try:
             payload = AlertmanagerWebhook.model_validate_json(await _read_capped(request))
         except ValidationError:
             raise HTTPException(422, "invalid request") from None
-        queue = Queue(request.app.state.pool, coalesce_window_s=settings.coalesce_window_s)
+        queue = Queue(
+            request.app.state.pool,
+            coalesce_window_s=settings.coalesce_window_s,
+            stale_after_s=settings.stale_after_s,
+        )
         results: list[EnqueuedOut] = []
         for alert in payload.alerts:
             if alert.status != "firing":
                 continue
-            enqueued = await queue.enqueue_or_coalesce(alert)
+            enqueued = await queue.enqueue_or_coalesce(dedup_key(alert), stored_alert(alert))
             if enqueued.outcome is EnqueueOutcome.REFIRE:
+                # The worker notes it in the verdict's Slack thread through the outbox.
                 log.info(
                     "alert re-fired after investigation %s finished (%d re-fires)",
                     enqueued.id,
                     enqueued.refires,
                 )
-                await _note_refire(request.app.state.slack, queue, enqueued)
             results.append(EnqueuedOut(id=enqueued.id, outcome=enqueued.outcome))
         return WebhookResponse(investigations=results)
 
     @app.post("/v1/slack/interactions")
-    @global_rate
+    @per_client
     async def slack_interactions(request: Request) -> Response:
         """Record a Correct/Wrong vote from the verdict message's feedback buttons."""
         secret = _require(settings.slack_signing_secret)
@@ -226,6 +239,7 @@ def create_app(
         )
         if not signed:
             raise HTTPException(401, "unauthorized")
+        authenticated()
         try:
             [raw] = parse_qs(body.decode("utf-8", errors="replace"))["payload"]
             interaction = SlackInteraction.model_validate(json.loads(raw))
@@ -247,17 +261,19 @@ def create_app(
         return Response(status_code=200)
 
     @app.get("/v1/investigations")
-    @global_rate
+    @per_client
     async def investigations(request: Request, limit: int = Query(20, ge=1, le=100)) -> InvestigationList:
         """The newest investigations."""
         _require_bearer(request, settings.api_read_token)
+        authenticated()
         return InvestigationList(investigations=await list_investigations(request.app.state.pool, limit))
 
     @app.get("/v1/investigations/{investigation_id}")
-    @global_rate
+    @per_client
     async def investigation(request: Request, investigation_id: uuid.UUID) -> InvestigationDetail:
         """One investigation with its alerts, verdict, ledger and every recorded tool call."""
         _require_bearer(request, settings.api_read_token)
+        authenticated()
         found = await get_investigation(request.app.state.pool, investigation_id)
         if found is None:
             raise HTTPException(404, "not found")
@@ -265,33 +281,26 @@ def create_app(
         return InvestigationDetail(**found.model_dump(), tool_steps=steps)
 
     @app.get("/healthz")
-    async def healthz() -> dict[str, str]:
+    @per_client
+    async def healthz(request: Request) -> dict[str, str]:
         return {"status": "ok"}
 
     @app.get("/readyz")
+    @per_client
     async def readyz(request: Request) -> Any:
         try:
             await ping(request.app.state.pool, wait_s=_READY_TIMEOUT_S)
-        except psycopg.Error:
-            # Includes the pool's own timeout and a closed pool: not ready, which is the answer, not a fault.
+        except DatabaseUnavailable:
+            # Not ready is the answer here, not a fault.
             return _error(503, "database unavailable")
         return {"status": "ok"}
 
     @app.get("/metrics")
-    async def metrics() -> Response:
+    @per_client
+    async def metrics(request: Request) -> Response:
         return Response(generate_latest(REGISTRY), media_type=CONTENT_TYPE_LATEST)
 
     return app
-
-
-async def _note_refire(slack: SlackClient | None, queue: Queue, enqueued: Enqueued) -> None:
-    if slack is None or enqueued.slack_ts is None:
-        return
-    try:
-        await slack.post([], refire_text(enqueued.refires), thread_ts=enqueued.slack_ts)
-    except SlackError as e:
-        log.warning("could not note the re-fire in Slack: %s", e)
-        await queue.record_slack(enqueued.id, ts=None, error=str(e))
 
 
 def main(settings: Settings, host: str, port: int) -> None:

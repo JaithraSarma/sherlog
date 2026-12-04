@@ -16,7 +16,7 @@ from sherlog.observability import InstrumentedRecorder
 from sherlog.store.queue import Job, Queue
 from sherlog.store.recorder_pg import PgRecorder
 from sherlog.tools.gateway import ToolGateway
-from sherlog.tools.recorder import Cassette
+from sherlog.tools.recorder import Cassette, Recorder
 from sherlog.tools.registry import build_registry
 from sherlog.worker import Worker, baseline_investigation
 from sherlog_evals.runner import eval_clock
@@ -56,14 +56,15 @@ async def test_webhook_to_slack(pg_pool):
         tools = build_registry(settings)
         recorder = InstrumentedRecorder(PgRecorder(pg_pool), known_tools=tools)
 
-        def replay(job: Job) -> ToolGateway:
+        def replay(job: Job, attempt_recorder: Recorder, start_step: int) -> ToolGateway:
             now = eval_clock(SCENARIO)
             return ToolGateway(
                 tools,
                 list(tools),
-                recorder,
+                attempt_recorder,
                 str(job.id),
                 attempt=job.attempts,
+                start_step=start_step,
                 mode="replay",
                 cassette=Cassette(SCENARIO.fixtures),
                 clock=lambda: now,
@@ -74,11 +75,13 @@ async def test_webhook_to_slack(pg_pool):
                 Queue(pg_pool, coalesce_window_s=settings.coalesce_window_s),
                 baseline_investigation,
                 replay,
+                recorder=recorder,
                 worker_id="e2e",
                 slack=SlackClient(SecretStr("xoxb-test"), "#sre-alerts", slack_http),
                 ui_base_url=UI,
             )
-            assert await worker.run_once()
+            # One full loop iteration: drain the (empty) outbox, claim, investigate, complete, then post.
+            assert await worker.step()
 
         detail = await api.get(
             f"/v1/investigations/{queued['id']}", headers={"Authorization": f"Bearer {READ_TOKEN}"}

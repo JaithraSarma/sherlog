@@ -9,6 +9,7 @@ from sherlog import worker
 from sherlog.api import app as api_app
 from sherlog.config import Settings
 from sherlog.maintain import run_maintenance
+from sherlog.observability import configure_logging
 from sherlog.store.db import Pool, database_url, event_loop, migrate, open_pool
 from sherlog.tools import mcp_server
 
@@ -59,6 +60,8 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> None:
     args = _parser().parse_args(argv)
+    # Every entrypoint logs through the redacting JSON handler, from the first record on.
+    configure_logging()
     settings = _settings()
     if args.command == "api":
         api_app.main(settings, args.host, args.port)

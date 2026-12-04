@@ -8,6 +8,7 @@ from sherlog.config import Settings
 def calls(monkeypatch):
     seen: list[tuple] = []
     monkeypatch.setattr(cli, "_settings", lambda: "SETTINGS")
+    monkeypatch.setattr(cli, "configure_logging", lambda: seen.append(("logging",)))
     monkeypatch.setattr(
         cli.api_app, "main", lambda settings, host, port: seen.append(("api", settings, host, port))
     )
@@ -20,7 +21,10 @@ def calls(monkeypatch):
 def test_api_defaults_and_overrides(calls):
     cli.main(["api"])
     cli.main(["api", "--host", "127.0.0.1", "--port", "9000"])
-    assert calls == [("api", "SETTINGS", "0.0.0.0", 8080), ("api", "SETTINGS", "127.0.0.1", 9000)]  # noqa: S104
+    assert [c for c in calls if c != ("logging",)] == [
+        ("api", "SETTINGS", "0.0.0.0", 8080),  # noqa: S104
+        ("api", "SETTINGS", "127.0.0.1", 9000),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -29,7 +33,8 @@ def test_api_defaults_and_overrides(calls):
 )
 def test_each_command_dispatches(calls, command, expected):
     cli.main([command])
-    assert calls == [(expected, "SETTINGS")]
+    # Logging is configured first, for every command (migrate, maintain and mcp included).
+    assert calls == [("logging",), (expected, "SETTINGS")]
 
 
 def test_a_command_is_required(capsys):

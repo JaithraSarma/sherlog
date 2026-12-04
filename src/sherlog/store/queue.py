@@ -1,30 +1,41 @@
-"""The investigation queue: Postgres rows claimed with `FOR UPDATE SKIP LOCKED` and held by renewable leases.
+"""The investigation queue: Postgres rows claimed with `FOR UPDATE SKIP LOCKED` and held by renewable leases,
+plus the Slack outbox drained from the same table.
 
 Every claim, heartbeat and completion is its own short transaction (autocommit or one `conn.transaction()`),
 because a transaction held across an investigation would pin the vacuum horizon for minutes (§23). Every write
 after the claim is guarded by `lease_id`, so a worker whose lease was reclaimed can no longer touch the job.
+
+Callers pass alerts already redacted (`integrations.alertmanager.stored_alert`); the other free text this
+module persists (errors, checkpoints, results) is redacted here, at the write.
 """
 
-import hashlib
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from typing import Any, Literal
-from urllib.parse import quote
 
 from psycopg.types.json import Jsonb
 
 from sherlog.context.redact import redact
-from sherlog.integrations.alertmanager import Alert, workload_of
-from sherlog.store.db import Pool
+from sherlog.store.db import Pool, connection
 
 DEFAULT_LEASE_S = 120
-_KEY_PART_MAX = 200
+# Coalesced alerts beyond this are counted (alerts_dropped), not stored: a storm must not grow one row without
+# bound.
+MAX_ALERTS_PER_JOB = 50
+NOTIFY_LEASE_S = 60
+MAX_NOTIFY_ATTEMPTS = 5
+# Messages older than this are not sent at all: turning Slack on must not flood the channel with history.
+NOTIFY_MAX_AGE_S = 86400
 
 
 class EnqueueOutcome(StrEnum):
     NEW = "new"
     COALESCED = "coalesced"
+    # Already recorded: the same alert (fingerprint and startsAt) on the live job, or on the finished job it
+    # started before (Alertmanager re-sends firing alerts every repeat_interval).
+    DUPLICATE = "duplicate"
     REFIRE = "refire"
 
 
@@ -33,8 +44,6 @@ class Enqueued:
     id: uuid.UUID
     outcome: EnqueueOutcome
     refires: int = 0
-    # The finished job's Slack message, for noting a re-fire in its thread.
-    slack_ts: str | None = None
 
 
 @dataclass(frozen=True)
@@ -59,29 +68,33 @@ class Completion:
     tool_calls: int
 
 
-def _key_part(value: str | None) -> str:
-    if not value:
-        return "-"
-    # The key is persisted, so it is redacted like everything else (real names pass unchanged), and
-    # percent-encoded so a '|' in a label value cannot forge another key.
-    redacted = redact(value)
-    part = quote(redacted, safe="")
-    if len(part) > _KEY_PART_MAX:
-        # Label values are unbounded and a btree entry is not.
-        return "sha256:" + hashlib.sha256(redacted.encode()).hexdigest()
-    return part
+@dataclass(frozen=True)
+class Notification:
+    """A Slack message owed: the verdict (or failure) message, or a re-fire note in its thread."""
+
+    id: uuid.UUID
+    kind: Literal["message", "refire"]
+    state: str
+    alerts: list[dict[str, Any]]
+    verdict: dict[str, Any] | None
+    stopped_by: str | None
+    last_error: str | None
+    refires: int
+    slack_ts: str | None
 
 
-def dedup_key(alert: Alert) -> str:
-    """`namespace|workload`, or `namespace|alertname` when the alert names no workload."""
-    target = workload_of(alert) or alert.labels.get("alertname")
-    return f"{_key_part(alert.labels.get('namespace'))}|{_key_part(target)}"
+@dataclass(frozen=True)
+class QueueStats:
+    depth: dict[str, int]
+    oldest_ready_age_s: float
 
 
-def _alert_json(alert: Alert) -> Jsonb:
-    # Stored as Alertmanager sent it (aliases), redacted like everything persisted, as a one-element array so
-    # `alerts || $1` appends it.
-    return Jsonb([redact(alert.model_dump(mode="json", by_alias=True))])
+def _probe(alert: dict[str, Any]) -> Jsonb | None:
+    # Without a fingerprint two alerts cannot be told apart, so none counts as a duplicate.
+    fingerprint = alert.get("fingerprint")
+    if not fingerprint:
+        return None
+    return Jsonb([{"fingerprint": fingerprint, "startsAt": alert.get("startsAt")}])
 
 
 class Queue:
@@ -90,52 +103,92 @@ class Queue:
         pool: Pool,
         *,
         coalesce_window_s: int,
+        stale_after_s: int = 3600,
         base_backoff_s: int = 30,
         max_backoff_s: int = 900,
     ) -> None:
         self.pool = pool
         self.coalesce_window_s = coalesce_window_s
+        self.stale_after_s = stale_after_s
         self.base_backoff_s = base_backoff_s
         self.max_backoff_s = max_backoff_s
 
-    async def enqueue_or_coalesce(self, alert: Alert) -> Enqueued:
-        """Attach `alert` to the live job for its key, else to a job with that key finished within the
-        coalesce window (a re-fire), else start a new job."""
-        key = dedup_key(alert)
-        alerts = _alert_json(alert)
-        async with self.pool.connection() as conn, conn.transaction():
+    async def enqueue_or_coalesce(self, key: str, alert: dict[str, Any]) -> Enqueued:
+        """Attach a (redacted) alert to the live job for `key`, else to a job with that key finished within
+        the coalesce window (a re-fire, if the alert started after that job finished), else start a new
+        job."""
+        params = {
+            "key": key,
+            "alerts": Jsonb([alert]),
+            "probe": _probe(alert),
+            "starts_at": alert.get("startsAt"),
+            "window": self.coalesce_window_s,
+            "cap": MAX_ALERTS_PER_JOB,
+        }
+        async with connection(self.pool) as conn, conn.transaction():
+            cur = await conn.execute(
+                """
+                SELECT id FROM investigations
+                 WHERE dedup_key = %(key)s AND state IN ('ready', 'running')
+                   AND %(probe)s::jsonb IS NOT NULL AND alerts @> %(probe)s::jsonb
+                """,
+                params,
+            )
+            live_duplicate = await cur.fetchone()
+            if live_duplicate is not None:
+                return Enqueued(live_duplicate["id"], EnqueueOutcome.DUPLICATE)
             # A live job takes precedence: re-fires only attach to a finished job when nothing is in flight.
             cur = await conn.execute(
                 """
-                UPDATE investigations
-                   SET refires = refires + 1, alerts = alerts || %(alerts)s, updated_at = now()
-                 WHERE id = (
-                        SELECT id FROM investigations
-                         WHERE dedup_key = %(key)s AND state = 'done'
-                           AND finished_at > now() - make_interval(secs => %(window)s)
-                         ORDER BY finished_at DESC
-                         LIMIT 1
-                           FOR UPDATE)
-                   AND NOT EXISTS (
-                        SELECT 1 FROM investigations
-                         WHERE dedup_key = %(key)s AND state IN ('ready', 'running'))
-                RETURNING id, refires, slack_ts
+                SELECT id, finished_at, %(starts_at)s::timestamptz > finished_at AS newer
+                  FROM investigations
+                 WHERE dedup_key = %(key)s AND state = 'done'
+                   AND finished_at > now() - make_interval(secs => %(window)s)
+                   AND NOT EXISTS (SELECT 1 FROM investigations
+                                    WHERE dedup_key = %(key)s AND state IN ('ready', 'running'))
+                 ORDER BY finished_at DESC
+                 LIMIT 1
+                   FOR UPDATE
                 """,
-                {"key": key, "alerts": alerts, "window": self.coalesce_window_s},
+                params,
             )
-            refired = await cur.fetchone()
-            if refired is not None:
-                return Enqueued(refired["id"], EnqueueOutcome.REFIRE, refired["refires"], refired["slack_ts"])
+            recent = await cur.fetchone()
+            if recent is not None:
+                if not recent["newer"]:
+                    return Enqueued(recent["id"], EnqueueOutcome.DUPLICATE)
+                cur = await conn.execute(
+                    """
+                    UPDATE investigations
+                       SET refires = refires + 1, refire_pending = true,
+                           alerts = CASE WHEN jsonb_array_length(alerts) >= %(cap)s THEN alerts
+                                         ELSE alerts || %(alerts)s END,
+                           alerts_dropped = alerts_dropped
+                               + CASE WHEN jsonb_array_length(alerts) >= %(cap)s THEN 1 ELSE 0 END,
+                           updated_at = now()
+                     WHERE id = %(id)s
+                    RETURNING id, refires
+                    """,
+                    {**params, "id": recent["id"]},
+                )
+                refired = await cur.fetchone()
+                assert refired is not None  # noqa: S101  # the row is locked by this transaction
+                return Enqueued(refired["id"], EnqueueOutcome.REFIRE, refired["refires"])
             # One statement, so two webhooks racing on the same key still end up with one job: the loser's
             # insert turns into the append.
             cur = await conn.execute(
                 """
                 INSERT INTO investigations (dedup_key, alerts) VALUES (%(key)s, %(alerts)s)
                 ON CONFLICT (dedup_key) WHERE state IN ('ready', 'running')
-                DO UPDATE SET alerts = investigations.alerts || EXCLUDED.alerts, updated_at = now()
+                DO UPDATE SET
+                    alerts = CASE WHEN jsonb_array_length(investigations.alerts) >= %(cap)s
+                                  THEN investigations.alerts
+                                  ELSE investigations.alerts || EXCLUDED.alerts END,
+                    alerts_dropped = investigations.alerts_dropped
+                        + CASE WHEN jsonb_array_length(investigations.alerts) >= %(cap)s THEN 1 ELSE 0 END,
+                    updated_at = now()
                 RETURNING id, (xmax = 0) AS inserted
                 """,
-                {"key": key, "alerts": alerts},
+                params,
             )
             row = await cur.fetchone()
         assert row is not None  # noqa: S101  # INSERT ... RETURNING always returns the row
@@ -144,10 +197,20 @@ class Queue:
 
     async def claim(self, worker_id: str, lease_s: int = DEFAULT_LEASE_S) -> Job | None:
         """Lease the next due job: a ready one whose `run_after` has passed, or a running one whose lease
-        expired (its worker died). A reclaimed job that has used all its attempts is marked dead instead, and
-        the claim moves on."""
+        expired (its worker died). Ready jobs older than `stale_after_s` are closed as stale first (their
+        alerts are hours old; the outbox still reports them), and a reclaimed job that has used all its
+        attempts is marked dead, with the claim moving on."""
+        async with connection(self.pool) as conn:
+            await conn.execute(
+                """
+                UPDATE investigations
+                   SET state = 'done', stopped_by = 'stale', finished_at = now(), updated_at = now()
+                 WHERE state = 'ready' AND created_at < now() - make_interval(secs => %s)
+                """,
+                (self.stale_after_s,),
+            )
         while True:
-            async with self.pool.connection() as conn:
+            async with connection(self.pool) as conn:
                 cur = await conn.execute(
                     """
                     WITH next AS (
@@ -190,7 +253,7 @@ class Queue:
                 )
 
     async def _guarded(self, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
-        async with self.pool.connection() as conn:
+        async with connection(self.pool) as conn:
             cur = await conn.execute(sql, params)  # type: ignore[arg-type]  # fixed SQL from this module
             return await cur.fetchone()
 
@@ -220,7 +283,7 @@ class Queue:
         return row is not None
 
     async def complete(self, job_id: uuid.UUID, lease_id: uuid.UUID, result: Completion) -> bool:
-        """Store the outcome and finish the job."""
+        """Store the outcome and finish the job (its Slack message is then owed through the outbox)."""
         row = await self._guarded(
             """
             UPDATE investigations
@@ -269,14 +332,87 @@ class Queue:
         )
         return None if row is None else row["state"]
 
-    async def record_slack(self, job_id: uuid.UUID, *, ts: str | None, error: str | None) -> None:
-        """Remember the verdict message (for re-fire notes) or why posting it failed (redacted)."""
-        async with self.pool.connection() as conn:
-            await conn.execute(
+    async def release(self, job_id: uuid.UUID, lease_id: uuid.UUID) -> bool:
+        """Hand a job back unfinished (worker shutting down): ready at once, and the attempt not counted."""
+        row = await self._guarded(
+            """
+            UPDATE investigations
+               SET state = 'ready', attempts = greatest(attempts - 1, 0), run_after = now(),
+                   lease_id = NULL, lease_expires_at = NULL, updated_at = now()
+             WHERE id = %(id)s AND lease_id = %(lease_id)s AND state = 'running'
+            RETURNING id
+            """,
+            {"id": job_id, "lease_id": lease_id},
+        )
+        return row is not None
+
+    async def claim_notification(self) -> Notification | None:
+        """Lease the oldest owed Slack message for NOTIFY_LEASE_S. Delivery is at least once: a worker that
+        dies between posting and `record_notification` leaves it to be posted again."""
+        async with connection(self.pool) as conn:
+            cur = await conn.execute(
                 """
-                UPDATE investigations
-                   SET slack_ts = coalesce(%(ts)s, slack_ts), slack_error = %(error)s, updated_at = now()
-                 WHERE id = %(id)s
+                WITH next AS (
+                    SELECT id FROM investigations
+                     WHERE ((state IN ('done', 'dead') AND slack_ts IS NULL) OR refire_pending)
+                       AND finished_at > now() - make_interval(secs => %(max_age)s)
+                       AND notify_attempts < %(max_attempts)s
+                       AND (notify_after IS NULL OR notify_after <= now())
+                     ORDER BY finished_at
+                     LIMIT 1
+                       FOR UPDATE SKIP LOCKED)
+                UPDATE investigations AS i
+                   SET notify_after = now() + make_interval(secs => %(lease)s)
+                  FROM next
+                 WHERE i.id = next.id
+                RETURNING i.id, i.state, i.alerts, i.verdict, i.stopped_by, i.last_error, i.refires,
+                          i.slack_ts
                 """,
-                {"id": job_id, "ts": ts, "error": None if error is None else redact(error)},
+                {"max_age": NOTIFY_MAX_AGE_S, "max_attempts": MAX_NOTIFY_ATTEMPTS, "lease": NOTIFY_LEASE_S},
             )
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        return Notification(kind="message" if row["slack_ts"] is None else "refire", **row)
+
+    async def record_notification(self, n: Notification, *, ts: str | None, error: str | None) -> None:
+        """After a post: remember the message ts (a refire note keeps the original), or the redacted error and
+        a backoff before the next try. A re-fire that arrived meanwhile stays pending."""
+        if error is not None:
+            sql = """
+                UPDATE investigations
+                   SET slack_error = %(error)s, notify_attempts = notify_attempts + 1,
+                       notify_after = now()
+                           + make_interval(secs => least(60 * power(2, notify_attempts), 3600)),
+                       updated_at = now()
+                 WHERE id = %(id)s
+            """
+        else:
+            sql = """
+                UPDATE investigations
+                   SET slack_ts = coalesce(slack_ts, %(ts)s), slack_error = NULL, notify_after = NULL,
+                       refire_pending = refires <> %(seen)s, updated_at = now()
+                 WHERE id = %(id)s
+            """
+        async with connection(self.pool) as conn:
+            await conn.execute(
+                sql,  # type: ignore[arg-type]  # fixed SQL from this module
+                {"id": n.id, "ts": ts, "seen": n.refires, "error": None if error is None else redact(error)},
+            )
+
+    async def stats(self) -> QueueStats:
+        """Live jobs by state and how long the oldest ready one has waited (0 when none)."""
+        async with connection(self.pool) as conn:
+            cur = await conn.execute(
+                """
+                SELECT state, count(*) AS n, min(created_at) FILTER (WHERE state = 'ready') AS oldest
+                  FROM investigations WHERE state IN ('ready', 'running', 'dead') GROUP BY state
+                """
+            )
+            rows = await cur.fetchall()
+            now_row = await (await conn.execute("SELECT now() AS now")).fetchone()
+        assert now_row is not None  # noqa: S101  # SELECT now() always returns a row
+        depth = {state: 0 for state in ("ready", "running", "dead")} | {r["state"]: r["n"] for r in rows}
+        oldest: datetime | None = next((r["oldest"] for r in rows if r["oldest"] is not None), None)
+        age = 0.0 if oldest is None else (now_row["now"] - oldest).total_seconds()
+        return QueueStats(depth=depth, oldest_ready_age_s=age)

@@ -2,7 +2,7 @@
 
 from psycopg.types.json import Jsonb
 
-from sherlog.store.db import Pool
+from sherlog.store.db import Pool, connection
 from sherlog.tools.recorder import ToolCallRecord
 
 
@@ -12,7 +12,7 @@ class PgRecorder:
 
     async def record(self, rec: ToolCallRecord) -> None:
         """Insert one call. A repeated (investigation, attempt, step) is a gateway bug and raises."""
-        async with self.pool.connection() as conn:
+        async with connection(self.pool) as conn:
             await conn.execute(
                 """
                 INSERT INTO tool_calls (investigation_id, attempt, step, tool, args, response, is_error,
@@ -32,3 +32,16 @@ class PgRecorder:
                     rec.created_at,
                 ),
             )
+
+
+async def next_step(pool: Pool, investigation_id: str) -> int:
+    """The step number a new attempt starts at: one past the highest recorded across all attempts, so every
+    `tool_call://<tool>/<step>` ref stays unique within the investigation."""
+    async with connection(pool) as conn:
+        cur = await conn.execute(
+            "SELECT coalesce(max(step), 0) + 1 AS next FROM tool_calls WHERE investigation_id = %s",
+            (investigation_id,),
+        )
+        row = await cur.fetchone()
+    assert row is not None  # noqa: S101  # an aggregate always returns a row
+    return int(row["next"])

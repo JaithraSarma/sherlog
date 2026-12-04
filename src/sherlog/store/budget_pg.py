@@ -2,7 +2,7 @@
 
 from sherlog.config import Settings
 from sherlog.llm.budget import breaker_limit
-from sherlog.store.db import Pool
+from sherlog.store.db import Pool, connection
 
 
 class PgDailyBudget:
@@ -20,7 +20,7 @@ class PgDailyBudget:
         investigation_id: str | None = None,
     ) -> None:
         """Count one LLM call's tokens against `model`."""
-        async with self.pool.connection() as conn:
+        async with connection(self.pool) as conn:
             await conn.execute(
                 "INSERT INTO llm_calls (investigation_id, model, provider, prompt_tokens, completion_tokens)"
                 " VALUES (%s, %s, %s, %s, %s)",
@@ -29,7 +29,7 @@ class PgDailyBudget:
 
     async def used(self, model: str) -> int:
         """Tokens `model` used in the last 24 hours (served by the (model, at) index)."""
-        async with self.pool.connection() as conn:
+        async with connection(self.pool) as conn:
             cur = await conn.execute(
                 "SELECT coalesce(sum(prompt_tokens + completion_tokens), 0) AS used FROM llm_calls"
                 " WHERE model = %s AND at > now() - interval '24 hours'",

@@ -13,13 +13,15 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import IO
 
+from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
-from prometheus_client import Counter, Histogram
+from opentelemetry.trace import Span, Status, StatusCode
+from prometheus_client import Counter, Gauge, Histogram
 
-from sherlog.context.redact import RedactingFilter
+from sherlog.context.redact import RedactingFilter, redact
 from sherlog.tools.recorder import Recorder, ToolCallRecord
 
 INVESTIGATIONS = Counter("investigations_total", "Investigation attempts by how they ended.", ["outcome"])
@@ -31,9 +33,15 @@ INVESTIGATION_DURATION = Histogram(
 LLM_TOKENS = Counter("llm_tokens_used_total", "Prompt plus completion tokens, per model.", ["model"])
 TOOL_CALLS = Counter("tool_calls_total", "Recorded tool calls, per tool and ok/error.", ["tool", "status"])
 RATE_LIMIT_HITS = Counter("rate_limit_hits_total", "429 responses from an LLM provider.", ["provider"])
+# Beyond §10's list: a backlog is invisible in the counters above until it is already hours old.
+QUEUE_DEPTH = Gauge("queue_depth", "Investigations by queue state (ready, running, dead).", ["state"])
+QUEUE_OLDEST_READY_AGE = Gauge(
+    "queue_oldest_ready_age_seconds", "How long the oldest ready investigation has waited (0 when none)."
+)
 
 OTLP_ENDPOINT_ENV = "OTEL_EXPORTER_OTLP_ENDPOINT"
 tracer = trace.get_tracer("sherlog")
+_tracer = tracer
 
 investigation_id_var: ContextVar[str | None] = ContextVar("investigation_id", default=None)
 
@@ -46,6 +54,39 @@ def investigation_context(investigation_id: str) -> Iterator[None]:
         yield
     finally:
         investigation_id_var.reset(token)
+
+
+def record_error(span: Span, error: BaseException) -> None:
+    """Mark `span` failed with the exception's type and redacted message. OpenTelemetry's own
+    `record_exception` would export the raw message and traceback, which can carry secrets."""
+    message = redact(str(error))
+    span.add_event("exception", {"exception.type": type(error).__name__, "exception.message": message})
+    span.set_status(Status(StatusCode.ERROR, f"{type(error).__name__}: {message}"))
+
+
+@contextmanager
+def span(
+    name: str,
+    attributes: Mapping[str, str | int | bool] | None = None,
+    *,
+    root: bool = False,
+    tracer: trace.Tracer | None = None,
+) -> Iterator[Span]:
+    """A current span that records exceptions only in redacted form. `root` starts a new trace."""
+    used = tracer if tracer is not None else _tracer
+    context = otel_context.Context() if root else None
+    with used.start_as_current_span(
+        name,
+        context=context,
+        attributes=dict(attributes or {}),
+        record_exception=False,
+        set_status_on_exception=False,
+    ) as current:
+        try:
+            yield current
+        except Exception as e:
+            record_error(current, e)
+            raise
 
 
 class InstrumentedRecorder:

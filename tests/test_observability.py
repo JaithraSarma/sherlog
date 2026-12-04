@@ -14,8 +14,11 @@ from sherlog.observability import (
     InstrumentedRecorder,
     JsonFormatter,
     build_tracer_provider,
+    configure_logging,
     investigation_context,
     json_handler,
+    record_error,
+    span,
 )
 from sherlog.tools.recorder import MemoryRecorder, ToolCallRecord
 
@@ -133,3 +136,52 @@ def test_json_logs_include_redacted_tracebacks(captured):
 def test_formatter_without_exception_has_no_exc_key():
     record = logging.LogRecord("x", logging.WARNING, __file__, 1, "plain", None, None)
     assert "exc" not in json.loads(JsonFormatter().format(record))
+
+
+def memory_tracer():
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    return provider.get_tracer("t"), exporter
+
+
+def test_span_records_exceptions_only_redacted():
+    tracer, exporter = memory_tracer()
+    with pytest.raises(RuntimeError), span("phase", {"k": "v"}, tracer=tracer):
+        raise RuntimeError("upstream said password=hunter2-not-a-token")
+    [finished] = exporter.get_finished_spans()
+    [event] = finished.events
+    assert event.name == "exception" and event.attributes["exception.type"] == "RuntimeError"
+    assert "hunter2" not in event.attributes["exception.message"]
+    assert "exception.stacktrace" not in event.attributes
+    assert finished.status.status_code.name == "ERROR" and "hunter2" not in finished.status.description
+    assert finished.attributes["k"] == "v"
+
+
+def test_root_span_starts_a_new_trace():
+    tracer, exporter = memory_tracer()
+    with span("outer", tracer=tracer), span("inner", root=True, tracer=tracer):
+        pass
+    inner, outer = exporter.get_finished_spans()
+    assert inner.parent is None and inner.context.trace_id != outer.context.trace_id
+
+
+def test_record_error_marks_a_span_without_the_raw_message():
+    tracer, exporter = memory_tracer()
+    with tracer.start_as_current_span("s") as current:
+        record_error(current, ValueError("token=abcdef0123456789secret"))
+    [finished] = exporter.get_finished_spans()
+    assert "abcdef0123456789secret" not in finished.events[0].attributes["exception.message"]
+
+
+def test_configure_logging_writes_redacted_json_to_stderr(capsys):
+    root = logging.getLogger()
+    saved_handlers, saved_level = root.handlers[:], root.level
+    try:
+        configure_logging("INFO")
+        logging.getLogger("sherlog.anything").warning("dsn postgres://u:hunter22@db/x")
+        [line] = capsys.readouterr().err.splitlines()
+    finally:
+        root.handlers, root.level = saved_handlers, saved_level
+    entry = json.loads(line)
+    assert entry["level"] == "WARNING" and "hunter22" not in entry["message"]

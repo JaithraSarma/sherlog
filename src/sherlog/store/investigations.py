@@ -7,7 +7,7 @@ from typing import Any, Literal
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
-from sherlog.store.db import Pool
+from sherlog.store.db import Pool, connection
 
 State = Literal["ready", "running", "done", "dead"]
 
@@ -58,7 +58,7 @@ class ToolStep(BaseModel):
 
 async def list_investigations(pool: Pool, limit: int) -> list[InvestigationSummary]:
     """The newest `limit` investigations."""
-    async with pool.connection() as conn:
+    async with connection(pool) as conn:
         cur = await conn.execute(
             """
             SELECT id, dedup_key, state, attempts, refires,
@@ -71,7 +71,7 @@ async def list_investigations(pool: Pool, limit: int) -> list[InvestigationSumma
 
 
 async def get_investigation(pool: Pool, investigation_id: uuid.UUID) -> Investigation | None:
-    async with pool.connection() as conn:
+    async with connection(pool) as conn:
         cur = await conn.execute(
             f"SELECT {', '.join(Investigation.model_fields)} FROM investigations WHERE id = %s",  # noqa: S608  # field names, not input
             (investigation_id,),
@@ -83,7 +83,7 @@ async def get_investigation(pool: Pool, investigation_id: uuid.UUID) -> Investig
 async def tool_steps(pool: Pool, investigation_id: uuid.UUID) -> list[ToolStep]:
     """Every recorded tool call of the investigation, in attempt and step order. Responses were redacted by
     the gateway before they were recorded."""
-    async with pool.connection() as conn:
+    async with connection(pool) as conn:
         cur = await conn.execute(
             """
             SELECT attempt, step, tool, args, response, is_error, duration_ms, truncated, created_at
@@ -99,7 +99,7 @@ async def record_feedback(
 ) -> bool:
     """Store one person's vote on a verdict (a later vote replaces theirs) and audit it. False when the
     investigation does not exist."""
-    async with pool.connection() as conn, conn.transaction():
+    async with connection(pool) as conn, conn.transaction():
         cur = await conn.execute(
             """
             INSERT INTO feedback (investigation_id, slack_user_hash, verdict_correct)
@@ -124,5 +124,5 @@ async def record_feedback(
 
 async def ping(pool: Pool, wait_s: float | None = None) -> None:
     """Round-trip to the database; raises a `psycopg.Error` if no connection is free within `wait_s`."""
-    async with pool.connection(timeout=wait_s) as conn:
+    async with connection(pool, wait_s) as conn:
         await conn.execute("SELECT 1")

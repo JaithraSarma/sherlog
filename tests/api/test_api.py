@@ -4,16 +4,16 @@ import json
 import time
 import urllib.parse
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
 import respx
-from pydantic import SecretStr
 
 from sherlog.api.app import MAX_BODY_BYTES, create_app
 from sherlog.config import Settings
-from sherlog.integrations.slack import FEEDBACK_CORRECT, FEEDBACK_WRONG, POST_MESSAGE_URL, SlackClient
+from sherlog.integrations.alertmanager import dedup_key, stored_alert
+from sherlog.integrations.slack import FEEDBACK_CORRECT, FEEDBACK_WRONG, POST_MESSAGE_URL
 from sherlog.store.queue import Completion, Queue
 from sherlog.store.recorder_pg import PgRecorder
 from sherlog.tools.recorder import ToolCallRecord
@@ -127,6 +127,46 @@ async def test_webhook_body_cap_with_content_length(pg_pool):
     assert response.json() == {"error": "payload too large"}
 
 
+async def test_a_body_of_exactly_the_cap_is_read(pg_pool):
+    exact = b"x" * MAX_BODY_BYTES
+    async with client(create_app(settings(), pool=pg_pool)) as c:
+        response = await c.post("/v1/alertmanager", content=exact, headers=AM_AUTH)
+    # Read in full and parsed (and refused as JSON), not cut off as too large.
+    assert response.status_code == 422
+
+
+async def test_a_declared_length_over_the_cap_is_refused_before_reading(pg_pool):
+    app = create_app(settings(), pool=pg_pool)
+    sent: list[dict] = []
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "https",
+        "path": "/v1/alertmanager",
+        "raw_path": b"/v1/alertmanager",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"host", b"sherlog.test"),
+            (b"authorization", f"Bearer {AM_TOKEN}".encode()),
+            (b"content-length", str(2 * MAX_BODY_BYTES).encode()),
+        ],
+        "client": ("127.0.0.1", 1234),
+        "server": ("sherlog.test", 443),
+    }
+
+    async def receive():
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    await app(scope, receive, send)
+    assert sent[0]["status"] == 413
+
+
 async def test_webhook_body_cap_when_streamed_without_length(pg_pool):
     async def chunks():
         for _ in range(17):
@@ -158,7 +198,7 @@ async def test_webhook_rate_limit_per_client(pg_pool):
     assert codes == [202, 202, 429]
 
 
-async def test_global_rate_limit_spans_endpoints(pg_pool):
+async def test_global_rate_limit_counts_authenticated_requests_across_endpoints(pg_pool):
     app = create_app(settings(), pool=pg_pool, global_limit="3/minute")
     async with client(app) as c:
         await c.post("/v1/alertmanager", json=webhook(am_alert()), headers=AM_AUTH)
@@ -169,11 +209,45 @@ async def test_global_rate_limit_spans_endpoints(pg_pool):
     assert limited.json() == {"error": "rate limited"}
 
 
+async def test_unauthenticated_traffic_cannot_use_up_the_global_limit(pg_pool):
+    # Reproduces the review finding: unauthenticated reads used to spend the shared budget, so Alertmanager's
+    # next webhook got a 429.
+    app = create_app(settings(), pool=pg_pool, global_limit="3/minute")
+    async with client(app) as c:
+        for _ in range(5):
+            assert (await c.get("/v1/investigations")).status_code == 401
+        webhook_response = await c.post("/v1/alertmanager", json=webhook(am_alert()), headers=AM_AUTH)
+    assert webhook_response.status_code == 202
+
+
+@pytest.mark.parametrize("path", ["/healthz", "/readyz", "/metrics", "/v1/investigations"])
+async def test_every_route_has_a_per_client_limit(pg_pool, path):
+    app = create_app(settings(), pool=pg_pool, client_limit="2/minute")
+    async with client(app) as c:
+        codes = [(await c.get(path, headers=READ_AUTH)).status_code for _ in range(3)]
+    assert codes[-1] == 429
+
+
+async def test_slowapi_never_reads_a_dotenv_file(pg_pool, tmp_path, monkeypatch):
+    # A .env in the working directory must not configure (or even be opened by) the rate limiter.
+    (tmp_path / ".env").write_text("RATELIMIT_ENABLED=false\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    app = create_app(settings(), pool=pg_pool, webhook_limit="1/minute")
+    assert app.state.limiter.app_config.file_values == {}
+    async with client(app) as c:
+        codes = [
+            (await c.post("/v1/alertmanager", json=webhook(am_alert()), headers=AM_AUTH)).status_code
+            for _ in range(2)
+        ]
+    assert codes == [202, 429]
+
+
 @respx.mock
-async def test_refire_is_noted_in_the_verdict_thread(pg_pool):
+async def test_a_refire_is_left_to_the_outbox_and_makes_no_slack_call(pg_pool):
     route = respx.post(POST_MESSAGE_URL).respond(json={"ok": True, "ts": "1700000000.000200"})
     queue = Queue(pg_pool, coalesce_window_s=600)
-    await queue.enqueue_or_coalesce(_alert_model())
+    first = _alert_model()
+    await queue.enqueue_or_coalesce(dedup_key(first), stored_alert(first))
     job = await queue.claim("w")
     done = Completion(
         verdict=None,
@@ -184,39 +258,15 @@ async def test_refire_is_noted_in_the_verdict_thread(pg_pool):
         tool_calls=0,
     )
     await queue.complete(job.id, job.lease_id, done)
-    await queue.record_slack(job.id, ts="1700000000.000100", error=None)
-    slack = SlackClient(SecretStr("xoxb-test"), "#sre", httpx.AsyncClient())
+    later = am_alert() | {"startsAt": (datetime.now(UTC) + timedelta(seconds=5)).isoformat()}
 
-    async with client(create_app(settings(), pool=pg_pool, slack=slack)) as c:
-        response = await c.post("/v1/alertmanager", json=webhook(am_alert()), headers=AM_AUTH)
+    async with client(create_app(settings(), pool=pg_pool)) as c:
+        response = await c.post("/v1/alertmanager", json=webhook(later), headers=AM_AUTH)
 
     assert response.json()["investigations"] == [{"id": str(job.id), "outcome": "refire"}]
-    sent = json.loads(route.calls.last.request.content)
-    assert sent["thread_ts"] == "1700000000.000100" and "fired again" in sent["text"]
-
-
-@respx.mock
-async def test_refire_note_failure_is_recorded(pg_pool):
-    respx.post(POST_MESSAGE_URL).respond(json={"ok": False, "error": "is_archived"})
-    queue = Queue(pg_pool, coalesce_window_s=600)
-    await queue.enqueue_or_coalesce(_alert_model())
-    job = await queue.claim("w")
-    done = Completion(
-        verdict=None,
-        ledger={"next_id": 1, "findings": []},
-        stopped_by="t",
-        provider=None,
-        tokens=0,
-        tool_calls=0,
-    )
-    await queue.complete(job.id, job.lease_id, done)
-    await queue.record_slack(job.id, ts="1700000000.000100", error=None)
-    slack = SlackClient(SecretStr("xoxb-test"), "#sre", httpx.AsyncClient())
-    async with client(create_app(settings(), pool=pg_pool, slack=slack)) as c:
-        response = await c.post("/v1/alertmanager", json=webhook(am_alert()), headers=AM_AUTH)
-    assert response.status_code == 202
-    [row] = await fetch(pg_pool, "SELECT slack_error, slack_ts FROM investigations")
-    assert "is_archived" in row["slack_error"] and row["slack_ts"] == "1700000000.000100"
+    assert route.call_count == 0
+    [row] = await fetch(pg_pool, "SELECT refire_pending FROM investigations")
+    assert row["refire_pending"] is True
 
 
 def _alert_model():
@@ -251,7 +301,8 @@ def block_action(action_id: str, value: str, user="U012ABCDEF") -> dict:
 
 
 async def new_investigation(pg_pool) -> uuid.UUID:
-    return (await Queue(pg_pool, coalesce_window_s=600).enqueue_or_coalesce(_alert_model())).id
+    a = _alert_model()
+    return (await Queue(pg_pool, coalesce_window_s=600).enqueue_or_coalesce(dedup_key(a), stored_alert(a))).id
 
 
 async def test_feedback_buttons_store_a_salted_user_hash_and_audit(pg_pool):

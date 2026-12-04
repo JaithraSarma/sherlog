@@ -3,14 +3,19 @@
 import asyncio
 import selectors
 import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from importlib.resources import files
 from typing import Any
 
+import psycopg
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 from sherlog.config import Settings
+from sherlog.context.redact import redact
+from sherlog.errors import DatabaseUnavailable
 
 Pool = AsyncConnectionPool[AsyncConnection[dict[str, Any]]]
 
@@ -51,6 +56,20 @@ async def open_pool(dsn: str, *, min_size: int = 1, max_size: int = 4, options: 
     return pool
 
 
+@asynccontextmanager
+async def connection(
+    pool: Pool, wait_s: float | None = None
+) -> AsyncIterator[AsyncConnection[dict[str, Any]]]:
+    """A pooled connection. Losing the database (no connection within `wait_s`, a closed pool, a dropped
+    connection mid-query) raises `DatabaseUnavailable`, which callers treat as transient; every other
+    database error (constraint violations, bad SQL) propagates as it is, because retrying cannot fix it."""
+    try:
+        async with pool.connection(timeout=wait_s) as conn:
+            yield conn
+    except (psycopg.OperationalError, psycopg.InterfaceError) as e:
+        raise DatabaseUnavailable(f"database unavailable: {type(e).__name__}: {redact(str(e))}") from None
+
+
 def migration_files() -> list[tuple[str, str]]:
     """(version, sql) for every bundled migration, in the order they apply."""
     directory = files("sherlog.store") / "migrations"
@@ -65,7 +84,7 @@ async def migrate(pool: Pool) -> list[str]:
     failed migration leaves the schema exactly as it was.
     """
     applied_now: list[str] = []
-    async with pool.connection() as conn, conn.transaction():
+    async with connection(pool) as conn, conn.transaction():
         await conn.execute("SELECT pg_advisory_xact_lock(%s)", (_MIGRATION_LOCK,))
         await conn.execute(
             "CREATE TABLE IF NOT EXISTS schema_migrations ("

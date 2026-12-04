@@ -15,13 +15,16 @@ from sherlog.integrations.slack import (
     FEEDBACK_CORRECT,
     FEEDBACK_WRONG,
     POST_MESSAGE_URL,
+    SECTION_MAX,
+    TEXT_MAX,
     SlackClient,
     SlackError,
+    cap_escaped,
     format_verdict,
     refire_text,
     summary_text,
 )
-from sherlog.store.investigations import Investigation
+from sherlog.store.queue import Notification
 
 INV_ID = uuid.UUID("0b5c7f9e-1111-2222-3333-444455556666")
 UI = "https://sherlog.example.com"
@@ -51,26 +54,17 @@ VERDICT = {
 }
 
 
-def investigation(verdict=VERDICT, alerts=None, stopped_by="baseline") -> Investigation:
-    return Investigation(
+def investigation(verdict=VERDICT, alerts=None, stopped_by="baseline", state="done", last_error=None):
+    return Notification(
         id=INV_ID,
-        dedup_key="shop|cart",
+        kind="message",
+        state=state,
         alerts=alerts if alerts is not None else [alert_json()],
-        state="done",
-        attempts=1,
-        max_attempts=3,
-        last_error=None,
         verdict=verdict,
-        ledger={"next_id": 2, "findings": []},
         stopped_by=stopped_by,
-        provider=None,
-        tokens=0,
-        tool_calls=1,
+        last_error=last_error,
         refires=0,
-        slack_error=None,
-        created_at=NOW,
-        updated_at=NOW,
-        finished_at=NOW,
+        slack_ts=None,
     )
 
 
@@ -133,9 +127,23 @@ MENTION_OR_LINK = re.compile(
 
 @pytest.mark.parametrize("line", INJECTIONS, ids=lambda v: repr(v)[:40])
 def test_injection_corpus_leaves_no_links_images_or_mentions(line):
-    hostile_verdict = VERDICT | {"summary": line, "recommendation": line, "falsifier": line}
+    hostile_verdict = VERDICT | {
+        "summary": line,
+        "recommendation": line,
+        "falsifier": line,
+        "primary_category": line,
+        "culprit": line,
+    }
     hostile_alert = alert_json(alertname=line, namespace=line) | {"annotations": {"summary": line}}
-    blocks = format_verdict(investigation(verdict=hostile_verdict, alerts=[hostile_alert]), ui_base_url=UI)
+    blocks = format_verdict(
+        investigation(verdict=hostile_verdict, alerts=[hostile_alert], stopped_by=line), ui_base_url=UI
+    )
+    blocks += format_verdict(
+        investigation(verdict=None, alerts=[hostile_alert], stopped_by=line), ui_base_url=UI
+    )
+    blocks += format_verdict(
+        investigation(verdict=None, alerts=[hostile_alert], state="dead", last_error=line), ui_base_url=UI
+    )
     for text in texts(blocks):
         own_link = f"<{UI}/i/{INV_ID}|Open in Sherlog>"
         rest = text.replace(own_link, "")
@@ -209,3 +217,49 @@ def test_client_from_settings_needs_token_and_channel():
         Settings(_env_file=None, slack_bot_token="xoxb-1", slack_channel="#c"), http
     )
     assert made is not None and made.channel == "#c"
+
+
+def test_dead_job_message_says_why_without_feedback_buttons():
+    dead = investigation(verdict=None, state="dead", last_error="FrameworkError: provider down")
+    blocks = format_verdict(dead, ui_base_url=None)
+    joined = "\n".join(texts(blocks))
+    assert "could not investigate" in joined and "provider down" in joined
+    assert not [b for b in blocks if b["type"] == "actions"]
+    assert summary_text(dead) == "Sherlog: could not investigate KubePodCrashLooping in shop/cart"
+
+
+def test_escaping_cannot_push_a_message_past_slacks_limits():
+    ampersands = "&" * 600
+    huge = VERDICT | {"summary": "&" * 5000, "recommendation": "<" * 5000, "falsifier": "&" * 5000}
+    subject = investigation(verdict=huge, alerts=[alert_json(alertname=ampersands, namespace=ampersands)])
+    for block in format_verdict(subject, ui_base_url=UI):
+        if "text" in block:
+            text = block["text"]["text"]
+            assert len(text) <= SECTION_MAX
+            # A cut never leaves half an entity behind.
+            assert not text.rstrip("…").endswith(("&", "&a", "&am", "&amp", "&l", "&lt"))
+    summary = summary_text(subject)
+    assert len(summary) <= TEXT_MAX
+
+
+@pytest.mark.parametrize(
+    ("text", "limit", "expected"),
+    [("short", 10, "short"), ("abcdefghij&amp;", 12, "abcdefghij…"), ("ab&amp;cdefgh", 10, "ab&amp;cd…")],
+)
+def test_cap_escaped(text, limit, expected):
+    assert cap_escaped(text, limit) == expected
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("response", "message"),
+    [
+        (httpx.Response(200, text="<html>gateway</html>"), "not JSON"),
+        (httpx.Response(200, json={"ok": True}), "no message ts"),
+        (httpx.Response(200, json=["ok"]), "unexpected response"),
+    ],
+)
+async def test_malformed_slack_responses_are_slack_errors(response, message):
+    respx.post(POST_MESSAGE_URL).mock(return_value=response)
+    with pytest.raises(SlackError, match=message):
+        await client().post([], "x")

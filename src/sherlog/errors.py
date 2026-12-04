@@ -6,5 +6,10 @@ class FrameworkError(Exception):
     """
 
 
+class DatabaseUnavailable(FrameworkError):
+    """Postgres could not be reached or dropped the connection: transient, so the worker backs off and retries
+    instead of crashing."""
+
+
 class ToolError(Exception):
     """Expected tool failure; the gateway turns it into an `is_error` result the model can see."""

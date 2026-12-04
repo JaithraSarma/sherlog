@@ -6,9 +6,10 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from sherlog.config import ModelLimits, Settings
+from sherlog.errors import DatabaseUnavailable
 from sherlog.maintain import Deleted, run_maintenance
 from sherlog.store.budget_pg import PgDailyBudget
-from sherlog.store.db import database_url, migrate, migration_files
+from sherlog.store.db import connection, database_url, migrate, migration_files, open_pool
 from sherlog.store.investigations import (
     get_investigation,
     list_investigations,
@@ -16,7 +17,7 @@ from sherlog.store.investigations import (
     record_feedback,
     tool_steps,
 )
-from sherlog.store.recorder_pg import PgRecorder
+from sherlog.store.recorder_pg import PgRecorder, next_step
 from sherlog.tools.recorder import ToolCallRecord
 
 pytestmark = pytest.mark.pg
@@ -59,7 +60,7 @@ def settings(**kw) -> Settings:
 async def test_migrate_is_idempotent_and_tracked(pg_pool):
     assert await migrate(pg_pool) == []
     versions = [row["version"] for row in await fetch(pg_pool, "SELECT version FROM schema_migrations")]
-    assert versions == [version for version, _ in migration_files()] == ["001_init"]
+    assert versions == [version for version, _ in migration_files()] == ["001_init", "002_outbox"]
 
 
 async def test_dedup_index_allows_one_live_job_per_key(pg_pool):
@@ -145,6 +146,30 @@ async def test_ping(pg_pool):
     await ping(pg_pool)
 
 
+async def test_losing_the_database_is_database_unavailable(pg_url):
+    pool = await open_pool(pg_url)
+    await pool.close()
+    with pytest.raises(DatabaseUnavailable, match="database unavailable: PoolClosed"):
+        await ping(pool)
+    # Not every database error is transient: a bad statement still surfaces as itself.
+    live = await open_pool(pg_url)
+    try:
+        with pytest.raises(psycopg.errors.UndefinedTable):
+            async with connection(live) as conn:
+                await conn.execute("SELECT * FROM no_such_table_here")
+    finally:
+        await live.close()
+
+
+async def test_next_step_continues_across_attempts(pg_pool):
+    recorder = PgRecorder(pg_pool)
+    assert await next_step(pg_pool, "inv") == 1
+    await recorder.record(record("inv", 1))
+    await recorder.record(record("inv", 2))
+    await recorder.record(record("inv", 3, attempt=2))
+    assert await next_step(pg_pool, "inv") == 4
+
+
 async def test_maintenance_deletes_only_expired_rows_and_audits(pg_pool):
     keep_done = await new_investigation(pg_pool, state="done", finished_at=datetime.now(UTC))
     old_done = await new_investigation(pg_pool, state="done")
@@ -157,6 +182,8 @@ async def test_maintenance_deletes_only_expired_rows_and_audits(pg_pool):
     await new_investigation(pg_pool, state="ready")
     recorder = PgRecorder(pg_pool)
     await recorder.record(record("a", 1))
+    # The evidence of a dead investigation outlives retention, like the investigation itself.
+    await recorder.record(record(str(old_dead), 1))
     await fetch(pg_pool, "UPDATE tool_calls SET created_at = now() - interval '15 days' RETURNING step")
     await recorder.record(record("b", 1).model_copy(update={"created_at": datetime.now(UTC)}))
     budget = PgDailyBudget(pg_pool, settings())
@@ -171,6 +198,10 @@ async def test_maintenance_deletes_only_expired_rows_and_audits(pg_pool):
     assert deleted == Deleted(tool_calls=1, llm_calls=1, investigations=1)
     remaining = {row["id"] for row in await fetch(pg_pool, "SELECT id FROM investigations")}
     assert old_done not in remaining and {keep_done, old_dead} <= remaining
+    kept_steps = {
+        row["investigation_id"] for row in await fetch(pg_pool, "SELECT investigation_id FROM tool_calls")
+    }
+    assert kept_steps == {"b", str(old_dead)}
     [audit] = await fetch(pg_pool, "SELECT actor, action, details FROM audit_log")
     assert audit["action"] == "retention"
     assert audit["details"] == {"retention_days": 14, "tool_calls": 1, "llm_calls": 1, "investigations": 1}
