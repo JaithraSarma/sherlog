@@ -270,3 +270,830 @@ fixtures:
           new_revision: 1.0
         eligible: true
         eligibility: fault only on the new revision
+  # Follow-up calls a real cluster would answer, added so replays do not report natural questions as
+  # missing data: the workload described by kind, each pod by name, its dependency graph (Online
+  # Boutique's *_ADDR env vars), and every prom_query template at 15m and 1h. prom_query responses come
+  # from the real handler over synthetic series modelled on this incident; there is no Istio, so the
+  # HTTP templates report no data with the real reason.
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Deployment
+      name: frontend
+    response:
+      namespace: boutique
+      kind: Deployment
+      name: frontend
+      replicas:
+        desired: 1
+        ready: 1
+        updated: 1
+        available: 1
+      revision: '2'
+      pod_template_hash: 7d9f8c6b5d
+      conditions:
+      - type: Available
+        status: 'True'
+        reason: MinimumReplicasAvailable
+        message: Deployment has minimum availability.
+      - type: Progressing
+        status: 'False'
+        reason: ProgressDeadlineExceeded
+        message: ReplicaSet "frontend-7d9f8c6b5d" has timed out progressing.
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.22
+        requests:
+          cpu: 100m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: http
+            path: /_healthz
+            port: '8080'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: http
+            path: /_healthz
+            port: '8080'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - PORT
+        - PRODUCT_CATALOG_SERVICE_ADDR
+        - CURRENCY_SERVICE_ADDR
+        - CART_SERVICE_ADDR
+        - RECOMMENDATION_SERVICE_ADDR
+        - SHIPPING_SERVICE_ADDR
+        - CHECKOUT_SERVICE_ADDR
+        - AD_SERVICE_ADDR
+        - SHOPPING_ASSISTANT_SERVICE_ADDR
+        - ENABLE_PROFILER
+        env_from: []
+      pods_total: 2
+      truncated: false
+      pods:
+      - name: frontend-7d9f8c6b5d-m4ntp
+        phase: Pending
+        revision_hash: 7d9f8c6b5d
+        node: kind-worker
+        ready: false
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: false
+          restarts: 0
+          waiting_reason: ImagePullBackOff
+          waiting_message: Back-off pulling image "us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.22"
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+      - name: frontend-5c8d6f9b47-x2kqz
+        phase: Running
+        revision_hash: 5c8d6f9b47
+        node: kind-worker2
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Pod
+      name: frontend-7d9f8c6b5d-m4ntp
+    response:
+      namespace: boutique
+      kind: Pod
+      name: frontend-7d9f8c6b5d-m4ntp
+      replicas: null
+      revision: null
+      pod_template_hash: 7d9f8c6b5d
+      conditions:
+      - type: Initialized
+        status: 'True'
+        reason: null
+        message: ''
+      - type: Ready
+        status: 'False'
+        reason: ContainersNotReady
+        message: 'containers with unready status: [server]'
+      - type: ContainersReady
+        status: 'False'
+        reason: ContainersNotReady
+        message: 'containers with unready status: [server]'
+      - type: PodScheduled
+        status: 'True'
+        reason: null
+        message: ''
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.22
+        requests:
+          cpu: 100m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: http
+            path: /_healthz
+            port: '8080'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: http
+            path: /_healthz
+            port: '8080'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - PORT
+        - PRODUCT_CATALOG_SERVICE_ADDR
+        - CURRENCY_SERVICE_ADDR
+        - CART_SERVICE_ADDR
+        - RECOMMENDATION_SERVICE_ADDR
+        - SHIPPING_SERVICE_ADDR
+        - CHECKOUT_SERVICE_ADDR
+        - AD_SERVICE_ADDR
+        - SHOPPING_ASSISTANT_SERVICE_ADDR
+        - ENABLE_PROFILER
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: frontend-7d9f8c6b5d-m4ntp
+        phase: Pending
+        revision_hash: 7d9f8c6b5d
+        node: kind-worker
+        ready: false
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: false
+          restarts: 0
+          waiting_reason: ImagePullBackOff
+          waiting_message: Back-off pulling image "us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.22"
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Pod
+      name: frontend-5c8d6f9b47-x2kqz
+    response:
+      namespace: boutique
+      kind: Pod
+      name: frontend-5c8d6f9b47-x2kqz
+      replicas: null
+      revision: null
+      pod_template_hash: 5c8d6f9b47
+      conditions:
+      - type: Initialized
+        status: 'True'
+        reason: null
+        message: ''
+      - type: Ready
+        status: 'True'
+        reason: null
+        message: ''
+      - type: ContainersReady
+        status: 'True'
+        reason: null
+        message: ''
+      - type: PodScheduled
+        status: 'True'
+        reason: null
+        message: ''
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.2
+        requests:
+          cpu: 100m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: http
+            path: /_healthz
+            port: '8080'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: http
+            path: /_healthz
+            port: '8080'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - PORT
+        - PRODUCT_CATALOG_SERVICE_ADDR
+        - CURRENCY_SERVICE_ADDR
+        - CART_SERVICE_ADDR
+        - RECOMMENDATION_SERVICE_ADDR
+        - SHIPPING_SERVICE_ADDR
+        - CHECKOUT_SERVICE_ADDR
+        - AD_SERVICE_ADDR
+        - SHOPPING_ASSISTANT_SERVICE_ADDR
+        - ENABLE_PROFILER
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: frontend-5c8d6f9b47-x2kqz
+        phase: Running
+        revision_hash: 5c8d6f9b47
+        node: kind-worker2
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: dependency_graph
+    args:
+      namespace: boutique
+      workload: frontend
+    response:
+      namespace: boutique
+      workload: frontend
+      kind: Deployment
+      upstream:
+      - resource: deployment/adservice
+        via: env
+      - resource: deployment/cartservice
+        via: env
+      - resource: deployment/checkoutservice
+        via: env
+      - resource: deployment/currencyservice
+        via: env
+      - resource: deployment/productcatalogservice
+        via: env
+      - resource: deployment/recommendationservice
+        via: env
+      - resource: deployment/shippingservice
+        via: env
+      - resource: service/adservice
+        via: env
+      - resource: service/cartservice
+        via: env
+      - resource: service/checkoutservice
+        via: env
+      - resource: service/currencyservice
+        via: env
+      - resource: service/productcatalogservice
+        via: env
+      - resource: service/recommendationservice
+        via: env
+      - resource: service/shippingservice
+        via: env
+      downstream:
+      - resource: deployment/loadgenerator
+        via: env
+      - resource: service/frontend
+        via: selector
+      - resource: service/frontend-external
+        via: selector
+  - tool: prom_query
+    args:
+      template: restarts
+      namespace: boutique
+      workload: frontend
+      window: 15m
+    response:
+      template: restarts
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: count
+      query: sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace="boutique", pod=~"(?:frontend-5c8d6f9b47-|frontend-7d9f8c6b5d-)[bcdfghjklmnpqrstvwxz2456789]{5}"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 2
+      truncated: false
+      series:
+      - labels:
+          pod: frontend-5c8d6f9b47-x2kqz
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 31
+      - labels:
+          pod: frontend-7d9f8c6b5d-m4ntp
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: restarts
+      namespace: boutique
+      workload: frontend
+      window: 1h
+    response:
+      template: restarts
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: count
+      query: sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace="boutique", pod=~"(?:frontend-5c8d6f9b47-|frontend-7d9f8c6b5d-)[bcdfghjklmnpqrstvwxz2456789]{5}"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 2
+      truncated: false
+      series:
+      - labels:
+          pod: frontend-5c8d6f9b47-x2kqz
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 61
+      - labels:
+          pod: frontend-7d9f8c6b5d-m4ntp
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 21
+  - tool: prom_query
+    args:
+      template: oom_kills
+      namespace: boutique
+      workload: frontend
+      window: 15m
+    response:
+      template: oom_kills
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: count
+      query: sum by (pod, container) (kube_pod_container_status_last_terminated_reason{namespace="boutique", pod=~"(?:frontend-5c8d6f9b47-|frontend-7d9f8c6b5d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        reason="OOMKilled"})
+      no_data: true
+      no_data_reason: no series matched; needs kube-state-metrics series for the workload's pods, and a container
+        whose last termination was OOMKilled
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: oom_kills
+      namespace: boutique
+      workload: frontend
+      window: 1h
+    response:
+      template: oom_kills
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: count
+      query: sum by (pod, container) (kube_pod_container_status_last_terminated_reason{namespace="boutique", pod=~"(?:frontend-5c8d6f9b47-|frontend-7d9f8c6b5d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        reason="OOMKilled"})
+      no_data: true
+      no_data_reason: no series matched; needs kube-state-metrics series for the workload's pods, and a container
+        whose last termination was OOMKilled
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: frontend
+      window: 15m
+    response:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (container_memory_working_set_bytes{namespace="boutique", pod=~"(?:frontend-5c8d6f9b47-|frontend-7d9f8c6b5d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:frontend-5c8d6f9b47-|frontend-7d9f8c6b5d-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="memory"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: frontend-5c8d6f9b47-x2kqz
+          container: server
+        min: 0.31
+        max: 0.35
+        last: 0.33
+        mean: 0.334077
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: frontend
+      window: 1h
+    response:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (container_memory_working_set_bytes{namespace="boutique", pod=~"(?:frontend-5c8d6f9b47-|frontend-7d9f8c6b5d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:frontend-5c8d6f9b47-|frontend-7d9f8c6b5d-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="memory"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: frontend-5c8d6f9b47-x2kqz
+          container: server
+        min: 0.31
+        max: 0.35
+        last: 0.33
+        mean: 0.33
+        trend: flat
+        points: 61
+  - tool: prom_query
+    args:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: frontend
+      window: 15m
+    response:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_usage_seconds_total{namespace="boutique", pod=~"(?:frontend-5c8d6f9b47-|frontend-7d9f8c6b5d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:frontend-5c8d6f9b47-|frontend-7d9f8c6b5d-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="cpu"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: frontend-5c8d6f9b47-x2kqz
+          container: server
+        min: 0.1202
+        max: 0.1798
+        last: 0.15
+        mean: 0.15
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: frontend
+      window: 1h
+    response:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_usage_seconds_total{namespace="boutique", pod=~"(?:frontend-5c8d6f9b47-|frontend-7d9f8c6b5d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:frontend-5c8d6f9b47-|frontend-7d9f8c6b5d-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="cpu"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: frontend-5c8d6f9b47-x2kqz
+          container: server
+        min: 0.1202
+        max: 0.1798
+        last: 0.15
+        mean: 0.15
+        trend: flat
+        points: 61
+  - tool: prom_query
+    args:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: frontend
+      window: 15m
+    response:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_cfs_throttled_periods_total{namespace="boutique", pod=~"(?:frontend-5c8d6f9b47-|frontend-7d9f8c6b5d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (rate(container_cpu_cfs_periods_total{namespace="boutique",
+        pod=~"(?:frontend-5c8d6f9b47-|frontend-7d9f8c6b5d-)[bcdfghjklmnpqrstvwxz2456789]{5}", container!="", container!="POD"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: frontend-5c8d6f9b47-x2kqz
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.001613
+        trend: falling
+        points: 31
+  - tool: prom_query
+    args:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: frontend
+      window: 1h
+    response:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_cfs_throttled_periods_total{namespace="boutique", pod=~"(?:frontend-5c8d6f9b47-|frontend-7d9f8c6b5d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (rate(container_cpu_cfs_periods_total{namespace="boutique",
+        pod=~"(?:frontend-5c8d6f9b47-|frontend-7d9f8c6b5d-)[bcdfghjklmnpqrstvwxz2456789]{5}", container!="", container!="POD"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: frontend-5c8d6f9b47-x2kqz
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.001475
+        trend: falling
+        points: 61
+  - tool: prom_query
+    args:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: frontend
+      window: 15m
+    response:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="frontend",
+        response_code=~"5.."}[5m]) or rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="frontend"}[5m]) * 0) / sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="frontend"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: frontend
+      window: 1h
+    response:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="frontend",
+        response_code=~"5.."}[5m]) or rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="frontend"}[5m]) * 0) / sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="frontend"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_p99_latency
+      namespace: boutique
+      workload: frontend
+      window: 15m
+    response:
+      template: http_p99_latency
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ms
+      query: histogram_quantile(0.99, sum by (le) (rate(istio_request_duration_milliseconds_bucket{reporter="destination",
+        destination_workload_namespace="boutique", destination_workload="frontend"}[5m])))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_p99_latency
+      namespace: boutique
+      workload: frontend
+      window: 1h
+    response:
+      template: http_p99_latency
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ms
+      query: histogram_quantile(0.99, sum by (le) (rate(istio_request_duration_milliseconds_bucket{reporter="destination",
+        destination_workload_namespace="boutique", destination_workload="frontend"}[5m])))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_request_rate
+      namespace: boutique
+      workload: frontend
+      window: 15m
+    response:
+      template: http_request_rate
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: per_s
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="frontend"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_request_rate
+      namespace: boutique
+      workload: frontend
+      window: 1h
+    response:
+      template: http_request_rate
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: per_s
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="frontend"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: frontend
+      window: 15m
+    response:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum(kube_pod_status_ready{namespace="boutique", pod=~"(?:frontend-5c8d6f9b47-|frontend-7d9f8c6b5d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"}) / count(kube_pod_status_ready{namespace="boutique", pod=~"(?:frontend-5c8d6f9b47-|frontend-7d9f8c6b5d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels: {}
+        min: 0.5
+        max: 0.5
+        last: 0.5
+        mean: 0.5
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: frontend
+      window: 1h
+    response:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum(kube_pod_status_ready{namespace="boutique", pod=~"(?:frontend-5c8d6f9b47-|frontend-7d9f8c6b5d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"}) / count(kube_pod_status_ready{namespace="boutique", pod=~"(?:frontend-5c8d6f9b47-|frontend-7d9f8c6b5d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels: {}
+        min: 0.5
+        max: 1.0
+        last: 0.5
+        mean: 0.827869
+        trend: falling
+        points: 61
