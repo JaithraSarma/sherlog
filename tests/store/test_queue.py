@@ -545,3 +545,70 @@ async def test_stats_count_live_and_dead_jobs_and_the_oldest_wait(pg_pool):
     stats = await q.stats()
     assert stats.depth == {"ready": 1, "running": 1, "dead": 0}
     assert 89 < stats.oldest_ready_age_s < 120
+
+
+@pg
+async def test_a_genuine_refire_resent_is_not_counted_twice(pg_pool):
+    q = make_queue(pg_pool)
+    await enqueue(q, alert(fingerprint="fp"))
+    await finish(q, slack_ts="1.1")
+    refire = alert(fingerprint="fp", starts_at=datetime.now(UTC) + timedelta(seconds=5))
+    first = await enqueue(q, refire)
+    note = await q.claim_notification()
+    await q.record_notification(note, ts="1.2", error=None)
+    again = await enqueue(q, refire)
+    assert (first.outcome, again.outcome) == (EnqueueOutcome.REFIRE, EnqueueOutcome.DUPLICATE)
+    [row] = await rows(pg_pool)
+    assert row["refires"] == 1 and len(row["alerts"]) == 2 and row["refire_pending"] is False
+
+
+@pg
+@pytest.mark.parametrize("existing", [False, True], ids=["no-job-yet", "live-job"])
+async def test_concurrent_identical_alerts_are_stored_once(pg_pool, existing):
+    # Alertmanager in HA sends the same alert from every replica at once.
+    q = make_queue(pg_pool)
+    if existing:
+        await enqueue(q, alert(fingerprint="other"))
+    for round_ in range(10):
+        await warm(pg_pool)
+        same = alert(fingerprint=f"fp{round_}")
+        results = await asyncio.gather(*(enqueue(q, same) for _ in range(8)), return_exceptions=True)
+        assert not [r for r in results if isinstance(r, BaseException)], results
+    [row] = await rows(pg_pool)
+    fingerprints = [a["fingerprint"] for a in row["alerts"]]
+    assert len(fingerprints) == len(set(fingerprints)) == 10 + existing
+    assert row["alerts_dropped"] == 0
+
+
+@pg
+async def test_claim_notification_skips_a_row_another_transaction_has_locked(pg_pool):
+    q = make_queue(pg_pool)
+    await enqueue(q, alert(namespace="a"))
+    first = await finish(q)
+    await enqueue(q, alert(namespace="b"))
+    second = await finish(q)
+    async with pg_pool.connection() as holder, holder.transaction():
+        await holder.execute("SELECT id FROM investigations WHERE id = %s FOR UPDATE", (first.id,))
+        with anyio.fail_after(2):
+            owed = await q.claim_notification()
+    assert owed.id == second.id
+
+
+@pg
+async def test_a_successful_post_resets_the_retry_budget_for_the_next_message(pg_pool):
+    q = make_queue(pg_pool)
+    await enqueue(q, alert())
+    await finish(q)
+    for _ in range(MAX_NOTIFY_ATTEMPTS - 1):
+        n = await q.claim_notification()
+        await q.record_notification(n, ts=None, error="timeout")
+        await execute(pg_pool, "UPDATE investigations SET notify_after = NULL")
+    n = await q.claim_notification()
+    await q.record_notification(n, ts="1.1", error=None)
+    # The verdict needed every retry but one; its re-fire note still gets a full budget.
+    await enqueue(q, alert(starts_at=datetime.now(UTC) + timedelta(seconds=5)))
+    for _ in range(2):
+        note = await q.claim_notification()
+        assert note is not None and note.kind == "refire"
+        await q.record_notification(note, ts=None, error="timeout")
+        await execute(pg_pool, "UPDATE investigations SET notify_after = NULL")

@@ -5,6 +5,12 @@ Ideas that came up while building and are deliberately out of scope for now.
 - **Hex-only secrets without a key.** `redact` keeps bare hex strings (40-hex, 64-hex) visible because commit SHAs
   and image digests are core evidence. A hex API token logged with no `token=`-style key in front of it therefore
   survives. Revisit only with a way to tell digests from tokens (e.g. known prefixes or surrounding context).
+- **Bounded retention for dead investigations.** `sherlog maintain` never deletes dead investigations or their
+  tool calls, because they are the evidence for why they died. On a 500 MB free-tier database that history grows
+  without limit. If it ever matters, delete them after a longer window, for example 2× `retention_days`.
+- **Breaker for the triage model too.** The worker's `may_start` gate checks only the reasoning model's daily
+  breaker. Once the investigator calls the triage model (Task 9 wires the breaker), the gate should also check
+  that model's TPD, because its quota is separate.
 
 ## Known redaction limits
 

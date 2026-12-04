@@ -33,8 +33,9 @@ NOTIFY_MAX_AGE_S = 86400
 class EnqueueOutcome(StrEnum):
     NEW = "new"
     COALESCED = "coalesced"
-    # Already recorded: the same alert (fingerprint and startsAt) on the live job, or on the finished job it
-    # started before (Alertmanager re-sends firing alerts every repeat_interval).
+    # Nothing new to investigate, so nothing stored: the same alert (fingerprint and startsAt) already on the
+    # live or recently finished job, or any alert for a finished job's key that started before the job
+    # finished (Alertmanager re-sends firing alerts every repeat_interval; that verdict covers such an alert).
     DUPLICATE = "duplicate"
     REFIRE = "refire"
 
@@ -140,7 +141,8 @@ class Queue:
             # A live job takes precedence: re-fires only attach to a finished job when nothing is in flight.
             cur = await conn.execute(
                 """
-                SELECT id, finished_at, %(starts_at)s::timestamptz > finished_at AS newer
+                SELECT id, finished_at, %(starts_at)s::timestamptz > finished_at AS newer,
+                       (%(probe)s::jsonb IS NOT NULL AND alerts @> %(probe)s::jsonb) AS stored
                   FROM investigations
                  WHERE dedup_key = %(key)s AND state = 'done'
                    AND finished_at > now() - make_interval(secs => %(window)s)
@@ -154,7 +156,7 @@ class Queue:
             )
             recent = await cur.fetchone()
             if recent is not None:
-                if not recent["newer"]:
+                if recent["stored"] or not recent["newer"]:
                     return Enqueued(recent["id"], EnqueueOutcome.DUPLICATE)
                 cur = await conn.execute(
                     """
@@ -174,17 +176,25 @@ class Queue:
                 assert refired is not None  # noqa: S101  # the row is locked by this transaction
                 return Enqueued(refired["id"], EnqueueOutcome.REFIRE, refired["refires"])
             # One statement, so two webhooks racing on the same key still end up with one job: the loser's
-            # insert turns into the append.
+            # insert turns into the append. The containment test is repeated here because the SELECT above can
+            # race (Alertmanager in HA posts the same alert from every replica at once); ON CONFLICT re-reads
+            # the locked row, so of two identical concurrent alerts only one is appended.
             cur = await conn.execute(
                 """
                 INSERT INTO investigations (dedup_key, alerts) VALUES (%(key)s, %(alerts)s)
                 ON CONFLICT (dedup_key) WHERE state IN ('ready', 'running')
                 DO UPDATE SET
-                    alerts = CASE WHEN jsonb_array_length(investigations.alerts) >= %(cap)s
+                    alerts = CASE WHEN %(probe)s::jsonb IS NOT NULL
+                                       AND investigations.alerts @> %(probe)s::jsonb
+                                  THEN investigations.alerts
+                                  WHEN jsonb_array_length(investigations.alerts) >= %(cap)s
                                   THEN investigations.alerts
                                   ELSE investigations.alerts || EXCLUDED.alerts END,
                     alerts_dropped = investigations.alerts_dropped
-                        + CASE WHEN jsonb_array_length(investigations.alerts) >= %(cap)s THEN 1 ELSE 0 END,
+                        + CASE WHEN %(probe)s::jsonb IS NOT NULL AND investigations.alerts @> %(probe)s::jsonb
+                               THEN 0
+                               WHEN jsonb_array_length(investigations.alerts) >= %(cap)s THEN 1
+                               ELSE 0 END,
                     updated_at = now()
                 RETURNING id, (xmax = 0) AS inserted
                 """,
@@ -391,7 +401,9 @@ class Queue:
             sql = """
                 UPDATE investigations
                    SET slack_ts = coalesce(slack_ts, %(ts)s), slack_error = NULL, notify_after = NULL,
-                       refire_pending = refires <> %(seen)s, updated_at = now()
+                       -- Each message gets its own retry budget: a verdict that needed retries must not
+                       -- starve the re-fire notes that follow it.
+                       notify_attempts = 0, refire_pending = refires <> %(seen)s, updated_at = now()
                  WHERE id = %(id)s
             """
         async with connection(self.pool) as conn:

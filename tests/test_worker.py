@@ -399,7 +399,9 @@ async def test_a_run_finishing_after_its_lease_was_reclaimed_writes_and_posts_no
 
     w = worker(pg_pool, run=overtaken, slack=slack())
     await enqueue(w)
+    lost_before, done_before = outcomes("lease_lost"), outcomes("done")
     assert await w.run_once()
+    assert outcomes("lease_lost") == lost_before + 1 and outcomes("done") == done_before
     taken = await row(pg_pool)
     assert taken["state"] == "running" and taken["lease_id"] == rival[0].lease_id
     assert taken["stopped_by"] is None and taken["verdict"] is None
@@ -533,3 +535,65 @@ async def test_completion_is_unchanged_by_the_outbox_when_slack_is_off(pg_pool):
     )
     await w.queue.complete(job.id, job.lease_id, done)
     assert not await w.notify_once()
+
+
+@respx.mock
+async def test_a_notification_that_cannot_be_formatted_is_recorded_not_raised(pg_pool):
+    route = respx.post(POST_MESSAGE_URL).respond(json={"ok": True, "ts": "1.1"})
+    w = worker(pg_pool, slack=slack())
+    await enqueue(w)
+    job = await w.queue.claim("x")
+    broken = Completion(
+        verdict={"primary_category": "memory-limit"},  # no confidence, summary, ...
+        ledger={"next_id": 1, "findings": []},
+        stopped_by="t",
+        provider=None,
+        tokens=0,
+        tool_calls=0,
+    )
+    await w.queue.complete(job.id, job.lease_id, broken)
+    assert await w.step()
+    failed = await row(pg_pool)
+    assert failed["notify_attempts"] == 1 and "KeyError" in failed["slack_error"]
+    assert failed["slack_ts"] is None and route.call_count == 0
+
+
+async def test_an_unparseable_stored_alert_fails_the_job_as_a_bug(pg_pool):
+    w = worker(pg_pool)
+    await enqueue(w)
+    hostile = """UPDATE investigations SET alerts = '[{"labels": "token=abcdef0123456789secret"}]'"""
+    await execute(pg_pool, hostile)
+    before = outcomes("bug")
+    assert await w.step()
+    failed = await row(pg_pool)
+    assert failed["state"] == "ready" and "ValidationError" in failed["last_error"]
+    assert "abcdef0123456789secret" not in failed["last_error"]
+    assert outcomes("bug") == before + 1
+
+
+async def test_a_failing_wall_clock_fallback_fails_the_job_as_a_bug(pg_pool, monkeypatch):
+    def broken_fallback(records):
+        raise RuntimeError("fallback blew up")
+
+    async def slow(ctx: RunContext) -> Outcome:
+        await anyio.sleep(30)
+        raise AssertionError("not reached")
+
+    monkeypatch.setattr("sherlog.worker.wall_clock_fallback", broken_fallback)
+    w = worker(pg_pool, run=slow, max_wall_clock_s=0.2)
+    await enqueue(w)
+    before = outcomes("bug")
+    assert await w.run_once()
+    failed = await row(pg_pool)
+    assert failed["state"] == "ready" and "fallback blew up" in failed["last_error"]
+    assert outcomes("bug") == before + 1
+
+
+async def test_an_outcome_that_cannot_be_stored_fails_the_job_as_a_bug(pg_pool):
+    async def malformed(ctx: RunContext) -> Outcome:
+        return Outcome(verdict=None, ledger="not a ledger", stopped_by="t", tool_calls=0)  # type: ignore[arg-type]
+
+    w = worker(pg_pool, run=malformed)
+    await enqueue(w)
+    assert await w.run_once()
+    assert "AttributeError" in (await row(pg_pool))["last_error"]

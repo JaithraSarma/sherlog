@@ -59,6 +59,7 @@ IDLE_S = 2.0
 SHUTDOWN_GRACE_S = 25.0
 MAX_DB_BACKOFF_S = 30.0
 STATS_INTERVAL_S = 15.0
+RELEASE_TIMEOUT_S = 3.0
 _TOOL_NAME = re.compile(r"[a-z][a-z0-9_]*")
 
 
@@ -142,6 +143,19 @@ def wall_clock_fallback(records: list[ToolCallRecord]) -> Outcome:
     if results:
         verdict = diagnose(results, ledger).model_copy(update={"source": "baseline_fallback"})
     return Outcome(verdict=verdict, ledger=ledger, stopped_by="wall_clock", tool_calls=len(records))
+
+
+def _completion(result: Outcome | None) -> Completion:
+    if result is None:
+        raise ValueError("the investigation returned no outcome")
+    return Completion(
+        verdict=None if result.verdict is None else result.verdict.model_dump(mode="json"),
+        ledger=result.ledger.to_dict(),
+        stopped_by=result.stopped_by,
+        provider=result.provider,
+        tokens=result.tokens,
+        tool_calls=result.tool_calls,
+    )
 
 
 class Worker:
@@ -228,7 +242,8 @@ class Worker:
                 log.info("investigation attempt %d ended: %s", job.attempts, outcome)
         except anyio.get_cancelled_exc_class():
             # Shutdown: hand the job back now rather than make the next worker wait out the lease.
-            with anyio.CancelScope(shield=True):
+            # Shielded so the cancellation does not abort it; bounded so a hung database cannot stall exit.
+            with anyio.move_on_after(RELEASE_TIMEOUT_S, shield=True):
                 await self._release(job)
             raise
         if outcome in ("done", "wall_clock"):
@@ -250,13 +265,20 @@ class Worker:
         if lease_lost:
             log.warning("lease lost; another worker owns the job now")
             return "lease_lost"
-        if timed_out:
-            log.warning(
-                "investigation exceeded the %g s wall clock; baseline over what was gathered",
-                self.max_wall_clock_s,
-            )
-            result = wall_clock_fallback(attempt_recorder.records)
-        elif error is not None:
+        completion: Completion | None = None
+        if error is None:
+            try:
+                if timed_out:
+                    log.warning(
+                        "investigation exceeded the %g s wall clock; baseline over what was gathered",
+                        self.max_wall_clock_s,
+                    )
+                    result = wall_clock_fallback(attempt_recorder.records)
+                completion = _completion(result)
+            except Exception as e:
+                # Same as a bug inside the run: fail this job, keep the worker.
+                error = e
+        if error is not None:
             record_error(root, error)
             state = await self.queue.fail(job.id, job.lease_id, f"{type(error).__name__}: {error}")
             if not isinstance(error, FrameworkError):
@@ -265,19 +287,8 @@ class Worker:
                 return "bug"
             log.warning("attempt failed (%s): %s", state or "lease lost", error)
             return "lease_lost" if state is None else ("dead" if state == "dead" else "retry")
-        assert result is not None  # noqa: S101  # _run_leased returns a result, an error, a timeout or a loss
-        completed = await self.queue.complete(
-            job.id,
-            job.lease_id,
-            Completion(
-                verdict=None if result.verdict is None else result.verdict.model_dump(mode="json"),
-                ledger=result.ledger.to_dict(),
-                stopped_by=result.stopped_by,
-                provider=result.provider,
-                tokens=result.tokens,
-                tool_calls=result.tool_calls,
-            ),
-        )
+        assert completion is not None  # noqa: S101  # set whenever there is no error
+        completed = await self.queue.complete(job.id, job.lease_id, completion)
         if not completed:
             log.warning("lease lost before completion; result discarded")
             return "lease_lost"
@@ -299,20 +310,24 @@ class Worker:
                 deadline = claimed_at + self.lease_s
                 while True:
                     await anyio.sleep(self.lease_s / 3)
+                    # Taken before the call: the database counts the new lease from when it ran the UPDATE,
+                    # which is no earlier than this.
+                    attempted = time.monotonic()
                     if not await self._renew(job, deadline):
                         lease_lost = True
                         tg.cancel_scope.cancel()
                         return
-                    deadline = time.monotonic() + self.lease_s
+                    deadline = attempted + self.lease_s
 
             async def save_checkpoint(data: dict[str, Any]) -> bool:
                 return await self.queue.checkpoint(job.id, job.lease_id, data)
 
             tg.start_soon(keep_lease)
-            alerts = [Alert.model_validate(a) for a in job.alerts]
-            ctx = RunContext(job=job, alerts=alerts, gateway=gateway, save_checkpoint=save_checkpoint)
             with anyio.move_on_after(self.max_wall_clock_s) as wall_clock:
                 try:
+                    # Parsed here so a malformed stored alert fails this job like any other bug in it.
+                    alerts = [Alert.model_validate(a) for a in job.alerts]
+                    ctx = RunContext(job=job, alerts=alerts, gateway=gateway, save_checkpoint=save_checkpoint)
                     result = await self.run(ctx)
                 except Exception as e:
                     # Returned for the caller to fail the job with; raised here, the task group would wrap it.
@@ -351,6 +366,13 @@ class Worker:
             except SlackError as e:
                 log.warning("could not post to Slack: %s", e)
                 await self.queue.record_notification(n, ts=None, error=str(e))
+                return True
+            except Exception as e:
+                # A row the message cannot be built from (a bug, or data that predates a format change):
+                # recorded like a failed post, so it backs off and is given up on rather than failing every
+                # loop iteration.
+                log.error("could not build the Slack message", exc_info=e)
+                await self.queue.record_notification(n, ts=None, error=f"{type(e).__name__}: {e}")
                 return True
             await self.queue.record_notification(n, ts=ts, error=None)
         return True
