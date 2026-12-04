@@ -125,6 +125,11 @@ class ToolGateway:
         # Per gateway, so one investigation never sees another's data. Values are redacted data and expiry.
         self._cache: dict[str, tuple[datetime, dict[str, Any]]] = {}
 
+    @property
+    def next_step(self) -> int:
+        """The step number the next call will take."""
+        return self._next_step
+
     async def call(self, name: str, raw_args: object) -> ToolResult:
         """Run tool `name` with model- or code-supplied `raw_args`."""
         # Taken before any await, so concurrent calls still get distinct, ordered steps.

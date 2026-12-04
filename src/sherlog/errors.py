@@ -33,6 +33,11 @@ class CassetteProviderMismatch(FrameworkError):
     would mix providers (constraint 9), so re-record or pin the recorded one."""
 
 
+class MixedProviderRun(FrameworkError):
+    """An LLM reply came from another provider or model than the investigation is pinned to: its result would
+    mix providers (constraint 9), so the run is void rather than scored."""
+
+
 class PromptTooLarge(Exception):
     """An assembled prompt exceeds `prompt_token_limit`. Sherlog builds every prompt, so this is a bug in the
     caller's context budgeting, not a provider failure; it is raised before anything is sent."""

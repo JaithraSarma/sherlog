@@ -133,6 +133,11 @@ class LLMSession:
             self._budget.spend("tokens", response.prompt_tokens + response.completion_tokens)
         return response
 
+    @property
+    def settings(self) -> Settings:
+        """The client's settings: prompt limit and completion caps for callers that budget their prompts."""
+        return self._client.settings
+
     def model_for(self, role: Role) -> str:
         """The pinned provider's model for `role`."""
         return self.provider.reasoning_model if role == "reasoning" else self.provider.triage_model

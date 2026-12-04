@@ -84,8 +84,10 @@ class FindingsLedger:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "FindingsLedger":
-        ledger = cls()
+    def from_dict(
+        cls, data: dict[str, Any], clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+    ) -> "FindingsLedger":
+        ledger = cls(clock)
         for raw in data["findings"]:
             finding = Finding.model_validate(raw)
             if finding.id in ledger._findings:

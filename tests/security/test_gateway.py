@@ -117,6 +117,7 @@ async def test_duration_comes_from_the_injected_clock():
 
 async def test_steps_are_monotonic_from_start_step_across_errors():
     gateway, recorder = make_gateway([make_tool(Handler())], start_step=7, attempt=2)
+    assert gateway.next_step == 7
     first = await gateway.call("echo", {"word": "a"})
     second = await gateway.call("nope", {})
     third = await gateway.call("echo", {"word": 3})
@@ -124,6 +125,7 @@ async def test_steps_are_monotonic_from_start_step_across_errors():
     assert [r.step for r in recorder.records] == [7, 8, 9]
     assert {r.attempt for r in recorder.records} == {2}
     assert third.ref == "tool_call://echo/9"
+    assert gateway.next_step == 10
 
 
 async def test_tool_outside_the_allowlist_is_an_error_result_and_never_runs():

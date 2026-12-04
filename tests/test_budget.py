@@ -97,6 +97,8 @@ def test_investigation_budget_remaining_never_goes_negative():
     remaining = budget.remaining()
     assert remaining["tokens"] == 0
     assert remaining["wall_clock"] == 0.0
+    # What was spent is kept as spent, overshoot included: a checkpoint restores it exactly.
+    assert budget.used() == {"tool_calls": 0, "llm_calls": 0, "tokens": 500}
 
 
 def test_investigation_budget_refuses_negative_spend_and_unknown_kinds():
