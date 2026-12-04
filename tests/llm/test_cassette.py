@@ -85,3 +85,17 @@ def test_a_file_with_gaps_in_its_turns_is_refused(tmp_path):
     (tmp_path / "c.json").write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError, match="turns must run 0..n-1"):
         LLMCassette.load(tmp_path / "c.json")
+
+
+def test_sentinel_session_ids_do_not_change_the_hash():
+    def wrapped(session: str, body: str) -> list[dict[str, str]]:
+        return [
+            {
+                "role": "user",
+                "content": f"key t1: count=1\n<<<LOG_BEGIN session={session}>>>\n{body}\n<<<LOG_END>>>",
+            }
+        ]
+
+    first = prompt_sha256("triage", wrapped("inv-1-a", "redis refused"))
+    assert first == prompt_sha256("triage", wrapped("eval_oomkill_3", "redis refused"))
+    assert first != prompt_sha256("triage", wrapped("inv-1-a", "redis timed out"))

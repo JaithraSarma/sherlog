@@ -108,11 +108,12 @@ class InvestigationBudget:
             raise ValueError("cannot spend a negative amount")
         self._used[kind] += amount
 
-    def check(self, kind: BudgetKind) -> None:
-        """Raise `BudgetExceeded(kind)` when `kind` has nothing left."""
+    def check(self, kind: BudgetKind, need: float | None = None) -> None:
+        """Raise `BudgetExceeded(kind)` when `kind` has nothing left, or less than `need` when given."""
         if kind not in get_args(BudgetKind):
             raise ValueError(f"unknown budget kind {kind!r}")
-        if self.remaining()[kind] <= 0:
+        left = self.remaining()[kind]
+        if left <= 0 or (need is not None and left < need):
             raise BudgetExceeded(kind)
 
     def remaining(self) -> dict[BudgetKind, int | float]:

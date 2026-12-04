@@ -14,10 +14,10 @@ import openai
 from openai import AsyncOpenAI
 
 from sherlog.config import ProviderConfig, Settings
-from sherlog.errors import LLMUnavailable, PromptTooLarge
-from sherlog.llm.budget import DailyBudget, InvestigationBudget
+from sherlog.errors import CassetteProviderMismatch, LLMUnavailable, PromptTooLarge
+from sherlog.llm.budget import BudgetKind, DailyBudget, InvestigationBudget
 from sherlog.llm.cassette import LLMCassette, prompt_sha256
-from sherlog.llm.limiter import RateLimiter
+from sherlog.llm.limiter import RateLimiter, parse_reset
 from sherlog.llm.response import LLMResponse, Role, ToolCall
 from sherlog.observability import LLM_TOKENS, RATE_LIMIT_HITS
 from sherlog.tools.recorder import canonical_json
@@ -39,6 +39,16 @@ def estimate_tokens(messages: list[dict[str, Any]], tools: list[dict[str, Any]] 
     """Prompt tokens as chars/3.5 over everything sent, tool schemas included (they count against TPM)."""
     chars = len(canonical_json(messages)) + (len(canonical_json(tools)) if tools else 0)
     return math.ceil(chars / CHARS_PER_TOKEN)
+
+
+def _header_int(headers: httpx2.Headers, name: str) -> int | None:
+    value = headers.get(name)
+    return int(value) if value is not None and value.isdigit() else None
+
+
+def _header_reset(headers: httpx2.Headers, name: str) -> float | None:
+    value = headers.get(name)
+    return parse_reset(value) if value is not None else None
 
 
 def _retry_after(error: openai.APIStatusError) -> float | None:
@@ -86,9 +96,13 @@ class LLMSession:
             raise PromptTooLarge(
                 f"prompt is ~{estimate} tokens, over the limit {settings.prompt_token_limit}"
             )
+        model = self.model_for(role)
         if self._budget is not None:
-            for kind in ("llm_calls", "tokens", "wall_clock"):
-                self._budget.check(kind)  # type: ignore[arg-type]
+            kinds: tuple[BudgetKind, ...] = ("llm_calls", "wall_clock")
+            for kind in kinds:
+                self._budget.check(kind)
+            # A hard ceiling: the call goes ahead only if its largest possible reply still fits.
+            self._budget.check("tokens", need=estimate + settings.completion_cap(role))
 
         turn = self._turn
         self._turn += 1
@@ -97,6 +111,11 @@ class LLMSession:
         )
         if self._cassette is not None and self._cassette.mode == "replay":
             response = self._cassette.replay(turn, role, prompt_hash)
+            if (response.provider, response.model) != (self.provider.name, model):
+                raise CassetteProviderMismatch(
+                    f"{self._cassette.scenario_id} run {self._cassette.run} turn {turn}: recorded "
+                    f"{response.provider} {response.model}, pinned {self.provider.name} {model}"
+                )
         else:
             request: dict[str, Any] = {"messages": messages}
             for name, value in (
@@ -114,6 +133,10 @@ class LLMSession:
             self._budget.spend("llm_calls")
             self._budget.spend("tokens", response.prompt_tokens + response.completion_tokens)
         return response
+
+    def model_for(self, role: Role) -> str:
+        """The pinned provider's model for `role`."""
+        return self.provider.reasoning_model if role == "reasoning" else self.provider.triage_model
 
 
 class LLMClient:
@@ -165,6 +188,11 @@ class LLMClient:
             matches = [p for p in self.settings.llm_providers if p.name == eval_provider]
             if not matches:
                 raise ValueError(f"no provider named {eval_provider}")
+            # Only pure replay spends no quota; live and recording runs must not drain a tripped model.
+            if cassette is None or cassette.mode == "record":
+                for model in (matches[0].reasoning_model, matches[0].triage_model):
+                    if await self.daily_budget.tripped(model):
+                        raise LLMUnavailable(f"{eval_provider}: daily breaker tripped for {model}")
             return LLMSession(self, matches[0], investigation_id, budget=budget, cassette=cassette)
 
         problems: list[str] = []
@@ -201,18 +229,19 @@ class LLMClient:
         self, session: LLMSession, role: Role, request: dict[str, Any], estimate: int
     ) -> LLMResponse:
         provider = session.provider
-        model = provider.reasoning_model if role == "reasoning" else provider.triage_model
+        model = session.model_for(role)
+        cap = self.settings.completion_cap(role)
         params: dict[str, Any] = {
             **request,
             "model": model,
             "temperature": 0,
             "seed": self.settings.seed,
-            "max_completion_tokens": self.settings.max_completion_tokens,
+            "max_completion_tokens": cap,
         }
         if provider.supports_reasoning_effort:
             params["reasoning_effort"] = self.settings.reasoning_effort
         # TPM counts the completion too, so reserve the most it can be and settle on the real figure.
-        reserved = estimate + self.settings.max_completion_tokens
+        reserved = estimate + cap
         where = f"{provider.name} {model}"
         sdk = self._sdk_for(provider)
 
@@ -222,7 +251,8 @@ class LLMClient:
             attempt += 1
             await self.limiter.acquire(model, reserved)
             try:
-                completion = await sdk.chat.completions.create(**params)
+                # The raw response, for the provider's own rate-limit headers.
+                raw = await sdk.chat.completions.with_raw_response.create(**params)
             except openai.RateLimitError as e:
                 RATE_LIMIT_HITS.labels(provider=provider.name).inc()
                 # A refused request consumed no tokens; give the reservation back.
@@ -245,7 +275,22 @@ class LLMClient:
                     raise LLMUnavailable(f"{where}: unreachable after {MAX_ATTEMPTS} attempts") from e
                 self.limiter.block(model, 2.0**attempt)
                 continue
-            return await self._account(session, model, reserved, completion)
+            self._observe_limits(model, raw.headers)
+            return await self._account(session, model, reserved, raw.parse())
+
+    def _observe_limits(self, model: str, headers: httpx2.Headers) -> None:
+        self.limiter.observe(
+            model,
+            remaining_tokens=_header_int(headers, "x-ratelimit-remaining-tokens"),
+            reset_tokens_s=_header_reset(headers, "x-ratelimit-reset-tokens"),
+            remaining_requests=_header_int(headers, "x-ratelimit-remaining-requests"),
+        )
+        # No requests left: wait for the reset when it is pacing, but not when it is a daily quota (hours),
+        # where the next call's 429 and its long retry-after end the run as a framework error instead.
+        reset = _header_reset(headers, "x-ratelimit-reset-requests")
+        exhausted = _header_int(headers, "x-ratelimit-remaining-requests") == 0
+        if exhausted and reset is not None and reset <= MAX_RETRY_AFTER_S:
+            self.limiter.block(model, reset)
 
     async def _account(self, session: LLMSession, model: str, reserved: int, completion: Any) -> LLMResponse:
         provider = session.provider.name
@@ -276,4 +321,5 @@ class LLMClient:
             provider=provider,
             prompt_tokens=usage.prompt_tokens,
             completion_tokens=usage.completion_tokens,
+            finish_reason=completion.choices[0].finish_reason,
         )

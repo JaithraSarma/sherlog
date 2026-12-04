@@ -33,6 +33,11 @@ INVESTIGATION_DURATION = Histogram(
 LLM_TOKENS = Counter("llm_tokens_used_total", "Prompt plus completion tokens, per model.", ["model"])
 TOOL_CALLS = Counter("tool_calls_total", "Recorded tool calls, per tool and ok/error.", ["tool", "status"])
 RATE_LIMIT_HITS = Counter("rate_limit_hits_total", "429 responses from an LLM provider.", ["provider"])
+QUARANTINE_FALLBACK = Counter(
+    "quarantine_fallback_total",
+    "Log-template triage batches labelled by code instead of the model, by why.",
+    ["reason"],
+)
 # Beyond §10's list: a backlog is invisible in the counters above until it is already hours old.
 QUEUE_DEPTH = Gauge("queue_depth", "Investigations by queue state (ready, running, dead).", ["state"])
 QUEUE_OLDEST_READY_AGE = Gauge(

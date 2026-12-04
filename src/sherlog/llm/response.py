@@ -24,3 +24,5 @@ class LLMResponse(BaseModel):
     provider: str
     prompt_tokens: int
     completion_tokens: int
+    # "length" means the reply hit the completion cap and is cut off; callers parsing it must not trust it.
+    finish_reason: str | None = None

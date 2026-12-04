@@ -8,7 +8,13 @@ from fake_time import FakeTime
 from prometheus_client import REGISTRY
 
 from sherlog.config import ModelLimits, ProviderConfig, Settings
-from sherlog.errors import BudgetExceeded, CassetteDrift, LLMUnavailable, PromptTooLarge
+from sherlog.errors import (
+    BudgetExceeded,
+    CassetteDrift,
+    CassetteProviderMismatch,
+    LLMUnavailable,
+    PromptTooLarge,
+)
 from sherlog.llm.budget import InvestigationBudget, MemoryDailyBudget
 from sherlog.llm.cassette import LLMCassette
 from sherlog.llm.client import LLMClient, estimate_tokens
@@ -32,7 +38,9 @@ MESSAGES = [{"role": "user", "content": "why is cartservice crashing?"}]
 KEY = "gsk_test_key_never_logged_0123456789"
 
 
-def completion(content: str | None = "done", *, usage: bool = True, tool_calls: list | None = None) -> dict:
+def completion(
+    content: str | None = "done", *, usage: bool = True, tool_calls: list | None = None, finish: str = "stop"
+) -> dict:
     body: dict[str, Any] = {
         "id": "chatcmpl-1",
         "object": "chat.completion",
@@ -41,7 +49,7 @@ def completion(content: str | None = "done", *, usage: bool = True, tool_calls: 
         "choices": [
             {
                 "index": 0,
-                "finish_reason": "stop",
+                "finish_reason": finish,
                 "message": {"role": "assistant", "content": content, "tool_calls": tool_calls},
             }
         ],
@@ -163,6 +171,9 @@ async def test_triage_uses_the_triage_model_and_parses_tool_calls():
     session = await client.for_investigation("inv-1")
     reply = await session.chat("triage", MESSAGES, response_format={"type": "json_object"})
     assert server.chat_bodies()[0]["model"] == "small"
+    # Triage replies are short labels; their own cap keeps a long reply from eating the TPM budget.
+    assert server.chat_bodies()[0]["max_completion_tokens"] == 1000
+    assert reply.finish_reason == "stop"
     assert server.chat_bodies()[0]["response_format"] == {"type": "json_object"}
     assert reply.content is None
     assert [(c.id, c.name, c.arguments) for c in reply.tool_calls] == [
@@ -287,15 +298,13 @@ async def test_a_tripped_daily_breaker_skips_the_provider():
 
 
 async def test_no_healthy_provider_is_a_framework_error():
-    server = Provider()
+    class Down(Provider):
+        def handler(self, request: httpx2.Request) -> httpx2.Response:
+            if request.url.host == "local.test":
+                raise httpx2.ConnectError("refused")
+            return httpx2.Response(401, json={"error": {"message": "bad key"}})
 
-    def down(request: httpx2.Request) -> httpx2.Response:
-        if request.url.host == "local.test":
-            raise httpx2.ConnectError("refused")
-        return httpx2.Response(401, json={"error": {"message": "bad key"}})
-
-    server.handler = down  # type: ignore[method-assign]
-    client, _, _, _ = make(GROQ, LOCAL, server=server)
+    client, _, _, _ = make(GROQ, LOCAL, server=Down())
     with pytest.raises(LLMUnavailable, match=r"no healthy LLM provider: groq: HTTP 401; local: unreachable"):
         await client.for_investigation("inv-1")
 
@@ -335,3 +344,85 @@ async def test_record_then_replay_without_the_network(tmp_path):
     )
     with pytest.raises(CassetteDrift):
         await drifted.chat("triage", [{"role": "user", "content": "a different question"}])
+
+
+async def test_the_token_cap_is_a_hard_ceiling_including_the_completion():
+    # Refuse a call whose prompt plus largest possible reply would overrun the investigation's tokens.
+    estimate = estimate_tokens(MESSAGES, None)
+    client, server, _, _ = make(max_tokens_per_investigation=estimate + 1200)
+    server.replies.append(ok())
+    session = await client.for_investigation("inv-1", budget=InvestigationBudget(client.settings))
+    await session.chat("reasoning", MESSAGES)  # exactly at the ceiling: allowed
+
+    tight, tight_server, _, _ = make(max_tokens_per_investigation=estimate + 1199)
+    session = await tight.for_investigation("inv-1", budget=InvestigationBudget(tight.settings))
+    with pytest.raises(BudgetExceeded, match="tokens"):
+        await session.chat("reasoning", MESSAGES)
+    assert tight_server.chat_bodies() == []
+
+
+async def test_live_and_recording_eval_runs_respect_the_daily_breaker():
+    client, _, daily, _ = make()
+    await daily.record(model="big", provider="groq", prompt_tokens=200_000, completion_tokens=0)
+    with pytest.raises(LLMUnavailable, match="daily breaker tripped for big"):
+        await client.for_investigation("inv-1", eval_provider="groq")
+    with pytest.raises(LLMUnavailable, match="daily breaker"):
+        await client.for_investigation(
+            "inv-1", eval_provider="groq", cassette=LLMCassette("s", 0, mode="record")
+        )
+    # Pure replay spends no quota, so it may run.
+    replay = LLMCassette("s", 0, mode="replay")
+    assert (
+        await client.for_investigation("inv-1", eval_provider="groq", cassette=replay)
+    ).provider.name == "groq"
+
+
+async def test_replay_refuses_a_cassette_from_another_provider_or_model(tmp_path):
+    client, server, _, _ = make(GROQ, LOCAL)
+    server.replies.append(ok())
+    cassette = LLMCassette("s", 0, mode="record")
+    session = await client.for_investigation("inv-1", eval_provider="groq", cassette=cassette)
+    await session.chat("triage", MESSAGES)
+    cassette.save(tmp_path / "c.json")
+
+    other = await client.for_investigation(
+        "inv-1", eval_provider="local", cassette=LLMCassette.load(tmp_path / "c.json")
+    )
+    with pytest.raises(CassetteProviderMismatch, match="recorded groq small, pinned local qwen"):
+        await other.chat("triage", MESSAGES)
+    renamed = GROQ.model_copy(update={"triage_model": "small-v2"})
+    moved, _, _, _ = make(renamed)
+    session = await moved.for_investigation(
+        "inv-1", eval_provider="groq", cassette=LLMCassette.load(tmp_path / "c.json")
+    )
+    with pytest.raises(CassetteProviderMismatch, match="recorded groq small, pinned groq small-v2"):
+        await session.chat("triage", MESSAGES)
+
+
+async def test_provider_rate_limit_headers_clamp_the_limiter():
+    client, server, _, time = make()
+    headers = {
+        "x-ratelimit-remaining-tokens": "0",
+        "x-ratelimit-reset-tokens": "7.5s",
+        "x-ratelimit-remaining-requests": "0",
+        "x-ratelimit-reset-requests": "12s",
+    }
+    server.replies += [httpx2.Response(200, json=completion(), headers=headers), ok()]
+    session = await client.for_investigation("inv-1")
+    await session.chat("reasoning", MESSAGES)
+    assert time.sleeps == []
+    await session.chat("reasoning", MESSAGES)
+    # The provider says no requests are left for 12 s, and its token bucket refills only by 7.5 s from now.
+    assert time.sleeps and sum(time.sleeps) == pytest.approx(12.0)
+
+
+async def test_a_long_request_reset_is_left_to_the_next_429():
+    # Groq's request headers count the day; sleeping hours on them would hide the outage.
+    client, server, _, time = make()
+    headers = {"x-ratelimit-remaining-requests": "0", "x-ratelimit-reset-requests": "2h3m"}
+    server.replies += [httpx2.Response(200, json=completion(), headers=headers), rate_limited("7380")]
+    session = await client.for_investigation("inv-1")
+    await session.chat("reasoning", MESSAGES)
+    with pytest.raises(LLMUnavailable, match="retry-after"):
+        await session.chat("reasoning", MESSAGES)
+    assert all(wait <= 60 for wait in time.sleeps)

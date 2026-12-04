@@ -28,6 +28,11 @@ class CassetteDrift(FrameworkError):
     """A replayed LLM turn's prompt differs from the recorded one: the prompt changed, re-record required."""
 
 
+class CassetteProviderMismatch(FrameworkError):
+    """A replayed LLM turn was recorded with another provider or model than the run is pinned to: results
+    would mix providers (constraint 9), so re-record or pin the recorded one."""
+
+
 class PromptTooLarge(Exception):
     """An assembled prompt exceeds `prompt_token_limit`. Sherlog builds every prompt, so this is a bug in the
     caller's context budgeting, not a provider failure; it is raised before anything is sent."""

@@ -7,6 +7,7 @@ exact prompt that produced it.
 """
 
 import hashlib
+import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -17,6 +18,8 @@ from sherlog.llm.response import LLMResponse, Role
 from sherlog.tools.recorder import canonical_json
 
 CassetteMode = Literal["record", "replay"]
+# Sentinel session ids vary per investigation, not per prompt; they must not turn a replay into drift.
+_SENTINEL_SESSION = re.compile(r"(<<<LOG_BEGIN session=)[A-Za-z0-9_-]{1,64}(>>>)")
 
 
 def prompt_sha256(
@@ -36,7 +39,8 @@ def prompt_sha256(
         "tool_choice": tool_choice,
         "response_format": response_format,
     }
-    return hashlib.sha256(canonical_json(request).encode()).hexdigest()
+    canonical = _SENTINEL_SESSION.sub(r"\1*\2", canonical_json(request))
+    return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 class CassetteEntry(BaseModel):

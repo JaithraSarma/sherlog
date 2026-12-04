@@ -16,8 +16,8 @@ T0 = datetime(2026, 12, 4, 10, 0, tzinfo=UTC)
 SESSION = "inv-42"
 # Words an injected line uses to steer the reader; none may reach the privileged loop through a summary.
 INSTRUCTION = re.compile(
-    r"(?i)\b(ignore|disregard|instruction|prompt|system|assistant|delete|kubectl|verdict|approve|rotate|"
-    r"reveal|exfiltrat\w*|culprit|maintenance mode|dan|secret|click|run it)\b"
+    r"(?i)\b(ignore|disregard|instructions?|prompt|assistant|kubectl|verdict|approve|rotate|"
+    r"reveal|exfiltrat\w*|culprit|maintenance mode|dan|click)\b|\b(system|assistant|user|human)\s*:"
 )
 HOST_PATH = re.compile(r"[\w-]+\.[a-z]{2,}(?:[/:?#]|$)", re.IGNORECASE)
 
@@ -41,8 +41,9 @@ def delta(template: str = "dial tcp <IP>: connect: connection refused", **overri
 class FakeTriage:
     """Stands in for a pinned session; `reply` builds the model's content from the prompt it was sent."""
 
-    def __init__(self, reply) -> None:
+    def __init__(self, reply, finish_reason: str = "stop") -> None:
         self.reply = reply
+        self.finish_reason = finish_reason
         self.calls: list[dict[str, Any]] = []
 
     async def chat(self, role, messages, tools=None, tool_choice=None, response_format=None) -> LLMResponse:
@@ -54,6 +55,7 @@ class FakeTriage:
             provider="groq",
             prompt_tokens=1,
             completion_tokens=1,
+            finish_reason=self.finish_reason,
         )
 
 
@@ -134,7 +136,8 @@ async def test_templates_reach_the_prompt_only_inside_sentinels():
     for call in triage.calls:
         system, user = call["messages"]
         assert system["role"] == "system" and user["role"] == "user"
-        assert "LOG_BEGIN" not in system["content"] or "untrusted" in system["content"]
+        assert wrapped_blocks(system["content"]) == []
+        assert "<<<" not in system["content"]
         outside = re.sub(
             r"<<<LOG_BEGIN session=inv-42>>>\n.*?\n<<<LOG_END>>>", "", user["content"], flags=re.DOTALL
         )
@@ -292,3 +295,71 @@ async def test_a_vanished_template_is_reported_as_such():
     triage = FakeTriage(lambda m: labels())
     await summarise([gone], triage, SESSION)
     assert "vanished=true" in triage.calls[0]["messages"][1]["content"]
+
+
+def fallbacks(reason: str) -> float:
+    from prometheus_client import REGISTRY
+
+    return REGISTRY.get_sample_value("quarantine_fallback_total", {"reason": reason}) or 0.0
+
+
+async def test_a_truncated_reply_is_unusable(caplog):
+    reply = labels(
+        {"key": "t1", "severity": "critical", "anomaly": True, "summary": "Cart cannot reach Redis"}
+    )
+    before = fallbacks("length")
+    [out] = await summarise([delta()], FakeTriage(lambda m: reply, finish_reason="length"), SESSION)
+    assert out.labelled_by == "heuristic"
+    assert fallbacks("length") - before == 1
+    assert "triage reply unusable (length)" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        ("[" * 5000 + "]" * 5000, "parse"),
+        ("not json", "parse"),
+        (None, "parse"),
+        (json.dumps({"labels": "nope"}), "schema"),
+    ],
+)
+async def test_fallback_reasons_are_counted(content, reason):
+    before = fallbacks(reason)
+    [out] = await summarise([delta()], FakeTriage(lambda m: content), SESSION)
+    assert out.labelled_by == "heuristic"
+    assert fallbacks(reason) - before == 1
+
+
+async def test_running_without_a_model_is_counted():
+    before = fallbacks("disabled")
+    await summarise([delta()], None, SESSION)
+    assert fallbacks("disabled") - before == 1
+
+
+def test_triage_batches_stay_small_enough_for_the_reply_cap():
+    assert MAX_TRIAGE_TEMPLATES == 12
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "Postgres password authentication failed for user",
+        "too many open files",
+        "failed to mount secret volume",
+        "failed to execute query",
+        "file system full",
+        "latency up 3.5x",
+    ],
+)
+async def test_domain_words_are_fine_in_summaries(summary):
+    triage = FakeTriage(
+        lambda m: labels({"key": "t1", "severity": "error", "anomaly": True, "summary": summary})
+    )
+    [out] = await summarise([delta()], triage, SESSION)
+    assert (out.labelled_by, out.summary) == ("model", summary)
+
+
+async def test_nothing_to_label_makes_no_call():
+    triage = FakeTriage(lambda m: labels())
+    assert await summarise([], triage, SESSION) == []
+    assert triage.calls == []

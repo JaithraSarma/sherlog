@@ -107,3 +107,13 @@ def test_investigation_budget_refuses_negative_spend_and_unknown_kinds():
         budget.spend("wall_clock", 1)
     with pytest.raises(ValueError, match="unknown"):
         budget.check("dollars")  # type: ignore[arg-type]
+
+
+def test_check_can_require_room_for_a_known_amount():
+    from sherlog.errors import BudgetExceeded
+
+    budget, _ = investigation_budget()
+    budget.spend("tokens", 40)
+    budget.check("tokens", need=60)
+    with pytest.raises(BudgetExceeded, match="tokens"):
+        budget.check("tokens", need=61)

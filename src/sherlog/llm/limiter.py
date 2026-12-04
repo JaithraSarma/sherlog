@@ -8,6 +8,7 @@ One limiter per process. Every worker shares the provider's quota, which is why 
 """
 
 import asyncio
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -15,6 +16,18 @@ from dataclasses import dataclass
 from sherlog.config import Settings
 
 Sleep = Callable[[float], Awaitable[None]]
+_RESET_PART = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
+_RESET_UNIT_S = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
+# The token bucket refills over a minute; a longer token reset is some other quota (daily), not TPM pacing.
+_MAX_TOKEN_RESET_S = 60.0
+
+
+def parse_reset(text: str) -> float | None:
+    """Seconds in a rate-limit reset header ("7.66s", "2m59.56s", "120ms"); None when it is not one."""
+    parts = _RESET_PART.findall(text)
+    if not parts or "".join(n + u for n, u in parts) != text:
+        return None
+    return sum(float(n) * _RESET_UNIT_S[u] for n, u in parts)
 
 
 @dataclass
@@ -99,3 +112,31 @@ class RateLimiter:
         """Hold every caller of `model` for `seconds` (a provider's `retry-after`); never shortens a block."""
         state = self._state(model)
         state.blocked_until = max(state.blocked_until, self._clock() + seconds)
+
+    def observe(
+        self,
+        model: str,
+        *,
+        remaining_tokens: int | None = None,
+        reset_tokens_s: float | None = None,
+        remaining_requests: int | None = None,
+    ) -> None:
+        """Lower the buckets to what the provider reports after a response; never raise them.
+
+        A fresh process starts with full buckets and a provider may meter differently, so its own count is
+        the better truth. The token reset is when the provider's token bucket is full again: ours must not
+        refill sooner. Request headers are only clamped: Groq's count the day, not the minute.
+        """
+        state = self._state(model)
+        now = self._clock()
+        state.tokens.refill(now)
+        state.requests.refill(now)
+        if remaining_tokens is not None:
+            state.tokens.level = min(state.tokens.level, remaining_tokens)
+        if reset_tokens_s is not None:
+            until_full = min(reset_tokens_s, _MAX_TOKEN_RESET_S)
+            state.tokens.level = min(
+                state.tokens.level, state.tokens.capacity - until_full * state.tokens.per_second
+            )
+        if remaining_requests is not None:
+            state.requests.level = min(state.requests.level, remaining_requests)

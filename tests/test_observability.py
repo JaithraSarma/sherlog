@@ -28,6 +28,7 @@ def test_metric_names_are_exactly_the_documented_ones():
     observability.LLM_TOKENS.labels(model="m")
     observability.TOOL_CALLS.labels(tool="kube_events", status="ok")
     observability.RATE_LIMIT_HITS.labels(provider="groq")
+    observability.QUARANTINE_FALLBACK.labels(reason="parse")
     observability.INVESTIGATION_DURATION.observe(1.0)
     text = generate_latest(REGISTRY).decode()
     for line in (
@@ -35,6 +36,7 @@ def test_metric_names_are_exactly_the_documented_ones():
         'llm_tokens_used_total{model="m"}',
         'tool_calls_total{status="ok",tool="kube_events"}',
         'rate_limit_hits_total{provider="groq"}',
+        'quarantine_fallback_total{reason="parse"}',
         "investigation_duration_seconds_bucket{",
     ):
         assert line in text

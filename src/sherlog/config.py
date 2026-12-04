@@ -121,6 +121,8 @@ class Settings(BaseSettings):
     llm_providers: list[ProviderConfig] = Field(default=DEFAULT_PROVIDERS, min_length=1)
     reasoning_effort: Literal["low", "medium", "high"] = "low"
     max_completion_tokens: int = Field(default=1200, gt=0)
+    # Triage replies are a JSON list of short labels; a cap of their own keeps one from eating the TPM budget.
+    triage_max_completion_tokens: int = Field(default=1000, gt=0)
     prompt_token_limit: int = Field(default=4500, gt=0)
     seed: int = 7
     # Per HTTP request to a provider; a hung provider must fail the call, not stall the investigation.
@@ -222,6 +224,10 @@ class Settings(BaseSettings):
                 raise ValueError(f"set {name} or {name}_file, not both")
             setattr(self, name, read_secret_file(path))
         return self
+
+    def completion_cap(self, role: Literal["reasoning", "triage"]) -> int:
+        """`max_completion_tokens` for a call of `role`."""
+        return self.max_completion_tokens if role == "reasoning" else self.triage_max_completion_tokens
 
     def limits_for(self, model: str) -> ModelLimits:
         if model in self.model_limits:

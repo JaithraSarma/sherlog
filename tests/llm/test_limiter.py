@@ -4,7 +4,7 @@ import pytest
 from fake_time import FakeTime
 
 from sherlog.config import ModelLimits, Settings
-from sherlog.llm.limiter import RateLimiter
+from sherlog.llm.limiter import RateLimiter, parse_reset
 
 
 def make(rpm: int = 30, tpm: int = 8000) -> tuple[RateLimiter, FakeTime]:
@@ -81,3 +81,47 @@ async def test_negative_estimates_are_refused():
     limiter, _ = make()
     with pytest.raises(ValueError, match="negative"):
         await limiter.acquire("m", -1)
+
+
+@pytest.mark.parametrize(
+    ("text", "seconds"),
+    [
+        ("7.66s", 7.66),
+        ("2m59.56s", 179.56),
+        ("120ms", 0.12),
+        ("1h2m3s", 3723.0),
+        ("", None),
+        ("soon", None),
+        ("5", None),
+    ],
+)
+def test_parse_reset(text, seconds):
+    assert parse_reset(text) == (pytest.approx(seconds) if seconds is not None else None)
+
+
+async def test_observe_clamps_tokens_to_what_the_provider_reports():
+    limiter, time = make(tpm=6000)
+    limiter.observe("m", remaining_tokens=600)
+    await limiter.acquire("m", 600)
+    assert time.sleeps == []
+    await limiter.acquire("m", 600)
+    assert time.sleeps == [pytest.approx(6.0)]
+
+
+async def test_observe_honours_the_token_reset():
+    limiter, time = make(tpm=6000)
+    # Full by the provider's count only in 30 s: at 100 tokens/s that is 3000 tokens short now.
+    limiter.observe("m", remaining_tokens=5000, reset_tokens_s=30.0)
+    await limiter.acquire("m", 6000)
+    assert time.sleeps == [pytest.approx(30.0)]
+
+
+async def test_observe_clamps_requests_and_never_raises_levels():
+    limiter, time = make(rpm=30)
+    limiter.observe("m", remaining_requests=0)
+    await limiter.acquire("m", 1)
+    assert time.sleeps == [pytest.approx(2.0)]  # 30 RPM refills one request every 2 s
+    limiter.observe("m", remaining_tokens=10**9, remaining_requests=10**6, reset_tokens_s=0.0)
+    await limiter.acquire("m", 8000)
+    # Still empty after the first request: a generous header must not refill the buckets.
+    assert time.sleeps == [pytest.approx(2.0), pytest.approx(2.0)]
