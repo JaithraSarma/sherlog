@@ -17,7 +17,7 @@ from openai import AsyncOpenAI
 
 from sherlog.config import ProviderConfig, Settings
 from sherlog.context.sanitize import untrusted_field
-from sherlog.errors import CassetteProviderMismatch, LLMUnavailable, PromptTooLarge
+from sherlog.errors import CassetteProviderMismatch, LLMUnavailable, MixedProviderRun, PromptTooLarge
 from sherlog.llm.budget import BudgetKind, DailyBudget, InvestigationBudget
 from sherlog.llm.cassette import LLMCassette, RequestKind, prompt_sha256
 from sherlog.llm.limiter import MAX_BLOCK_S, RateLimiter, parse_reset
@@ -186,6 +186,13 @@ class LLMSession:
                 if value is not None:
                     request[name] = value
             response = await self._client._send(self, role, request, estimate)
+            # The model the provider says answered, not the one asked for: a provider that substitutes
+            # another model would otherwise mix models in one run unnoticed (constraint 9).
+            if (response.provider, response.model) != (self.provider.name, model):
+                raise MixedProviderRun(
+                    f"asked {self.provider.name} for {model}, "
+                    f"answered by {response.provider} {response.model}"
+                )
             if self._cassette is not None:
                 self._cassette.record(turn, role, prompt_hash, response, kind)
 
@@ -436,7 +443,7 @@ class LLMClient:
                 for c in message.tool_calls or []
                 if c.type == "function"
             ],
-            model=model,
+            model=completion.model,
             provider=provider,
             prompt_tokens=usage.prompt_tokens,
             completion_tokens=usage.completion_tokens,

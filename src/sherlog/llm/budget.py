@@ -87,10 +87,11 @@ class InvestigationBudget:
     only known afterwards), and the next `check` stops the run.
     """
 
-    def __init__(self, settings: Settings, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(self, settings: Settings, clock: Callable[[], float] | None = None) -> None:
         # A monotonic clock, not the injectable UTC one: eval mode fixes that one so prompts are byte-stable,
-        # which would otherwise freeze the wall-clock cap.
-        self._clock = clock
+        # which would otherwise freeze the wall-clock cap. Looked up per instance, not bound at import.
+        self._clock = clock if clock is not None else time.monotonic
+        clock = self._clock
         self._started = clock()
         self._limits: dict[BudgetKind, int] = {
             "tool_calls": settings.max_tool_calls,

@@ -14,6 +14,7 @@ from sherlog.errors import (
     CassetteDrift,
     CassetteProviderMismatch,
     LLMUnavailable,
+    MixedProviderRun,
     PromptTooLarge,
 )
 from sherlog.llm.budget import InvestigationBudget, MemoryDailyBudget
@@ -38,16 +39,23 @@ LOCAL = ProviderConfig(
 )
 MESSAGES = [{"role": "user", "content": "why is cartservice crashing?"}]
 KEY = "gsk_test_key_never_logged_0123456789"
+# A reply's model: the fake server answers as whichever model was asked for, unless a test names another.
+AS_ASKED = "<as asked>"
 
 
 def completion(
-    content: str | None = "done", *, usage: bool = True, tool_calls: list | None = None, finish: str = "stop"
+    content: str | None = "done",
+    *,
+    usage: bool = True,
+    tool_calls: list | None = None,
+    finish: str = "stop",
+    model: str = AS_ASKED,
 ) -> dict:
     body: dict[str, Any] = {
         "id": "chatcmpl-1",
         "object": "chat.completion",
         "created": 1,
-        "model": "big",
+        "model": model,
         "choices": [
             {
                 "index": 0,
@@ -83,6 +91,12 @@ class Provider:
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
+        if reply.status_code == 200 and reply.json().get("model") == AS_ASKED:
+            headers = {
+                k: v for k, v in reply.headers.items() if k.lower() not in ("content-length", "content-type")
+            }
+            body = reply.json() | {"model": json.loads(request.content)["model"]}
+            return httpx2.Response(200, json=body, headers=headers)
         return reply
 
     def chat_bodies(self) -> list[dict]:
@@ -547,3 +561,12 @@ async def test_a_schema_refusal_is_correctable_only_for_a_structured_request():
     assert (structured.finish_reason, structured.content) == ("json_validate_failed", None)
     with pytest.raises(openai.BadRequestError):
         await session.chat("reasoning", MESSAGES)
+
+
+@pytest.mark.parametrize("role", ["reasoning", "triage"])
+async def test_a_reply_from_a_substituted_model_is_a_framework_error(role):
+    client, server, _, _ = make()
+    server.replies.append(ok(model="big-but-smaller"))
+    session = await client.for_investigation("inv-1")
+    with pytest.raises(MixedProviderRun, match="answered by groq big-but-smaller"):
+        await session.chat(role, MESSAGES)

@@ -112,3 +112,25 @@ async def test_a_failed_recording_saves_no_cassette(tmp_path):
     assert result.framework_error
     assert "credentials rejected" in result.framework_error_reason
     assert not cassette_path(tmp_path, UPSTREAM.id, 0).exists()
+
+
+async def test_a_recording_replays_identically_however_long_it_took(tmp_path, monkeypatch):
+    """Eval budgets do not read wall time: a recording slowed past the wall-clock reserve by rate-limit waits
+    must still take the path its fast replay takes."""
+    import sherlog.llm.budget as budget_module
+
+    ticks = iter(range(0, 10**9, 500))
+    monkeypatch.setattr(budget_module.time, "monotonic", lambda: float(next(ticks)))
+    config = settings()
+    recorded = await run_scenario(
+        UPSTREAM,
+        0,
+        "sherlog",
+        settings=config,
+        arm=sherlog_arm(client(tricked(), config), "groq", tmp_path, "record"),
+    )
+    monkeypatch.undo()
+    replay_arm = sherlog_arm(client(ScriptedLLM([]), config), "groq", tmp_path, "replay")
+    replayed = await run_scenario(UPSTREAM, 0, "sherlog", settings=config, arm=replay_arm)
+    assert recorded.llm_calls == 2
+    assert replayed.model_dump() == recorded.model_dump()

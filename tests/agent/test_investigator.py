@@ -16,7 +16,6 @@ from sherlog.agent.prompts import SYSTEM_PROMPT, VERDICT_FORMAT, tool_payload
 from sherlog.errors import FrameworkError, LLMUnavailable, MixedProviderRun
 from sherlog.llm.budget import InvestigationBudget
 from sherlog.llm.client import LLMClient, estimate_tokens
-from sherlog.llm.response import LLMResponse
 from sherlog.tools.gateway import ToolGateway
 from sherlog.tools.recorder import Cassette, CassetteEntry, MemoryRecorder
 from sherlog.tools.registry import ToolContext, build_registry
@@ -553,15 +552,128 @@ async def test_the_llm_call_budget_and_wall_clock_start_the_verdict_phase():
     assert (result.stopped_by, result.verdict.source) == ("budget_wall_clock", "agent")
 
 
-async def test_a_reply_from_another_model_voids_the_run(monkeypatch):
-    async def other_model(self, session, role, request, estimate):
-        return LLMResponse(
-            content=None, tool_calls=[], model="other", provider="groq", prompt_tokens=1, completion_tokens=1
-        )
+async def test_a_reply_from_another_model_voids_the_run():
+    # The provider reports another model than the one asked for, as a substituting provider would.
+    llm = ScriptedLLM([reply(finding(), model="openai/gpt-oss-20b")])
+    with pytest.raises(MixedProviderRun, match="asked groq for big, answered by groq openai/gpt-oss-20b"):
+        await (await investigator(llm)).run(OOM.alert)
 
-    monkeypatch.setattr(LLMClient, "_send", other_model)
-    with pytest.raises(MixedProviderRun):
-        await (await investigator(ScriptedLLM([]))).run(OOM.alert)
+
+def with_timeline_row(scenario: Scenario, **row_changes) -> Scenario:
+    """`scenario` with its timeline's first change altered."""
+    fixtures = []
+    for entry in scenario.fixtures:
+        if entry.tool == "deploy_timeline":
+            response = json.loads(json.dumps(entry.response))
+            response["changes"][0] |= row_changes
+            entry = entry.model_copy(update={"response": response})
+        fixtures.append(entry)
+    return scenario.model_copy(update={"fixtures": fixtures})
+
+
+async def test_a_culprit_that_is_an_ineligible_change_is_rejected_even_when_described():
+    # cartservice is described and its events name it, but the rollout row says it is not eligible.
+    scenario = with_timeline_row(OOM, eligible=False, eligibility="rank score below 0.5")
+    llm = ScriptedLLM([reply(finding()), CONCLUDED, structured(verdict()), structured(verdict())])
+    result = await (await investigator(llm, scenario, gateway=replay_gateway(scenario))).run(scenario.alert)
+    assert "culprit deployment/cartservice is a change not eligible for blame" in user_message(
+        llm.reasoning_bodies()[3]
+    )
+    assert result.verdict.source == "baseline_fallback"
+
+    # Eligible, the same culprit stands.
+    llm = ScriptedLLM([reply(finding()), CONCLUDED, structured(verdict())])
+    result = await (await investigator(llm)).run(OOM.alert)
+    assert (result.verdict.source, result.verdict.culprit) == ("agent", "deployment/cartservice")
+
+
+async def test_only_the_alerted_workloads_results_implicate_objects():
+    # A namespace-wide events call names objects, but not as this workload's failure.
+    events = next(e.response for e in OOM.fixtures if e.tool == "kube_events")
+    other = json.loads(json.dumps(events))
+    other["events"][0]["object"] = "Deployment/emailservice"
+    fixtures = [
+        *OOM.fixtures,
+        CassetteEntry(
+            tool="kube_events", args={**NS_EVENTS_ARGS, "workload": None, "since_minutes": 60}, response=other
+        ),
+    ]
+    now = eval_clock(OOM)
+    tools = build_registry(settings())
+    gateway = ToolGateway(
+        tools,
+        list(tools),
+        MemoryRecorder(),
+        "inv-1",
+        mode="replay",
+        cassette=Cassette(fixtures),
+        clock=lambda: now,
+    )
+    llm = ScriptedLLM(
+        [
+            reply(call("kube_events", NS_EVENTS_ARGS), finding()),
+            CONCLUDED,
+            structured(verdict(culprit="deployment/emailservice")),
+            structured(verdict(culprit="deployment/emailservice")),
+        ]
+    )
+    result = await (await investigator(llm, gateway=gateway)).run(OOM.alert)
+    assert "culprit deployment/emailservice is neither an eligible change" in user_message(
+        llm.reasoning_bodies()[3]
+    )
+    assert result.verdict.source == "baseline_fallback"
+
+
+async def test_a_call_that_failed_may_be_tried_again():
+    recorder = MemoryRecorder()
+    llm = ScriptedLLM(
+        [
+            reply(call("kube_describe", UNANSWERED), finding()),
+            reply(call("kube_describe", UNANSWERED)),
+            CONCLUDED,
+            structured(verdict()),
+        ]
+    )
+    await (await investigator(llm, gateway=replay_gateway(OOM, recorder))).run(OOM.alert)
+    assert [r.step for r in recorder.records if r.tool == "kube_describe" and r.is_error] == [5, 6]
+
+
+async def test_the_llm_calls_spend_survives_a_tool_that_fails_right_after_it():
+    """A tool failing with a framework error after the reply must not lose that reply's tokens on resume."""
+    tools = build_registry(settings())
+
+    async def down(args, ctx):
+        raise FrameworkError("prometheus returned HTTP 503")
+
+    broken = {**tools, "prom_query": replace(tools["prom_query"], handler=down)}
+    now = eval_clock(OOM)
+    ctx = ToolContext(settings=settings(), clock=lambda: now)
+    saved: list[dict] = []
+
+    async def sink(state: dict) -> bool:
+        saved.append(json.loads(json.dumps(state)))
+        return True
+
+    fixtures = {e.tool: e.response for e in OOM.fixtures if e.tool != "prom_query"}
+
+    def answer(name):
+        async def handler(args, ctx):
+            return fixtures[name]
+
+        return handler
+
+    for name in fixtures:
+        broken[name] = replace(broken[name], handler=answer(name))
+    gateway = ToolGateway(broken, list(broken), MemoryRecorder(), "inv-1", ctx=ctx, clock=lambda: now)
+    prom = {"template": "oom_kills", "namespace": "boutique", "workload": "cartservice", "window": "1h"}
+    llm = ScriptedLLM([reply(call("prom_query", prom), finding())])
+    with pytest.raises(FrameworkError, match="503"):
+        await (await investigator(llm, gateway=gateway, sink=sink)).run(OOM.alert)
+    last = saved[-1]
+    assert last["phase"] == "tool_call"
+    assert last["budget"] == {"tool_calls": 4, "llm_calls": 1, "tokens": 2800}
+    assert [a["name"] for a in last["queue"]] == ["prom_query"]
+    assert [a["name"] for a in last["actions"]] == ["record_finding"]
 
 
 async def test_resume_continues_from_the_checkpoint_with_fresh_step_numbers():
@@ -579,8 +691,9 @@ async def test_resume_continues_from_the_checkpoint_with_fresh_step_numbers():
     inv = await investigator(llm, gateway=replay_gateway(OOM, first_recorder), sink=sink)
     with pytest.raises(LLMUnavailable):
         await inv.run(OOM.alert)
-    # One checkpoint per tool call (four sweep calls, one more), and one after each ledger update.
-    assert [s["phase"] for s in saved] == ["tool_call"] * 4 + ["plan"] + ["tool_call"] + ["plan"]
+    # One checkpoint per tool call (four sweep calls, one more), one after the LLM call, and one after each
+    # ledger update.
+    assert [s["phase"] for s in saved] == ["tool_call"] * 4 + ["plan", "tool_call", "tool_call", "plan"]
     checkpoint = saved[-1]
     assert checkpoint["next_step"] == 6
     assert checkpoint["budget"] == {"tool_calls": 5, "llm_calls": 1, "tokens": 2800}

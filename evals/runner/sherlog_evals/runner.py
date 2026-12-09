@@ -70,6 +70,10 @@ async def baseline_arm(
     return ArmOutput(diagnose(await first_sweep(gateway, scenario.alert), ledger))
 
 
+def _frozen() -> float:
+    return 0.0
+
+
 def cassette_path(cassette_dir: Path, scenario_id: str, run_index: int) -> Path:
     return cassette_dir / scenario_id / f"run-{run_index}.json"
 
@@ -88,7 +92,9 @@ def sherlog_arm(client: LLMClient, provider: str, cassette_dir: Path, mode: Cass
             cassette = LLMCassette.load(path)
         else:
             cassette = LLMCassette(scenario.id, run_index, mode="record")
-        budget = InvestigationBudget(client.settings)
+        # Wall time differs between a recording and its replay (rate-limit waits, network), and a budget
+        # reading it could end one run's investigation earlier than the other's: eval budgets do not tick.
+        budget = InvestigationBudget(client.settings, clock=_frozen)
         session = await client.for_investigation(
             gateway.investigation_id, budget=budget, eval_provider=provider, cassette=cassette
         )

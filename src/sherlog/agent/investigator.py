@@ -39,8 +39,8 @@ from sherlog.agent.prompts import (
 from sherlog.baseline import diagnose
 from sherlog.clock import Clock, utc_now
 from sherlog.context.redact import redact
-from sherlog.errors import BudgetExceeded, FrameworkError, MixedProviderRun
-from sherlog.integrations.alertmanager import Alert, alert_digest
+from sherlog.errors import BudgetExceeded, FrameworkError
+from sherlog.integrations.alertmanager import Alert, alert_digest, workload_of
 from sherlog.llm.budget import BudgetKind, InvestigationBudget
 from sherlog.llm.client import LLMSession, estimate_tokens
 from sherlog.observability import span
@@ -204,7 +204,8 @@ class Investigator:
             result = await self.gateway.call(action.name, args if args is not None else action.arguments)
             self.budget.spend("tool_calls")
             self.results.append(result)
-            if key is not None:
+            # Only answered calls: a call that failed (a transient tool error) may be tried again.
+            if key is not None and not result.is_error:
                 self._calls[key] = result.ref
             if action.opening:
                 self.opening.append(result.ref)
@@ -266,9 +267,6 @@ class Investigator:
                 response = await self.session.chat("reasoning", messages, tools=self.tools)
         except BudgetExceeded as e:
             return self._fallback(f"budget_{e.limit}")
-        pinned = (self.session.provider.name, self.session.model_for("reasoning"))
-        if (response.provider, response.model) != pinned:
-            raise MixedProviderRun(f"reply from {response.provider} {response.model}, pinned to {pinned}")
         # State changes only after the call succeeded, so a retried attempt resumes with the same context.
         self.notes = []
         self.progress = False
@@ -277,6 +275,7 @@ class Investigator:
                 self._note(f"the provider refused your last reply: {response.error}")
             self.actions = [Action(name=_VERDICT, arguments=response.content or "")]
             self.queue = []
+            await self._checkpoint(Phase.TOOL_CALL)
             return Phase.TOOL_CALL
         calls = [Action(name=c.name, arguments=c.arguments) for c in response.tool_calls]
         self.actions = [a for a in calls if a.name in LOCAL_TOOLS]
@@ -287,6 +286,8 @@ class Investigator:
             # A reply in text has concluded; the verdict is asked for in its own structured form, and the
             # text itself is not parsed.
             self.ending = "concluded"
+        # The call's tokens are spent: a tool failing next must not lose them from a resumed budget.
+        await self._checkpoint(Phase.TOOL_CALL)
         return Phase.TOOL_CALL
 
     # Helpers
@@ -357,10 +358,18 @@ class Investigator:
             self._timeline = result
             for row in data["changes"]:
                 self._eligible.setdefault(row["resource"], []).append(bool(row["eligible"]))
-        elif result.tool == "kube_describe":
-            self._implicated.add(f"{data['kind'].lower()}/{data['name']}")
-            self._implicated.update(f"pod/{pod['name']}" for pod in data["pods"])
-        elif result.tool == "kube_events":
+            return
+        # Only the alerted workload and its pods: a namespace-wide event or a described dependency shows
+        # an object exists, not that it is failing here.
+        workload = workload_of(self.alert)
+        if workload is None:
+            return
+        if result.tool == "kube_describe" and (data["name"] == workload or data["kind"] == "Pod"):
+            pods = [pod["name"] for pod in data["pods"] if pod["name"].startswith(f"{workload}-")]
+            if data["name"] == workload:
+                self._implicated.add(f"{data['kind'].lower()}/{data['name']}")
+            self._implicated.update(f"pod/{name}" for name in pods)
+        elif result.tool == "kube_events" and result.args.get("workload") == workload:
             for event in data["events"]:
                 kind, _, name = event["object"].partition("/")
                 self._implicated.add(f"{kind.lower()}/{name}")
@@ -439,16 +448,18 @@ class Investigator:
         return verdict, verdict.validate_against(self.ledger) + self._culprit_problems(verdict.culprit)
 
     def _culprit_problems(self, culprit: str | None) -> list[str]:
-        """A culprit must be an eligible change or an object the tool results show (additions item 8)."""
+        """A culprit that is a change in the timeline must be eligible, whatever else names it; any other
+        culprit must be an object the alerted workload's results show. Never a GitHub deploy (additions 8)."""
         if culprit is None:
             return []
         if culprit.startswith("github/"):
             return [f"culprit {culprit} is a GitHub deploy, not a cluster object"]
-        eligible = any(self._eligible.get(culprit, []))
-        if eligible or culprit in self._implicated:
-            return []
         if culprit in self._eligible:
+            if any(self._eligible[culprit]):
+                return []
             return [f"culprit {culprit} is a change not eligible for blame"]
+        if culprit in self._implicated:
+            return []
         return [f"culprit {culprit} is neither an eligible change nor an object the tool results show"]
 
     def _fallback(self, stopped_by: str) -> Phase:
@@ -523,6 +534,6 @@ class Investigator:
         for result in self.results:
             self._index(result)
             key = self._call_key(result.tool, result.args)
-            if key is not None:
+            if key is not None and not result.is_error:
                 self._calls.setdefault(key, result.ref)
         self._indexed = len(self.results)
