@@ -16,6 +16,7 @@ every tool call.
 
 import json
 import logging
+import re
 import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -47,7 +48,7 @@ from sherlog.observability import span
 from sherlog.sweep import sweep_calls
 from sherlog.tools.gateway import ToolGateway, ToolResult
 from sherlog.tools.recorder import canonical_json
-from sherlog.verdict import FindingsLedger, Verdict
+from sherlog.verdict import EVIDENCE_REF, FindingsLedger, Verdict
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +65,7 @@ MAX_STALLED_TURNS = 2
 MAX_FINAL_TURNS = 2
 # The action that carries the verdict phase's structured reply through TOOL_CALL to HYPOTHESIS_UPDATE.
 _VERDICT = "verdict"
+_NOT_EXECUTED = "evidence_ref is not the ref of a call made in this investigation"
 
 
 class Phase(StrEnum):
@@ -381,40 +383,35 @@ class Investigator:
     def _executed(self, ref: str) -> bool:
         return any(r.ref == ref for r in self.results)
 
-    def _parse[T: BaseModel](self, action: Action, model: type[T]) -> T | str:
-        raw = _json_object(action.arguments)
-        if raw is None:
-            return f"{action.name} rejected: arguments are not a JSON object"
+    def _validated[T: BaseModel](self, raw: object, model: type[T], what: str) -> T | str:
+        """`raw` as `model`, or a note saying why `what` was rejected."""
+        if not isinstance(raw, dict):
+            return f"{what} rejected: arguments are not a JSON object"
         try:
             return model.model_validate(raw)
         except ValidationError as e:
-            return f"{action.name} rejected: " + "; ".join(_problems(e))
+            return f"{what} rejected: " + "; ".join(_problems(e))
 
-    def _add_finding(self, raw: object, what: str) -> tuple[str | None, str]:
-        """Record a finding from a record_finding call or a verdict's new_findings: its id (None when
-        rejected) and a note saying what happened."""
-        if not isinstance(raw, dict):
-            return None, f"{what} rejected: arguments are not a JSON object"
-        try:
-            args = RecordFindingArgs.model_validate(raw)
-        except ValidationError as e:
-            return None, f"{what} rejected: " + "; ".join(_problems(e))
+    def _add_finding(self, raw: object, what: str, *, implicit: bool = False) -> tuple[str | None, str]:
+        """Record a finding from a record_finding call, a verdict's new_findings, or (`implicit`) a tool ref
+        a verdict cites: its id (None when rejected) and a note saying what happened."""
+        args = self._validated(raw, RecordFindingArgs, what)
+        if isinstance(args, str):
+            return None, args
         if not self._executed(args.evidence_ref):
-            return None, f"{what} rejected: evidence_ref is not the ref of a call made in this investigation"
+            return None, f"{what} rejected: {_NOT_EXECUTED}"
         if len(self.ledger.active()) >= MAX_ACTIVE_FINDINGS:
             return None, f"{what} rejected: the ledger holds {MAX_ACTIVE_FINDINGS} active findings"
         self.progress = True
-        finding = self.ledger.add(args.claim, args.evidence_ref)
+        finding = self.ledger.add(args.claim, args.evidence_ref, implicit=implicit)
         return finding.id, f"{what}: recorded {finding.id}"
 
     def _retract(self, action: Action) -> str:
-        args = self._parse(action, RetractFindingArgs)
+        args = self._validated(_json_object(action.arguments), RetractFindingArgs, "retract_finding")
         if isinstance(args, str):
             return args
         if not self._executed(args.evidence_ref):
-            return (
-                "retract_finding rejected: evidence_ref is not the ref of a call made in this investigation"
-            )
+            return f"retract_finding rejected: {_NOT_EXECUTED}"
         active = {f.id for f in self.ledger.active()}
         if args.finding_id not in active:
             return "retract_finding rejected: finding_id is not an active finding"
@@ -444,12 +441,28 @@ class Investigator:
                 added.append(finding_id)
         cited = raw.get("evidence_ids")
         if isinstance(cited, list):
+            cited = [self._cite(item, raw.get("summary")) for item in cited]
             raw["evidence_ids"] = cited + [i for i in added if i not in cited]
+        if isinstance(raw.get("culprit"), str):
+            # `ConfigMap/checkout-config` names the same object as the kind/name form verdicts take.
+            raw["culprit"] = raw["culprit"].lower()
         try:
             verdict = Verdict.model_validate({**raw, "source": "agent"})
         except ValidationError as e:
             return None, _problems(e)
         return verdict, verdict.validate_against(self.ledger) + self._culprit_problems(verdict.culprit)
+
+    def _cite(self, item: object, summary: object) -> object:
+        """A cited tool_call:// ref of an executed call, recorded as an implicit finding and cited by its
+        id; anything else unchanged. An unexecuted ref is kept, and fails validation as a finding id would."""
+        if not isinstance(item, str) or not re.fullmatch(EVIDENCE_REF, item):
+            return item
+        claim = (summary if isinstance(summary, str) and summary.strip() else "cited by the verdict")[:200]
+        finding_id, note = self._add_finding(
+            {"claim": claim, "evidence_ref": item}, "cited ref", implicit=True
+        )
+        self._note(note)
+        return finding_id if finding_id is not None else item
 
     def _culprit_problems(self, culprit: str | None) -> list[str]:
         """A culprit that is a change in the timeline must be eligible, whatever else names it; any other

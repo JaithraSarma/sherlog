@@ -183,8 +183,9 @@ def render(turn: Turn, session: str, *, recent: Sequence[Evidence], dropped: Seq
         _section("Alert:", wrap_untrusted(turn.alert, session, cap)),
         f"Budget left: {turn.budget}."
         + (
-            " The investigation is ending: reply with your verdict as one JSON object, citing finding ids "
-            f"from the ledger and up to {MAX_NEW_FINDINGS} new findings.\ncategory: {VOCABULARY}"
+            " The investigation is ending: reply with your verdict as one JSON object. evidence_ids may be "
+            f"finding ids from the ledger or tool_call:// refs of calls made; new_findings may add up to "
+            f"{MAX_NEW_FINDINGS}.\ncategory: {VOCABULARY}"
             if turn.final
             else ""
         ),

@@ -596,3 +596,16 @@ async def test_a_sampling_profile_replaces_the_production_default():
     await session.chat("reasoning", MESSAGES)
     body = server.chat_bodies()[0]
     assert (body["temperature"], body["seed"]) == (1.0, 9)
+
+
+def test_an_unexpected_generation_shape_is_logged_without_its_values(caplog):
+    caplog.set_level(logging.WARNING, logger="sherlog.llm")
+    generation = {
+        "tool_calls": [{"function": {"name": "kube_describe", "arguments": {"kind": "secretvalue"}}}]
+    }
+    sent = refused_values({"failed_generation": json.dumps(generation)}, "errors: /kind : must be one of")
+    assert sent is None
+    [record] = [r for r in caplog.records if "failed_generation shape" in r.getMessage()]
+    message = record.getMessage()
+    assert "{tool_calls: [{function: {name: str, arguments: {kind: str}}}, ...]}" in message
+    assert "secretvalue" not in message and "kube_describe" not in message

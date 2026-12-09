@@ -892,3 +892,58 @@ async def test_cached_prompt_tokens_are_reported_across_a_resume():
     gateway = replay_gateway(OOM, start_step=5, attempt=2)
     result = await (await investigator(llm, gateway=gateway)).run(OOM.alert, checkpoint=saved[-1])
     assert (result.cached_tokens, result.tokens) == (3000, 3 * 2800)
+
+
+async def test_a_verdict_may_cite_executed_tool_calls_directly():
+    summary = "cartservice is OOMKilled at its new 32Mi limit. " * 8
+    llm = ScriptedLLM(
+        [CONCLUDED, structured(verdict(evidence_ids=[SWEEP_REFS[1], SWEEP_REFS[3]], summary=summary[:400]))]
+    )
+    result = await (await investigator(llm)).run(OOM.alert)
+    assert (result.stopped_by, result.verdict.source) == ("concluded", "agent")
+    assert result.verdict.evidence_ids == ["f_1", "f_2"]
+    findings = result.ledger.active()
+    assert [(f.evidence_ref, f.implicit) for f in findings] == [(SWEEP_REFS[1], True), (SWEEP_REFS[3], True)]
+    # The claim is the verdict's own summary, cut short, and the ledger data says it was implicit.
+    assert findings[0].claim == summary[:200]
+    assert result.ledger.to_dict()["findings"][0]["implicit"] is True
+
+
+async def test_a_cited_ref_of_a_call_never_made_is_rejected():
+    llm = ScriptedLLM(
+        [
+            CONCLUDED,
+            structured(verdict(evidence_ids=["tool_call://kube_events/9"])),
+            structured(verdict(evidence_ids=[SWEEP_REFS[1]])),
+        ]
+    )
+    result = await (await investigator(llm)).run(OOM.alert)
+    retry = user_message(llm.reasoning_bodies()[2])
+    assert "cited ref rejected: evidence_ref is not the ref of a call made in this investigation" in retry
+    assert "verdict rejected" in retry
+    assert result.verdict.source == "agent"
+
+
+async def test_an_invented_finding_id_is_still_rejected():
+    llm = ScriptedLLM([CONCLUDED, structured(verdict(evidence_ids=["f_3"])), structured("{")])
+    result = await (await investigator(llm)).run(OOM.alert)
+    assert "evidence id f_3 is not in the findings ledger" in user_message(llm.reasoning_bodies()[2])
+    assert result.verdict.source == "baseline_fallback"
+
+
+async def test_a_culprit_is_compared_in_lowercase():
+    scenario = SCENARIOS["bad-configmap-checkout"]
+    llm = ScriptedLLM(
+        [
+            CONCLUDED,
+            structured(
+                verdict(
+                    primary_category="config-error",
+                    evidence_ids=[SWEEP_REFS[3]],
+                    culprit="ConfigMap/checkout-config",
+                )
+            ),
+        ]
+    )
+    result = await (await investigator(llm, scenario, gateway=replay_gateway(scenario))).run(scenario.alert)
+    assert (result.verdict.source, result.verdict.culprit) == ("agent", "configmap/checkout-config")

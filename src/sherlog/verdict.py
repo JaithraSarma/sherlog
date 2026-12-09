@@ -22,6 +22,9 @@ class Finding(BaseModel):
     evidence_ref: str = Field(pattern=EVIDENCE_REF)
     retracted_by: str | None = Field(default=None, pattern=FINDING_ID)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    # Made by code from a verdict that cited a tool result directly; its claim is the verdict's summary,
+    # not an observation the model wrote down, and readers are shown the difference.
+    implicit: bool = False
 
 
 def _number(finding_id: str) -> int:
@@ -48,9 +51,13 @@ class FindingsLedger:
         """The investigation's clock, for callers that judge how recent evidence is."""
         return self._clock()
 
-    def add(self, claim: str, evidence_ref: str) -> Finding:
+    def add(self, claim: str, evidence_ref: str, *, implicit: bool = False) -> Finding:
         finding = Finding(
-            id=f"f_{self._next_id}", claim=claim, evidence_ref=evidence_ref, created_at=self._clock()
+            id=f"f_{self._next_id}",
+            claim=claim,
+            evidence_ref=evidence_ref,
+            created_at=self._clock(),
+            implicit=implicit,
         )
         self._findings[finding.id] = finding
         self._next_id += 1

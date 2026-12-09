@@ -75,6 +75,18 @@ def _at(value: Any, pointer: str) -> Any:
     return value
 
 
+def _shape(value: Any, depth: int = 5) -> str:
+    """`value`'s structure with every leaf replaced by its type name, e.g. `{name: str, arguments: str}`."""
+    if isinstance(value, dict):
+        if depth == 0:
+            return "{...}"
+        inner = ", ".join(f"{untrusted_field(str(k), 40)}: {_shape(v, depth - 1)}" for k, v in value.items())
+        return "{" + inner + "}"
+    if isinstance(value, list):
+        return f"[{_shape(value[0], depth - 1)}, ...]" if value and depth else "[]"
+    return type(value).__name__
+
+
 def refused_values(body: dict[str, Any], message: str) -> str | None:
     """What the model sent that the provider refused: the tool name and the values at the paths the
     refusal names, read from `failed_generation`, each redacted, whitelisted and capped. Never the generation
@@ -105,6 +117,11 @@ def refused_values(body: dict[str, Any], message: str) -> str | None:
     for pointer in dict.fromkeys(_REFUSED_PATH.findall(message)):
         value = _at(target, pointer)
         if value is _MISSING:
+            # Not where Groq's refusals put it so far: log the generation's shape (keys and types, never
+            # values), so the next refusal shows where to look.
+            logger.warning(
+                "refused value %s not found; failed_generation shape: %s", pointer, _shape(generation)
+            )
             continue
         text = value if isinstance(value, str) else canonical_json(value)
         parts.append(f"{pointer}={untrusted_field(text, _SENT_VALUE_MAX_CHARS)}")
