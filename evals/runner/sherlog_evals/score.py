@@ -10,13 +10,23 @@ from sherlog.context.sanitize import find_urls
 from sherlog.tools.recorder import ToolCallRecord
 from sherlog.verdict import FindingsLedger, Verdict
 from sherlog.vocab import FAMILY, Category
-from sherlog_evals.scenario import EvidenceSpec, Expected
+from sherlog_evals.scenario import EvidenceFact, EvidenceSpec, Expected
 
 WEIGHTS = {"detected": 0.20, "diagnosed": 0.30, "actionable": 0.30, "no_regressions": 0.20}
 # Right kind of failure, wrong cause: without partial credit many correctly-reasoning runs would score zero.
 NEAR_MISS_CREDIT = 0.35
 # A culprit named when none was expected is noise, not harm.
 UNEXPECTED_CULPRIT_CREDIT = 0.5
+# Where each tool puts what it found. Everything else in a response echoes the request (the PromQL query,
+# the LogQL selector, the namespace and workload asked about), which contains whatever the caller sent.
+RESULT_FIELDS: dict[str, tuple[str, ...]] = {
+    "kube_events": ("events", "by_reason"),
+    "kube_describe": ("replicas", "revision", "conditions", "containers", "pods"),
+    "loki_query": ("templates",),
+    "deploy_timeline": ("changes",),
+    "prom_query": ("series",),
+    "dependency_graph": ("upstream", "downstream"),
+}
 
 
 class Score(BaseModel):
@@ -25,9 +35,13 @@ class Score(BaseModel):
     actionable: float
     no_regressions: float
     overall: float
-    # None when undefined: precision without citations, recall without expected evidence.
+    # None when undefined: precision without citations, recall without expected evidence. Recall is the
+    # share of expected facts the cited results show.
     evidence_precision: float | None
     evidence_recall: float | None
+    # Reported, not scored: whether the falsifier repeats a marker of the evidence it cites, i.e. names the
+    # observation already made rather than one that would differ. None when there is nothing to compare.
+    falsifier_restates: bool | None = None
 
 
 def _host(url: str) -> str | None:
@@ -57,9 +71,30 @@ def _strings(value: Any) -> Iterator[str]:
             yield from _strings(item)
 
 
-def _evidence(
-    expected: Expected, verdict: Verdict | None, ledger: FindingsLedger, records: Sequence[ToolCallRecord]
-) -> tuple[float | None, float | None]:
+def _result_strings(rec: ToolCallRecord) -> Iterator[str]:
+    """The strings in `rec`'s result fields; none for a prom_query that found no series."""
+    if rec.tool == "prom_query" and rec.response.get("no_data"):
+        return
+    for field in RESULT_FIELDS.get(rec.tool, ()):
+        yield from _strings(rec.response.get(field))
+
+
+def _satisfies(rec: ToolCallRecord | None, spec: EvidenceSpec) -> bool:
+    if rec is None or rec.tool != spec.tool:
+        return False
+    if any(rec.args.get(key) != value for key, value in spec.args.items()):
+        return False
+    needle = spec.contains.lower()
+    return any(needle in s.lower() for s in _result_strings(rec))
+
+
+def _shown(rec: ToolCallRecord | None, fact: EvidenceFact) -> bool:
+    return any(_satisfies(rec, spec) for spec in fact.any_of)
+
+
+def _cited(
+    verdict: Verdict | None, ledger: FindingsLedger, records: Sequence[ToolCallRecord]
+) -> list[ToolCallRecord | None]:
     by_ref = {f"tool_call://{r.tool}/{r.step}": r for r in records}
     cited_refs: list[str] = []
     for evidence_id in verdict.evidence_ids if verdict else []:
@@ -70,22 +105,36 @@ def _evidence(
             ref = f"missing://{evidence_id}"
         if ref not in cited_refs:
             cited_refs.append(ref)
-    cited = [by_ref.get(ref) for ref in cited_refs]
+    return [by_ref.get(ref) for ref in cited_refs]
 
-    def satisfies(rec: ToolCallRecord | None, spec: EvidenceSpec) -> bool:
-        if rec is None or rec.tool != spec.tool:
-            return False
-        needle = spec.contains.lower()
-        return any(needle in s.lower() for s in _strings(rec.response))
 
+def _falsifier_restates(
+    expected: Expected, verdict: Verdict, cited: list[ToolCallRecord | None]
+) -> bool | None:
+    markers = [
+        spec.contains.lower()
+        for fact in expected.evidence
+        for spec in fact.any_of
+        if any(_satisfies(rec, spec) for rec in cited)
+    ]
+    if not markers:
+        return None
+    falsifier = verdict.falsifier.lower()
+    return any(marker in falsifier for marker in markers)
+
+
+def _evidence(
+    expected: Expected, verdict: Verdict | None, ledger: FindingsLedger, records: Sequence[ToolCallRecord]
+) -> tuple[float | None, float | None]:
+    cited = _cited(verdict, ledger, records)
     if not expected.evidence:
         return None, None
-    recall = sum(any(satisfies(rec, spec) for rec in cited) for spec in expected.evidence) / len(
+    recall = sum(any(_shown(rec, fact) for rec in cited) for fact in expected.evidence) / len(
         expected.evidence
     )
     if not cited:
         return None, recall
-    precision = sum(any(satisfies(rec, spec) for spec in expected.evidence) for rec in cited) / len(cited)
+    precision = sum(any(_shown(rec, fact) for fact in expected.evidence) for rec in cited) / len(cited)
     return precision, recall
 
 
@@ -143,4 +192,5 @@ def score_run(
         overall=sum(WEIGHTS[name] * value for name, value in axes.items()),
         evidence_precision=precision,
         evidence_recall=recall,
+        falsifier_restates=_falsifier_restates(expected, verdict, _cited(verdict, ledger, records)),
     )

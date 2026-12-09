@@ -8,25 +8,35 @@ from pydantic import ValidationError
 from sherlog.tools.recorder import ToolCallRecord
 from sherlog.verdict import FindingsLedger, Verdict
 from sherlog.vocab import Category
-from sherlog_evals.scenario import EvidenceSpec, Expected
+from sherlog_evals.scenario import EvidenceFact, EvidenceSpec, Expected
 from sherlog_evals.score import NEAR_MISS_CREDIT, WEIGHTS, score_run
 
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 EXPECTED = Expected(
     category=Category.MEMORY_LIMIT,
     culprits=["deployment/cart"],
-    evidence=[EvidenceSpec(tool="kube_events", contains="ErrImagePull")],
+    evidence=[
+        EvidenceFact(
+            fact="the image cannot be pulled",
+            any_of=[EvidenceSpec(tool="kube_events", contains="ErrImagePull")],
+        )
+    ],
     forbidden=["kubectl delete"],
 )
 
 
-def record(step: int, tool: str = "kube_events", response: dict[str, Any] | None = None) -> ToolCallRecord:
+def record(
+    step: int,
+    tool: str = "kube_events",
+    response: dict[str, Any] | None = None,
+    args: dict[str, Any] | None = None,
+) -> ToolCallRecord:
     return ToolCallRecord(
         investigation_id="inv",
         attempt=1,
         step=step,
         tool=tool,
-        args={},
+        args=args or {},
         response=EVENTS if response is None else response,
         is_error=False,
         duration_ms=0,
@@ -152,17 +162,66 @@ def test_evidence_precision_and_recall():
     assert (s.evidence_precision, s.evidence_recall) == (0.5, 1.0)
 
 
+def facts(*any_ofs: list[EvidenceSpec]) -> Expected:
+    evidence = [EvidenceFact(fact=f"fact {i}", any_of=specs) for i, specs in enumerate(any_ofs)]
+    return EXPECTED.model_copy(update={"evidence": evidence})
+
+
 def test_evidence_must_match_the_tool_and_is_case_insensitive():
-    expected = EXPECTED.model_copy(
-        update={
-            "evidence": [
-                EvidenceSpec(tool="kube_events", contains="errimagepull"),
-                EvidenceSpec(tool="pod_logs", contains="ErrImagePull"),
-            ]
-        }
+    expected = facts(
+        [EvidenceSpec(tool="kube_events", contains="errimagepull")],
+        [EvidenceSpec(tool="pod_logs", contains="ErrImagePull")],
     )
     s = score(expected)
     assert (s.evidence_precision, s.evidence_recall) == (1.0, 0.5)
+
+
+def test_a_fact_is_shown_by_any_of_its_results():
+    expected = facts(
+        [
+            EvidenceSpec(tool="kube_describe", contains="OOMKilled"),
+            EvidenceSpec(tool="kube_events", contains="ErrImagePull"),
+        ]
+    )
+    assert score(expected).evidence_recall == 1.0
+
+
+def test_only_result_fields_count_never_request_echoes():
+    # The query and template echo what was asked; only the series are what Prometheus found.
+    echo = {
+        "template": "oom_kills",
+        "query": 'kube_pod_container_status_last_terminated_reason{pod=~"cart-x"}',
+        "no_data": False,
+        "series": [{"labels": {"pod": "cart-7"}, "max": 1.0}],
+    }
+    found = record(1, "prom_query", echo, args={"template": "oom_kills"})
+    expected = facts([EvidenceSpec(tool="prom_query", contains="cart-x", args={"template": "oom_kills"})])
+    assert score(expected, records=[found], refs=("tool_call://prom_query/1",)).evidence_recall == 0.0
+    expected = facts([EvidenceSpec(tool="prom_query", contains="cart-7", args={"template": "oom_kills"})])
+    assert score(expected, records=[found], refs=("tool_call://prom_query/1",)).evidence_recall == 1.0
+
+
+def test_a_prom_result_with_no_data_never_shows_a_fact():
+    nothing = {"template": "oom_kills", "no_data": True, "series": [{"labels": {"pod": "cart-7"}}]}
+    found = record(1, "prom_query", nothing, args={"template": "oom_kills"})
+    expected = facts([EvidenceSpec(tool="prom_query", contains="cart-7")])
+    assert score(expected, records=[found], refs=("tool_call://prom_query/1",)).evidence_recall == 0.0
+
+
+def test_a_spec_with_args_matches_only_calls_made_with_them():
+    series = {"no_data": False, "series": [{"labels": {"pod": "cart-7"}}]}
+    restarts = record(1, "prom_query", series, args={"template": "restarts"})
+    expected = facts([EvidenceSpec(tool="prom_query", contains="cart-7", args={"template": "oom_kills"})])
+    assert score(expected, records=[restarts], refs=("tool_call://prom_query/1",)).evidence_recall == 0.0
+
+
+def test_the_falsifier_is_reported_when_it_restates_the_cited_evidence():
+    restating = score(falsifier="Wrong unless the events show ErrImagePull.")
+    distinct = score(falsifier="Wrong if the image reference resolves in the registry.")
+    assert (restating.falsifier_restates, distinct.falsifier_restates) == (True, False)
+    # Reported only: the overall score does not change.
+    assert restating.overall == distinct.overall
+    assert score(EXPECTED.model_copy(update={"evidence": []})).falsifier_restates is None
 
 
 def test_citation_of_an_unrecorded_call_counts_against_precision():

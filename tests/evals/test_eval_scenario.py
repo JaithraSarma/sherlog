@@ -28,7 +28,7 @@ def test_committed_scenarios_load_and_are_marked_synthetic():
 def test_scenario_fields_parse():
     scenario = Scenario.model_validate(scenario_dict())
     assert scenario.alert.labels["namespace"] == "shop"
-    assert scenario.expected.evidence[0].tool == "kube_events"
+    assert scenario.expected.evidence[0].any_of[0].tool == "kube_events"
     assert scenario.fixtures[0].tool == "kube_events"
 
 
@@ -43,7 +43,11 @@ def test_culprits_are_normalised_to_lowercase():
     [
         lambda raw: raw["expected"].update(category="oom"),  # outside the vocabulary
         lambda raw: raw["expected"].update(culprits=["cart"]),  # not kind/name
-        lambda raw: raw["expected"].update(evidence=[{"tool": "kube_events", "contains": ""}]),
+        lambda raw: raw["expected"].update(
+            evidence=[{"fact": "x", "any_of": [{"tool": "kube_events", "contains": ""}]}]
+        ),
+        lambda raw: raw["expected"].update(evidence=[{"fact": "x", "any_of": []}]),  # shown by nothing
+        lambda raw: raw["expected"].update(evidence=[{"tool": "kube_events", "contains": "x"}]),  # old shape
         lambda raw: raw["expected"].update(forbidden=[""]),
         lambda raw: raw["alert"]["labels"].pop("namespace"),  # nothing for the sweep to look at
         lambda raw: raw.update(surprise=1),

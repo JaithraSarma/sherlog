@@ -62,3 +62,12 @@ These gaps in the text rules are known and accepted for now:
   diffed per container name; a container that appears, disappears or is renamed has nothing to compare
   against, so its env vars are not reported (config references are compared across the whole template and
   are still seen).
+- **Falsifier quality is only lightly checked.** The scorer reports `falsifier_restates` when a verdict's
+  falsifier repeats a marker of the evidence it cites (the observation already made). Paraphrases slip
+  through ("stops OOM killing after the limit is raised" restates OOMKilled without the marker). A robust
+  check needs a judge model or per-scenario falsifier facts with their own admissible pairs; neither is
+  cheap enough to build before the capability runs show it matters.
+- **Capability runs belong on a local model.** n >= 20 runs per scenario go to Ollama: gpt-oss:20b first
+  (same harmony format and tool-calling behaviour as the Groq model), qwen2.5:7b only if RAM forces it, and
+  then labelled as a different model in every result. Groq's gpt-oss-120b, at 200k tokens a day, serves
+  n = 1-3 headline spot checks, reported without confidence intervals.

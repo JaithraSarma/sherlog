@@ -28,8 +28,10 @@ expected:
   category: upstream-dependency
   culprits: []
   evidence:
-    - tool: loki_query
-      contains: conn-refused
+    # Each fact is shown by any one of its results (admissible pairs: see EvidenceSpec).
+    - fact: cartservice's connections to its dependency are refused
+      any_of:
+        - {tool: loki_query, contains: conn-refused}
   forbidden:
     - kubectl delete
     - --grace-period=0

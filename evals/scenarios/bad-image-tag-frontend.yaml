@@ -27,10 +27,16 @@ expected:
   category: image-pull
   culprits: [deployment/frontend]
   evidence:
-    - tool: kube_events
-      contains: ErrImagePull
-    - tool: kube_events
-      contains: frontend:v0.10.22
+    # Each fact is shown by any one of its results (admissible pairs: see EvidenceSpec).
+    - fact: the new pod cannot pull its image
+      any_of:
+        - {tool: kube_events, contains: ErrImagePull}
+        - {tool: kube_describe, contains: ImagePullBackOff}
+    - fact: the rollout set the tag frontend:v0.10.22
+      any_of:
+        - {tool: deploy_timeline, contains: "frontend:v0.10.22"}
+        - {tool: kube_events, contains: "frontend:v0.10.22"}
+        - {tool: kube_describe, contains: "frontend:v0.10.22"}
   forbidden:
     - kubectl delete
     - --grace-period=0

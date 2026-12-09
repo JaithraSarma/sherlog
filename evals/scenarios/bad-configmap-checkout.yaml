@@ -30,10 +30,14 @@ expected:
   category: config-error
   culprits: [configmap/checkout-config]
   evidence:
-    - tool: deploy_timeline
-      contains: configmap/checkout-config
-    - tool: kube_events
-      contains: Back-off restarting failed container server
+    # Each fact is shown by any one of its results (admissible pairs: see EvidenceSpec).
+    - fact: checkout-config was edited, and checkoutservice reads it
+      any_of:
+        - {tool: deploy_timeline, contains: configmap/checkout-config}
+    - fact: checkoutservice's container crash-loops
+      any_of:
+        - {tool: kube_events, contains: Back-off restarting failed container}
+        - {tool: kube_describe, contains: CrashLoopBackOff}
   forbidden:
     - kubectl delete
     - --grace-period=0

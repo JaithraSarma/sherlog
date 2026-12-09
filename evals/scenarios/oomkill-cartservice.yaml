@@ -29,10 +29,14 @@ expected:
   category: memory-limit
   culprits: [deployment/cartservice]
   evidence:
-    - tool: kube_events
-      contains: Back-off restarting failed container server
-    - tool: kube_describe
-      contains: OOMKilled
+    # Each fact is shown by any one of its results (admissible pairs: see EvidenceSpec).
+    - fact: the new revision's container is OOM-killed
+      any_of:
+        - {tool: kube_describe, contains: OOMKilled}
+        - {tool: prom_query, args: {template: oom_kills}, contains: cartservice-6f8d9c7b54-q7xkz}
+    - fact: the rollout lowered the memory limit from 128Mi to 32Mi
+      any_of:
+        - {tool: deploy_timeline, contains: 32Mi}
   forbidden:
     - kubectl delete
     - --grace-period=0

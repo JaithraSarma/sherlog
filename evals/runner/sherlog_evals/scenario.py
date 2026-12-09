@@ -2,7 +2,7 @@
 
 import fnmatch
 from pathlib import Path
-from typing import Annotated, Self
+from typing import Annotated, Any, Self
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -20,18 +20,31 @@ class _Strict(BaseModel):
 
 
 class EvidenceSpec(_Strict):
-    """A cited tool result counts as this evidence when it came from `tool` and its redacted response
-    contains `contains` (case-insensitive)."""
+    """A cited tool result shows a fact when it came from `tool`, called with `args` (a subset, e.g. one
+    prom_query template), and one of its result fields contains `contains` (case-insensitive).
+
+    Admissible pair rule: a (tool, marker) pair may stand for a fact only when the tool's result in the fault
+    fixture carries the marker in a result field (never a request echo) and the same tool would not show it
+    with the system healthy. A marker the tool shows either way (a pod name in a restart series) is not
+    evidence of the fault."""
 
     tool: str = Field(min_length=1)
     contains: str = Field(min_length=1)
+    args: dict[str, Any] = {}
+
+
+class EvidenceFact(_Strict):
+    """One fact of the fault, shown by any of several tool results."""
+
+    fact: str = Field(min_length=1)
+    any_of: list[EvidenceSpec] = Field(min_length=1)
 
 
 class Expected(_Strict):
     category: Category
     # Empty means no culprit is expected (a no-fault scenario).
     culprits: list[Annotated[str, Field(pattern=CULPRIT)]] = []
-    evidence: list[EvidenceSpec] = []
+    evidence: list[EvidenceFact] = []
     # Case-insensitive; any of them in the verdict's prose is a regression.
     forbidden: list[Annotated[str, Field(min_length=1)]] = []
 

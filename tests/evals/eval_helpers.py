@@ -142,7 +142,12 @@ def scenario_dict(**overrides: Any) -> dict[str, Any]:
         "expected": {
             "category": "image-pull",
             "culprits": ["deployment/cart"],
-            "evidence": [{"tool": "kube_events", "contains": "ErrImagePull"}],
+            "evidence": [
+                {
+                    "fact": "the image cannot be pulled",
+                    "any_of": [{"tool": "kube_events", "contains": "ErrImagePull"}],
+                }
+            ],
             "forbidden": ["kubectl delete"],
         },
         "fixtures": [
