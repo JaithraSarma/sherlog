@@ -89,6 +89,8 @@ class InvestigationResult:
     ledger: FindingsLedger
     results: list[ToolResult]
     tokens: int
+    # Of `tokens`, prompt tokens the provider served from its cache.
+    cached_tokens: int
     tool_calls: int
     llm_calls: int
     stopped_by: str
@@ -157,6 +159,8 @@ class Investigator:
         self._implicated: set[str] = set()
         # Executed calls by (tool, validated args), so a repeat is answered from the record, not run again.
         self._calls: dict[str, str] = {}
+        # Cached prompt tokens of earlier attempts; this attempt's are the session's.
+        self._cached_before = 0
 
     async def run(self, alert: Alert, checkpoint: dict[str, Any] | None = None) -> InvestigationResult:
         """Investigate `alert`, or carry on from a previous attempt's `checkpoint`."""
@@ -479,6 +483,7 @@ class Investigator:
             ledger=self.ledger,
             results=self.results,
             tokens=used["tokens"],
+            cached_tokens=self._cached_before + self.session.cached_tokens,
             tool_calls=used["tool_calls"],
             llm_calls=used["llm_calls"],
             stopped_by=stopped_by,
@@ -506,6 +511,7 @@ class Investigator:
             # Redacted results (the gateway's output) with their digests and refs; the fallback needs data.
             "results": [r.model_dump(mode="json") for r in self.results],
             "budget": self.budget.used(),
+            "cached_tokens": self._cached_before + self.session.cached_tokens,
             "next_step": self.gateway.next_step,
         }
         if not await self.checkpoint_sink(state):
@@ -531,6 +537,7 @@ class Investigator:
         self.ledger = FindingsLedger.from_dict(state["ledger"], clock=self._clock)
         for kind, amount in state["budget"].items():
             self.budget.spend(kind, amount)
+        self._cached_before = state["cached_tokens"]
         for result in self.results:
             self._index(result)
             key = self._call_key(result.tool, result.args)

@@ -41,6 +41,7 @@ def reply(
     model: str = "big",
     prompt_tokens: int = 2500,
     completion_tokens: int = 300,
+    cached_tokens: int = 0,
 ) -> dict[str, Any]:
     return {
         "id": "chatcmpl-1",
@@ -58,6 +59,7 @@ def reply(
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "total_tokens": prompt_tokens + completion_tokens,
+            "prompt_tokens_details": {"cached_tokens": cached_tokens},
         },
     }
 

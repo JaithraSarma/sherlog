@@ -24,6 +24,8 @@ class LLMResponse(BaseModel):
     provider: str
     prompt_tokens: int
     completion_tokens: int
+    # Of `prompt_tokens`, those the provider served from its prompt cache (Groq bills them apart).
+    cached_tokens: int = 0
     # "length" means the reply hit the completion cap and is cut off; callers parsing it must not trust it.
     # "tool_use_failed" means the provider refused the model's tool call (see `error`) and nothing came back.
     finish_reason: str | None = None

@@ -30,10 +30,15 @@ class RunRecord(BaseModel):
     # Wall-clock, so it differs between identical runs: kept out of runs.jsonl and written to timing.json.
     time_to_hypothesis_s: float | None = Field(default=None, exclude=True)
     total_tokens: int
+    # Of `total_tokens`, prompt tokens the provider served from its cache.
+    cached_tokens: int = 0
     tool_calls: int
     llm_calls: int
     provider: str | None
     model: str | None
+    # The sampling profile of a run that called a model (None for the LLM-free baseline).
+    temperature: float | None = None
+    seed: int | None = None
     cassette_wildcard_hits: int
     cassette_misses: int
 
@@ -57,6 +62,7 @@ class ScenarioSummary(BaseModel):
     evidence_precision: float | None
     evidence_recall: float | None
     mean_total_tokens: float | None
+    mean_cached_tokens: float | None = None
     mean_tool_calls: float | None
     mean_llm_calls: float | None
     providers: list[str]
@@ -105,6 +111,7 @@ def summarise_scenario(runs: Sequence[RunRecord], n_expected: int) -> ScenarioSu
         evidence_precision=_mean([s.evidence_precision for s in scores]),
         evidence_recall=_mean([s.evidence_recall for s in scores]),
         mean_total_tokens=_mean([r.total_tokens for r in scored]),
+        mean_cached_tokens=_mean([r.cached_tokens for r in scored]),
         mean_tool_calls=_mean([r.tool_calls for r in scored]),
         mean_llm_calls=_mean([r.llm_calls for r in scored]),
         providers=sorted({f"{r.provider}/{r.model}" for r in scored if r.provider}),
@@ -145,7 +152,7 @@ def render_markdown(summary: Summary) -> str:
         "check plumbing, not capability (ADR 0010).",
         "",
         "| scenario | arm | scored/expected | mean overall [95% CI] | accuracy | near-miss | evidence P/R "
-        "| tool calls | tokens | wildcard/misses | flags |",
+        "| tool calls | tokens (cached) | wildcard/misses | flags |",
         "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for s in summary.scenarios:
@@ -160,7 +167,8 @@ def render_markdown(summary: Summary) -> str:
             f"| {s.scenario_id} | {s.arm} | {s.n_scored}/{s.n_expected} | {_num(s.mean_overall)}{ci} "
             f"| {_num(s.accuracy)} | {_num(s.near_miss_rate)} "
             f"| {_num(s.evidence_precision)}/{_num(s.evidence_recall)} | {_num(s.mean_tool_calls, 1)} "
-            f"| {_num(s.mean_total_tokens, 0)} | {s.cassette_wildcard_hits}/{s.cassette_misses} "
+            f"| {_num(s.mean_total_tokens, 0)} ({_num(s.mean_cached_tokens, 0)}) "
+            f"| {s.cassette_wildcard_hits}/{s.cassette_misses} "
             f"| {', '.join(flags) or '-'} |"
         )
     unrecorded = [s.scenario_id for s in summary.scenarios if s.not_recorded]

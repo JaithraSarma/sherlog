@@ -19,7 +19,7 @@ from sherlog.errors import (
 )
 from sherlog.llm.budget import InvestigationBudget, MemoryDailyBudget
 from sherlog.llm.cassette import LLMCassette
-from sherlog.llm.client import LLMClient, estimate_tokens, refused_values
+from sherlog.llm.client import LLMClient, Sampling, estimate_tokens, refused_values
 from sherlog.llm.limiter import RateLimiter
 from sherlog.vocab import Category
 
@@ -50,6 +50,7 @@ def completion(
     tool_calls: list | None = None,
     finish: str = "stop",
     model: str = AS_ASKED,
+    cached: int | None = None,
 ) -> dict:
     body: dict[str, Any] = {
         "id": "chatcmpl-1",
@@ -66,6 +67,8 @@ def completion(
     }
     if usage:
         body["usage"] = {"prompt_tokens": 40, "completion_tokens": 10, "total_tokens": 50}
+        if cached is not None:
+            body["usage"]["prompt_tokens_details"] = {"cached_tokens": cached}
     return body
 
 
@@ -570,3 +573,26 @@ async def test_a_reply_from_a_substituted_model_is_a_framework_error(role):
     session = await client.for_investigation("inv-1")
     with pytest.raises(MixedProviderRun, match="answered by groq big-but-smaller"):
         await session.chat(role, MESSAGES)
+
+
+async def test_cached_prompt_tokens_are_kept_apart_and_spared_the_daily_breaker():
+    client, server, daily, _ = make()
+    server.replies += [ok(cached=30), ok()]
+    budget = InvestigationBudget(client.settings)
+    session = await client.for_investigation("inv-1", budget=budget)
+    first = await session.chat("reasoning", MESSAGES)
+    second = await session.chat("reasoning", MESSAGES)
+    assert (first.cached_tokens, second.cached_tokens, session.cached_tokens) == (30, 0, 30)
+    # The daily quota is charged without the cached prompt tokens; the investigation's cap is charged in full.
+    assert await daily.used("big") == (40 - 30 + 10) + 50
+    assert budget.used()["tokens"] == 100
+    assert REGISTRY.get_sample_value("llm_cached_tokens_total", {"model": "big"}) >= 30
+
+
+async def test_a_sampling_profile_replaces_the_production_default():
+    client, server, _, _ = make()
+    server.replies.append(ok())
+    session = await client.for_investigation("inv-1", sampling=Sampling(temperature=1.0, seed=9))
+    await session.chat("reasoning", MESSAGES)
+    body = server.chat_bodies()[0]
+    assert (body["temperature"], body["seed"]) == (1.0, 9)

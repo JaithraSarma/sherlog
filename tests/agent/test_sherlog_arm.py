@@ -134,3 +134,12 @@ async def test_a_recording_replays_identically_however_long_it_took(tmp_path, mo
     replayed = await run_scenario(UPSTREAM, 0, "sherlog", settings=config, arm=replay_arm)
     assert recorded.llm_calls == 2
     assert replayed.model_dump() == recorded.model_dump()
+
+
+async def test_eval_runs_sample_with_the_eval_profile_and_record_it(tmp_path):
+    config = settings()
+    llm = tricked()
+    arm = sherlog_arm(client(llm, config), "groq", tmp_path, "record")
+    recorded = await run_scenario(UPSTREAM, 1, "sherlog", settings=config, arm=arm)
+    assert {(b["temperature"], b["seed"]) for b in llm.bodies} == {(1.0, config.seed + 1)}
+    assert (recorded.temperature, recorded.seed) == (1.0, config.seed + 1)

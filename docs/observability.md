@@ -13,6 +13,7 @@ off).
 | `investigations_total` | counter | `outcome` | Attempts by how they ended: `done`, `wall_clock`, `retry`, `dead`, `bug`, `lease_lost` |
 | `investigation_duration_seconds` | histogram | | Wall-clock time of one attempt |
 | `llm_tokens_used_total` | counter | `model` | Prompt plus completion tokens |
+| `llm_cached_tokens_total` | counter | `model` | Prompt tokens the provider served from its cache (not charged to the daily breaker) |
 | `tool_calls_total` | counter | `tool`, `status` | Recorded tool calls; names outside the registry are counted as `other` |
 | `rate_limit_hits_total` | counter | `provider` | 429 responses from an LLM provider |
 | `quarantine_fallback_total` | counter | `reason` | Log-triage batches labelled by code instead of the model: `length` (reply cut off), `parse`, `schema`, `disabled` (no model) |

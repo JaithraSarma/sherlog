@@ -874,3 +874,21 @@ async def test_privileged_prompts_never_carry_raw_log_lines():
         assert "zebraquokka" not in json.dumps(privileged)
         assert "kubectl delete" not in json.dumps(privileged)
     assert 'loki_query {namespace="boutique", app="cartservice"}' in user_message(llm.reasoning_bodies()[0])
+
+
+async def test_cached_prompt_tokens_are_reported_across_a_resume():
+    saved: list[dict] = []
+
+    async def sink(state: dict) -> bool:
+        saved.append(json.loads(json.dumps(state)))
+        return True
+
+    llm = ScriptedLLM([reply(finding(), cached_tokens=1000), httpx2.Response(401, json={"error": "no"})])
+    with pytest.raises(LLMUnavailable):
+        await (await investigator(llm, sink=sink)).run(OOM.alert)
+    assert saved[-1]["cached_tokens"] == 1000
+    llm = ScriptedLLM([CONCLUDED, structured(verdict())])
+    llm.script[1]["usage"]["prompt_tokens_details"] = {"cached_tokens": 2000}
+    gateway = replay_gateway(OOM, start_step=5, attempt=2)
+    result = await (await investigator(llm, gateway=gateway)).run(OOM.alert, checkpoint=saved[-1])
+    assert (result.cached_tokens, result.tokens) == (3000, 3 * 2800)

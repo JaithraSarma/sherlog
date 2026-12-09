@@ -31,6 +31,9 @@ INVESTIGATION_DURATION = Histogram(
     buckets=(5, 15, 30, 60, 120, 300, 600, 900, 1800),
 )
 LLM_TOKENS = Counter("llm_tokens_used_total", "Prompt plus completion tokens, per model.", ["model"])
+LLM_CACHED_TOKENS = Counter(
+    "llm_cached_tokens_total", "Prompt tokens the provider served from its cache, per model.", ["model"]
+)
 TOOL_CALLS = Counter("tool_calls_total", "Recorded tool calls, per tool and ok/error.", ["tool", "status"])
 RATE_LIMIT_HITS = Counter("rate_limit_hits_total", "429 responses from an LLM provider.", ["provider"])
 QUARANTINE_FALLBACK = Counter(

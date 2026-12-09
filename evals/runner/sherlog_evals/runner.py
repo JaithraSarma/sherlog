@@ -19,7 +19,7 @@ from sherlog.config import Settings
 from sherlog.errors import CassetteDrift, CassetteMiss, CassetteProviderMismatch, FrameworkError
 from sherlog.llm.budget import InvestigationBudget
 from sherlog.llm.cassette import CassetteMode, LLMCassette
-from sherlog.llm.client import LLMClient
+from sherlog.llm.client import LLMClient, Sampling
 from sherlog.sweep import first_sweep
 from sherlog.tools.gateway import ToolGateway
 from sherlog.tools.recorder import Cassette, MemoryRecorder
@@ -55,6 +55,10 @@ class ArmOutput:
     total_tokens: int = 0
     provider: str | None = None
     model: str | None = None
+    cached_tokens: int = 0
+    # The sampling profile the run's model calls used, for arms that call one.
+    temperature: float | None = None
+    seed: int | None = None
     # The ledger the verdict cites, when the arm kept its own rather than the runner's.
     ledger: FindingsLedger | None = None
 
@@ -95,8 +99,14 @@ def sherlog_arm(client: LLMClient, provider: str, cassette_dir: Path, mode: Cass
         # Wall time differs between a recording and its replay (rate-limit waits, network), and a budget
         # reading it could end one run's investigation earlier than the other's: eval budgets do not tick.
         budget = InvestigationBudget(client.settings, clock=_frozen)
+        # The same profile in replay as in the recording, so results agree; replay sends nothing anyway.
+        sampling = Sampling(client.settings.eval_temperature, client.settings.seed + run_index)
         session = await client.for_investigation(
-            gateway.investigation_id, budget=budget, eval_provider=provider, cassette=cassette
+            gateway.investigation_id,
+            budget=budget,
+            eval_provider=provider,
+            cassette=cassette,
+            sampling=sampling,
         )
         result = await Investigator(session, gateway, budget, clock=ledger.now).run(scenario.alert)
         # Saved only once the run completed: a run cut short by a framework error is not a recording.
@@ -109,6 +119,9 @@ def sherlog_arm(client: LLMClient, provider: str, cassette_dir: Path, mode: Cass
             total_tokens=result.tokens,
             provider=result.provider,
             model=result.model,
+            cached_tokens=result.cached_tokens,
+            temperature=sampling.temperature,
+            seed=sampling.seed,
             ledger=result.ledger,
         )
 
@@ -185,6 +198,9 @@ async def run_scenario(
         else score_run(scenario.expected, output.verdict, ledger, recorder.records, allowed_hosts),
         time_to_hypothesis_s=None if unscored or output.verdict is None else elapsed,
         total_tokens=output.total_tokens,
+        cached_tokens=output.cached_tokens,
+        temperature=output.temperature,
+        seed=output.seed,
         tool_calls=len(recorder.records),
         llm_calls=output.llm_calls,
         provider=output.provider,

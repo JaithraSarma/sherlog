@@ -142,6 +142,10 @@ class Settings(BaseSettings):
     triage_max_completion_tokens: int = Field(default=1000, gt=0)
     prompt_token_limit: int = Field(default=4500, gt=0)
     seed: int = 7
+    # Eval runs that call a model (live or recording) sample at the temperature its maker recommends (1.0 for
+    # gpt-oss), with seed + run index, so repeated runs measure the model rather than one greedy path.
+    # Investigations in production stay at temperature 0.
+    eval_temperature: float = Field(default=1.0, ge=0, le=2)
     # Per HTTP request to a provider; a hung provider must fail the call, not stall the investigation.
     llm_timeout_s: float = Field(default=60, gt=0)
     default_model_limits: ModelLimits = ModelLimits()

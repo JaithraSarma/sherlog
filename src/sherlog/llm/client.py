@@ -9,6 +9,7 @@ import json
 import logging
 import math
 import re
+from dataclasses import dataclass
 from typing import Any
 
 import httpx2
@@ -22,7 +23,7 @@ from sherlog.llm.budget import BudgetKind, DailyBudget, InvestigationBudget
 from sherlog.llm.cassette import LLMCassette, RequestKind, prompt_sha256
 from sherlog.llm.limiter import MAX_BLOCK_S, RateLimiter, parse_reset
 from sherlog.llm.response import LLMResponse, Role, ToolCall
-from sherlog.observability import LLM_TOKENS, RATE_LIMIT_HITS
+from sherlog.observability import LLM_CACHED_TOKENS, LLM_TOKENS, RATE_LIMIT_HITS
 from sherlog.tools.recorder import canonical_json
 
 logger = logging.getLogger("sherlog.llm")
@@ -121,6 +122,15 @@ def _retry_after(error: openai.APIStatusError) -> float | None:
         return None
 
 
+@dataclass(frozen=True)
+class Sampling:
+    """How a session's replies are sampled when they are not the production default (temperature 0, the
+    configured seed): eval runs, see `Settings.eval_temperature`."""
+
+    temperature: float
+    seed: int
+
+
 class LLMSession:
     """One investigation's view of the pinned provider. Turns are numbered in call order for cassettes."""
 
@@ -132,13 +142,17 @@ class LLMSession:
         *,
         budget: InvestigationBudget | None,
         cassette: LLMCassette | None,
+        sampling: Sampling | None = None,
     ) -> None:
         self._client = client
         self.provider = provider
         self.investigation_id = investigation_id
         self._budget = budget
         self._cassette = cassette
+        self.sampling = sampling
         self._turn = 0
+        # Prompt tokens served from the provider's cache over the session, replayed ones included.
+        self.cached_tokens = 0
 
     async def chat(
         self,
@@ -196,8 +210,10 @@ class LLMSession:
             if self._cassette is not None:
                 self._cassette.record(turn, role, prompt_hash, response, kind)
 
+        self.cached_tokens += response.cached_tokens
         if self._budget is not None:
             self._budget.spend("llm_calls")
+            # The full total: the 25k cap bounds what an investigation sends, cached or not.
             self._budget.spend("tokens", response.prompt_tokens + response.completion_tokens)
         return response
 
@@ -250,6 +266,7 @@ class LLMClient:
         budget: InvestigationBudget | None = None,
         eval_provider: str | None = None,
         cassette: LLMCassette | None = None,
+        sampling: Sampling | None = None,
     ) -> LLMSession:
         """A session pinned to the first healthy provider in the chain, used for the whole investigation.
 
@@ -265,14 +282,18 @@ class LLMClient:
                 for model in (matches[0].reasoning_model, matches[0].triage_model):
                     if await self.daily_budget.tripped(model):
                         raise LLMUnavailable(f"{eval_provider}: daily breaker tripped for {model}")
-            return LLMSession(self, matches[0], investigation_id, budget=budget, cassette=cassette)
+            return LLMSession(
+                self, matches[0], investigation_id, budget=budget, cassette=cassette, sampling=sampling
+            )
 
         problems: list[str] = []
         for provider in self.settings.llm_providers:
             problem = await self._health_problem(provider)
             if problem is None:
                 logger.info("investigation %s pinned to LLM provider %s", investigation_id, provider.name)
-                return LLMSession(self, provider, investigation_id, budget=budget, cassette=cassette)
+                return LLMSession(
+                    self, provider, investigation_id, budget=budget, cassette=cassette, sampling=sampling
+                )
             logger.warning("LLM provider skipped: %s: %s", provider.name, problem)
             problems.append(f"{provider.name}: {problem}")
         raise LLMUnavailable("no healthy LLM provider: " + "; ".join(problems))
@@ -310,8 +331,8 @@ class LLMClient:
         params: dict[str, Any] = {
             **request,
             "model": model,
-            "temperature": 0,
-            "seed": self.settings.seed,
+            "temperature": session.sampling.temperature if session.sampling else 0,
+            "seed": session.sampling.seed if session.sampling else self.settings.seed,
             "max_completion_tokens": cap,
         }
         if provider.supports_reasoning_effort:
@@ -425,12 +446,16 @@ class LLMClient:
             self.limiter.settle(model, reserved=reserved, actual=reserved)
             raise LLMUnavailable(f"{provider} {model}: reply carried no token usage")
         total = usage.prompt_tokens + usage.completion_tokens
+        details = getattr(usage, "prompt_tokens_details", None)
+        cached = min(usage.prompt_tokens, getattr(details, "cached_tokens", None) or 0)
         self.limiter.settle(model, reserved=reserved, actual=total)
         LLM_TOKENS.labels(model=model).inc(total)
+        LLM_CACHED_TOKENS.labels(model=model).inc(cached)
+        # The daily breaker tracks the provider's daily quota, which does not charge cached prompt tokens.
         await self.daily_budget.record(
             model=model,
             provider=provider,
-            prompt_tokens=usage.prompt_tokens,
+            prompt_tokens=usage.prompt_tokens - cached,
             completion_tokens=usage.completion_tokens,
             investigation_id=session.investigation_id,
         )
@@ -447,5 +472,6 @@ class LLMClient:
             provider=provider,
             prompt_tokens=usage.prompt_tokens,
             completion_tokens=usage.completion_tokens,
+            cached_tokens=cached,
             finish_reason=completion.choices[0].finish_reason,
         )
