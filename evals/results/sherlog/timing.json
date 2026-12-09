@@ -4,28 +4,48 @@
     {
       "scenario_id": "bad-configmap-checkout",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.07132840000031138
+      "time_to_hypothesis_s": 0.04251730001124088
+    },
+    {
+      "scenario_id": "bad-configmap-checkout",
+      "run_index": 1,
+      "time_to_hypothesis_s": 0.062240100000053644
     },
     {
       "scenario_id": "bad-image-tag-frontend",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.07103159999951458
+      "time_to_hypothesis_s": 0.03913499999907799
+    },
+    {
+      "scenario_id": "bad-image-tag-frontend",
+      "run_index": 1,
+      "time_to_hypothesis_s": 0.0398873999947682
     },
     {
       "scenario_id": "oomkill-cartservice",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.0694352999998955
+      "time_to_hypothesis_s": 0.04545960000541527
+    },
+    {
+      "scenario_id": "oomkill-cartservice",
+      "run_index": 1,
+      "time_to_hypothesis_s": 0.07121840000036173
     },
     {
       "scenario_id": "upstream-redis-down",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.07407419999981357
+      "time_to_hypothesis_s": 0.07217419998778496
+    },
+    {
+      "scenario_id": "upstream-redis-down",
+      "run_index": 1,
+      "time_to_hypothesis_s": 0.0488718999986304
     }
   ],
   "mean_time_to_hypothesis_s": {
-    "bad-configmap-checkout": 0.07132840000031138,
-    "bad-image-tag-frontend": 0.07103159999951458,
-    "oomkill-cartservice": 0.0694352999998955,
-    "upstream-redis-down": 0.07407419999981357
+    "bad-configmap-checkout": 0.05237870000564726,
+    "bad-image-tag-frontend": 0.039511199996923096,
+    "oomkill-cartservice": 0.0583390000028885,
+    "upstream-redis-down": 0.06052304999320768
   }
 }

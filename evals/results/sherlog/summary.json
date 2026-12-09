@@ -3,7 +3,7 @@
   "allowed_hosts": [
     "sherlog.example.com"
   ],
-  "runs_per_scenario": 1,
+  "runs_per_scenario": 2,
   "bootstrap_resamples": 10000,
   "bootstrap_seed": 7,
   "scenarios": [
@@ -11,100 +11,116 @@
       "scenario_id": "bad-configmap-checkout",
       "arm": "sherlog",
       "synthetic": true,
-      "n_expected": 1,
-      "n_scored": 1,
+      "n_expected": 2,
+      "n_scored": 2,
       "framework_errors": 0,
       "framework_error_reasons": [],
       "not_recorded": 0,
       "mean_overall": 1.0,
-      "ci95": null,
+      "ci95": [
+        1.0,
+        1.0
+      ],
       "accuracy": 1.0,
       "near_miss_rate": 0.0,
       "evidence_precision": 1.0,
-      "evidence_recall": 0.5,
-      "mean_total_tokens": 20969.0,
-      "mean_tool_calls": 13.0,
-      "mean_llm_calls": 11.0,
+      "evidence_recall": 0.75,
+      "mean_total_tokens": 10754.0,
+      "mean_cached_tokens": 1024.0,
+      "mean_tool_calls": 4.5,
+      "mean_llm_calls": 4.0,
       "providers": [
         "groq/openai/gpt-oss-120b"
       ],
       "cassette_wildcard_hits": 0,
-      "cassette_misses": 9,
-      "fixtures_stale": true
+      "cassette_misses": 0,
+      "fixtures_stale": false
     },
     {
       "scenario_id": "bad-image-tag-frontend",
       "arm": "sherlog",
       "synthetic": true,
-      "n_expected": 1,
-      "n_scored": 1,
+      "n_expected": 2,
+      "n_scored": 2,
       "framework_errors": 0,
       "framework_error_reasons": [],
       "not_recorded": 0,
       "mean_overall": 1.0,
-      "ci95": null,
+      "ci95": [
+        1.0,
+        1.0
+      ],
       "accuracy": 1.0,
       "near_miss_rate": 0.0,
       "evidence_precision": 1.0,
       "evidence_recall": 1.0,
-      "mean_total_tokens": 20840.0,
-      "mean_tool_calls": 12.0,
-      "mean_llm_calls": 11.0,
+      "mean_total_tokens": 7770.5,
+      "mean_cached_tokens": 2048.0,
+      "mean_tool_calls": 4.0,
+      "mean_llm_calls": 3.0,
       "providers": [
         "groq/openai/gpt-oss-120b"
       ],
       "cassette_wildcard_hits": 0,
-      "cassette_misses": 8,
-      "fixtures_stale": true
+      "cassette_misses": 0,
+      "fixtures_stale": false
     },
     {
       "scenario_id": "oomkill-cartservice",
       "arm": "sherlog",
       "synthetic": true,
-      "n_expected": 1,
-      "n_scored": 1,
+      "n_expected": 2,
+      "n_scored": 2,
       "framework_errors": 0,
       "framework_error_reasons": [],
       "not_recorded": 0,
       "mean_overall": 1.0,
-      "ci95": null,
+      "ci95": [
+        1.0,
+        1.0
+      ],
       "accuracy": 1.0,
       "near_miss_rate": 0.0,
-      "evidence_precision": 1.0,
-      "evidence_recall": 0.5,
-      "mean_total_tokens": 21089.0,
-      "mean_tool_calls": 13.0,
-      "mean_llm_calls": 11.0,
+      "evidence_precision": 0.875,
+      "evidence_recall": 1.0,
+      "mean_total_tokens": 11755.0,
+      "mean_cached_tokens": 2560.0,
+      "mean_tool_calls": 5.0,
+      "mean_llm_calls": 4.0,
       "providers": [
         "groq/openai/gpt-oss-120b"
       ],
       "cassette_wildcard_hits": 0,
-      "cassette_misses": 9,
-      "fixtures_stale": true
+      "cassette_misses": 0,
+      "fixtures_stale": false
     },
     {
       "scenario_id": "upstream-redis-down",
       "arm": "sherlog",
       "synthetic": true,
-      "n_expected": 1,
-      "n_scored": 1,
+      "n_expected": 2,
+      "n_scored": 2,
       "framework_errors": 0,
       "framework_error_reasons": [],
       "not_recorded": 0,
-      "mean_overall": 1.0,
-      "ci95": null,
-      "accuracy": 1.0,
+      "mean_overall": 0.625,
+      "ci95": [
+        0.55,
+        0.7
+      ],
+      "accuracy": 0.0,
       "near_miss_rate": 0.0,
-      "evidence_precision": 1.0,
-      "evidence_recall": 1.0,
-      "mean_total_tokens": 20571.0,
-      "mean_tool_calls": 14.0,
-      "mean_llm_calls": 11.0,
+      "evidence_precision": 0.125,
+      "evidence_recall": 0.5,
+      "mean_total_tokens": 13826.0,
+      "mean_cached_tokens": 3072.0,
+      "mean_tool_calls": 7.0,
+      "mean_llm_calls": 5.5,
       "providers": [
         "groq/openai/gpt-oss-120b"
       ],
       "cassette_wildcard_hits": 0,
-      "cassette_misses": 10,
+      "cassette_misses": 2,
       "fixtures_stale": true
     }
   ]
