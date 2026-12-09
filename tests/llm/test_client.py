@@ -18,7 +18,7 @@ from sherlog.errors import (
 )
 from sherlog.llm.budget import InvestigationBudget, MemoryDailyBudget
 from sherlog.llm.cassette import LLMCassette
-from sherlog.llm.client import LLMClient, estimate_tokens
+from sherlog.llm.client import LLMClient, estimate_tokens, refused_values
 from sherlog.llm.limiter import RateLimiter
 from sherlog.vocab import Category
 
@@ -505,3 +505,45 @@ async def test_a_short_block_keeps_the_provider_healthy():
     client.limiter.block("big", 30)
     session = await client.for_investigation("inv-1")
     assert session.provider.name == "groq"
+
+
+def test_refused_values_name_only_the_tool_and_the_refused_values():
+    message = "errors: /kind : value must be one of 'Deployment', /since_minutes : must be an integer"
+    tool_call = {"name": "kube_describe", "arguments": json.dumps({"kind": "Pods", "name": "secret-ish"})}
+    assert (
+        refused_values({"failed_generation": json.dumps(tool_call)}, message)
+        == "tool kube_describe; /kind=Pods"
+    )
+    # A list of calls: the first; a structured reply: the object itself; nested values as whitelisted JSON.
+    listed = [{"name": "t", "parameters": {"kind": {"a": 1}}}]
+    assert refused_values({"failed_generation": json.dumps(listed)}, message) == 'tool t; /kind="a":1'
+    assert refused_values({"failed_generation": '{"kind": "x"}'}, message) == "/kind=x"
+    # Values are whitelisted and capped like any other attacker-influenced text.
+    long = refused_values({"failed_generation": json.dumps({"kind": "<b>" + "x" * 500})}, message)
+    assert "<" not in long and len(long) <= len("/kind=") + 160
+    for unreadable in (
+        {},
+        {"failed_generation": "not json"},
+        {"failed_generation": "[]"},
+        {"failed_generation": 3},
+    ):
+        assert refused_values(unreadable, message) is None
+    bad_arguments = {"name": "t", "arguments": "{oops"}
+    assert refused_values({"failed_generation": json.dumps(bad_arguments)}, message) == "tool t"
+
+
+async def test_a_schema_refusal_is_correctable_only_for_a_structured_request():
+    def json_validate_failed() -> httpx2.Response:
+        error = {
+            "message": "Generated JSON does not match the expected schema",
+            "code": "json_validate_failed",
+        }
+        return httpx2.Response(400, json={"error": error})
+
+    client, server, _, _ = make()
+    server.replies += [json_validate_failed(), json_validate_failed()]
+    session = await client.for_investigation("inv-1")
+    structured = await session.chat("reasoning", MESSAGES, response_format={"type": "json_object"})
+    assert (structured.finish_reason, structured.content) == ("json_validate_failed", None)
+    with pytest.raises(openai.BadRequestError):
+        await session.chat("reasoning", MESSAGES)

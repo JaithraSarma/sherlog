@@ -4,14 +4,14 @@ TOOL_CALL runs queued investigation tools (the first sweep's calls open the queu
 what came back; HYPOTHESIS_UPDATE applies the model's ledger actions and judges its verdict; PLAN rebuilds the
 prompt from state (never from chat history) and asks the reasoning model for its next actions; STOP ends it.
 
-Budgets are enforced here and in the LLM session, not in the prompt. The investigation moves to its verdict
-phase while two LLM calls are still left: when a budget runs low, when the model replies in text without a
-tool call (it has concluded), or after two turns in a row that gathered nothing new (a call that repeats an
-executed one is not run again). In that phase the verdict is a structured-output reply (no tools,
-`VERDICT_FORMAT`), and an invalid one is fed back for one retry. Outside it, a submit_verdict call is judged
-the same way and fed back once. Either way, a verdict that still fails ends with the rules baseline over the
-same results (`baseline_fallback`). FrameworkErrors propagate: the worker retries the attempt, and the next
-attempt resumes from the checkpoint saved after every tool call.
+Budgets are enforced here and in the LLM session, not in the prompt. A verdict comes only from the verdict
+phase, entered while two LLM calls are still left: when the model replies in text without a tool call (it
+has concluded), when a budget runs low, or after two turns in a row that gathered nothing new (a call that
+repeats an executed one is not run again). Its reply is structured output (no tools, `VERDICT_FORMAT`) that
+may add up to `MAX_NEW_FINDINGS` findings, each checked like record_finding; an invalid reply is fed back for
+one retry, then the rules baseline over the same results decides (`baseline_fallback`). FrameworkErrors
+propagate: the worker retries the attempt, and the next attempt resumes from the checkpoint saved after
+every tool call.
 """
 
 import json
@@ -27,6 +27,7 @@ from pydantic import BaseModel, ValidationError
 from sherlog.agent.prompts import (
     LOCAL_TOOLS,
     MAX_ACTIVE_FINDINGS,
+    MAX_NEW_FINDINGS,
     VERDICT_FORMAT,
     Evidence,
     RecordFindingArgs,
@@ -50,7 +51,7 @@ from sherlog.verdict import FindingsLedger, Verdict
 
 log = logging.getLogger(__name__)
 
-CHECKPOINT_VERSION = 3
+CHECKPOINT_VERSION = 4
 CheckpointSink = Callable[[dict[str, Any]], Awaitable[bool]]
 # Notes shown back to the model per turn: bounded in number and in total size so a reply full of bad calls
 # cannot crowd the evidence out of the next prompt. One note fits a provider refusal that lists the enum.
@@ -59,8 +60,10 @@ _NOTE_MAX_CHARS = 1000
 _NOTES_MAX_CHARS = 2400
 # Model turns in a row that may gather nothing new before the verdict phase starts.
 MAX_STALLED_TURNS = 2
-# Verdict-phase turns: the forced one and its single retry.
+# Verdict-phase turns: the first and its single retry.
 MAX_FINAL_TURNS = 2
+# The action that carries the verdict phase's structured reply through TOOL_CALL to HYPOTHESIS_UPDATE.
+_VERDICT = "verdict"
 
 
 class Phase(StrEnum):
@@ -139,12 +142,10 @@ class Investigator:
         # Refs of the opening sweep's results, and what the model's last actions did.
         self.opening: list[str] = []
         self.notes: list[str] = []
-        self.verdict_failures = 0
-        # Why the verdict phase started (`budget_<kind>`, `concluded` or `no_progress`), once it has, its
-        # turns so far, and whether the turn being judged was one of them.
+        # Why the verdict phase started (`concluded`, `budget_<kind>` or `no_progress`), once it has, and its
+        # turns so far.
         self.ending: str | None = None
         self.final_turns = 0
-        self.verdict_turn = False
         self.stalled = 0
         # Whether the model's current turn has gathered anything new; None outside a model turn (the sweep).
         self.progress: bool | None = None
@@ -219,43 +220,30 @@ class Investigator:
         return Phase.HYPOTHESIS_UPDATE
 
     async def _hypothesis_update(self) -> Phase:
-        # Ledger actions first, in the model's order, so a verdict may cite findings recorded the same turn.
-        verdicts = [a for a in self.actions if a.name == "submit_verdict"]
+        reply: Action | None = None
         for action in self.actions:
             if action.name == "record_finding":
-                self._note(self._record(action))
+                self._note(self._add_finding(_json_object(action.arguments), "record_finding")[1])
             elif action.name == "retract_finding":
                 self._note(self._retract(action))
+            else:
+                reply = action
         self.actions = []
-        if len(verdicts) > 1:
-            self._note("only the first submit_verdict of a turn is read")
-        if verdicts:
-            verdict, problems = self._judge(verdicts[0])
+        if reply is not None:
+            verdict, problems = self._judge(reply.arguments)
             if verdict is not None and not problems:
                 self.verdict = verdict
-                self.stopped_by = self.ending or "verdict"
+                self.stopped_by = self.ending or "concluded"
                 return Phase.STOP
-            # Guidance first: a long problem (an enum listing every category) is what the cap cuts.
-            if self.ending is None:
-                self.verdict_failures += 1
-                if self.verdict_failures >= 2:
-                    return self._fallback("invalid_verdict")
-                self._note(
-                    "submit_verdict rejected; fix and resubmit, a second rejection ends the investigation: "
-                    + "; ".join(problems)
-                )
-            else:
-                self._note("submit_verdict rejected; fix and resubmit: " + "; ".join(problems))
-        if self.verdict_turn:
+            self._note("verdict rejected; fix it in your next reply: " + "; ".join(problems))
             self.final_turns += 1
             if self.final_turns >= MAX_FINAL_TURNS:
-                return self._fallback(self.ending or "invalid_verdict")
+                return self._fallback(self.ending or "concluded")
         elif self.progress is not None and self.ending is None:
             self.stalled = 0 if self.progress else self.stalled + 1
             if self.stalled >= MAX_STALLED_TURNS:
                 self.ending = "no_progress"
         self.progress = None
-        self.verdict_turn = False
         await self._checkpoint(Phase.PLAN)
         return Phase.PLAN
 
@@ -284,10 +272,10 @@ class Investigator:
         # State changes only after the call succeeded, so a retried attempt resumes with the same context.
         self.notes = []
         self.progress = False
-        self.verdict_turn = verdict_turn
         if verdict_turn:
-            # The structured reply is the verdict's arguments; it is judged like a submit_verdict call.
-            self.actions = [Action(name="submit_verdict", arguments=response.content or "")]
+            if response.error is not None:
+                self._note(f"the provider refused your last reply: {response.error}")
+            self.actions = [Action(name=_VERDICT, arguments=response.content or "")]
             self.queue = []
             return Phase.TOOL_CALL
         calls = [Action(name=c.name, arguments=c.arguments) for c in response.tool_calls]
@@ -389,16 +377,22 @@ class Investigator:
         except ValidationError as e:
             return f"{action.name} rejected: " + "; ".join(_problems(e))
 
-    def _record(self, action: Action) -> str:
-        args = self._parse(action, RecordFindingArgs)
-        if isinstance(args, str):
-            return args
+    def _add_finding(self, raw: object, what: str) -> tuple[str | None, str]:
+        """Record a finding from a record_finding call or a verdict's new_findings: its id (None when
+        rejected) and a note saying what happened."""
+        if not isinstance(raw, dict):
+            return None, f"{what} rejected: arguments are not a JSON object"
+        try:
+            args = RecordFindingArgs.model_validate(raw)
+        except ValidationError as e:
+            return None, f"{what} rejected: " + "; ".join(_problems(e))
         if not self._executed(args.evidence_ref):
-            return "record_finding rejected: evidence_ref is not the ref of a call made in this investigation"
+            return None, f"{what} rejected: evidence_ref is not the ref of a call made in this investigation"
         if len(self.ledger.active()) >= MAX_ACTIVE_FINDINGS:
-            return f"record_finding rejected: the ledger holds {MAX_ACTIVE_FINDINGS} active findings"
+            return None, f"{what} rejected: the ledger holds {MAX_ACTIVE_FINDINGS} active findings"
         self.progress = True
-        return f"record_finding: recorded {self.ledger.add(args.claim, args.evidence_ref).id}"
+        finding = self.ledger.add(args.claim, args.evidence_ref)
+        return finding.id, f"{what}: recorded {finding.id}"
 
     def _retract(self, action: Action) -> str:
         args = self._parse(action, RetractFindingArgs)
@@ -417,10 +411,27 @@ class Investigator:
         self.progress = True
         return f"retract_finding: {args.finding_id} retracted by {by.id}"
 
-    def _judge(self, action: Action) -> tuple[Verdict | None, list[str]]:
-        raw = _json_object(action.arguments)
+    def _judge(self, reply: str | dict[str, Any]) -> tuple[Verdict | None, list[str]]:
+        """The verdict in a structured reply, after recording its new findings and citing their ids, and
+        what is wrong with it (empty when it stands)."""
+        raw = _json_object(reply)
         if raw is None:
-            return None, ["arguments are not a JSON object"]
+            return None, ["the reply is not a JSON object"]
+        raw = dict(raw)
+        new = raw.pop("new_findings", None) or []
+        if not isinstance(new, list):
+            return None, ["new_findings: must be a list"]
+        if len(new) > MAX_NEW_FINDINGS:
+            self._note(f"only the first {MAX_NEW_FINDINGS} new findings are read")
+        added: list[str] = []
+        for item in new[:MAX_NEW_FINDINGS]:
+            finding_id, note = self._add_finding(item, "new finding")
+            self._note(note)
+            if finding_id is not None:
+                added.append(finding_id)
+        cited = raw.get("evidence_ids")
+        if isinstance(cited, list):
+            raw["evidence_ids"] = cited + [i for i in added if i not in cited]
         try:
             verdict = Verdict.model_validate({**raw, "source": "agent"})
         except ValidationError as e:
@@ -476,10 +487,8 @@ class Investigator:
             "actions": [a.model_dump() for a in self.actions],
             "opening": self.opening,
             "notes": self.notes,
-            "verdict_failures": self.verdict_failures,
             "ending": self.ending,
             "final_turns": self.final_turns,
-            "verdict_turn": self.verdict_turn,
             "stalled": self.stalled,
             "progress": self.progress,
             "ledger": self.ledger.to_dict(),
@@ -504,10 +513,8 @@ class Investigator:
         self.actions = [Action.model_validate(a) for a in state["actions"]]
         self.opening = list(state["opening"])
         self.notes = list(state["notes"])
-        self.verdict_failures = state["verdict_failures"]
         self.ending = state["ending"]
         self.final_turns = state["final_turns"]
-        self.verdict_turn = state["verdict_turn"]
         self.stalled = state["stalled"]
         self.progress = state["progress"]
         self.ledger = FindingsLedger.from_dict(state["ledger"], clock=self._clock)

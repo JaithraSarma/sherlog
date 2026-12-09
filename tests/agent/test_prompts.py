@@ -3,9 +3,9 @@ import os
 from pathlib import Path
 
 import pytest
-from fake_llm import ScriptedLLM, call, reply, settings
+from fake_llm import ScriptedLLM, reply, settings, structured
 from jsonschema import Draft202012Validator
-from test_investigator import OOM, finding, investigator, verdict
+from test_investigator import CONCLUDED, OOM, finding, investigator, verdict
 
 from sherlog.agent.prompts import (
     SYSTEM_PROMPT,
@@ -13,7 +13,6 @@ from sherlog.agent.prompts import (
     Evidence,
     Turn,
     fit_messages,
-    submit_verdict_schema,
     tool_payload,
     verdict_json_schema,
 )
@@ -53,7 +52,7 @@ def test_the_fixed_part_of_every_prompt_leaves_room_for_evidence():
     tokens = snapshot_document()["estimated_tokens"]
     assert tokens["system_prompt"] < 450
     # Tool schemas (1,300 for the investigation tools) plus the ledger tools, out of 4,500.
-    assert tokens["system_prompt_and_tools"] <= 2100
+    assert tokens["system_prompt_and_tools"] <= 1900
 
 
 def test_the_agent_tool_payload_is_the_compacted_tools_list():
@@ -63,32 +62,15 @@ def test_the_agent_tool_payload_is_the_compacted_tools_list():
     assert [p["function"] for p in payload[: len(listed)]] == [
         {"name": t.name, "description": t.description, "parameters": t.input_schema} for t in listed
     ]
-    assert [p["function"]["name"] for p in payload[len(listed) :]] == [
-        "record_finding",
-        "retract_finding",
-        "submit_verdict",
-    ]
+    assert [p["function"]["name"] for p in payload[len(listed) :]] == ["record_finding", "retract_finding"]
     assert all(p["type"] == "function" for p in payload)
-    assert [t["function"]["name"] for t in tool_payload(tools, ["kube_events"])] == [
-        "kube_events",
-        "record_finding",
-        "retract_finding",
-        "submit_verdict",
-    ]
 
 
 async def test_the_investigator_sends_exactly_that_payload():
-    llm = ScriptedLLM([reply(finding(), call("submit_verdict", verdict()))])
+    llm = ScriptedLLM([reply(finding()), CONCLUDED, structured(verdict())])
     await (await investigator(llm)).run(OOM.alert)
     tools = build_registry(settings())
     assert llm.reasoning_bodies()[0]["tools"] == tool_payload(tools, list(tools))
-
-
-def test_the_verdict_vocabulary_is_the_category_enum_and_source_is_not_offered():
-    schema = submit_verdict_schema()
-    assert "source" not in schema["properties"]
-    assert "source" not in schema["required"]
-    assert schema["$defs"]["Category"]["enum"] == [c.value for c in Category]
 
 
 def turn(recent: int, digest: str = "d" * 1500, opening: int = 0) -> Turn:
@@ -150,7 +132,10 @@ def test_the_verdict_format_meets_groq_strict_mode_and_matches_the_verdict_model
     # Strict mode: every property required, no other keys, optional fields as a null union.
     assert schema["required"] == list(schema["properties"])
     assert schema["additionalProperties"] is False
-    assert set(schema["properties"]) == set(Verdict.model_fields) - {"source"}
+    assert set(schema["properties"]) == set(Verdict.model_fields) - {"source"} | {"new_findings"}
+    finding_schema = schema["properties"]["new_findings"]["items"]
+    assert finding_schema["required"] == list(finding_schema["properties"]) == ["claim", "evidence_ref"]
+    assert finding_schema["additionalProperties"] is False
     assert schema["properties"]["culprit"]["type"] == ["string", "null"]
     assert schema["properties"]["primary_category"]["enum"] == [c.value for c in Category]
     sample = Verdict(
@@ -162,6 +147,6 @@ def test_the_verdict_format_meets_groq_strict_mode_and_matches_the_verdict_model
         summary="OOMKilled at its limit.",
         recommendation="Raise the limit.",
         source="agent",
-    ).model_dump(mode="json", exclude={"source"})
+    ).model_dump(mode="json", exclude={"source"}) | {"new_findings": []}
     assert not list(Draft202012Validator(schema).iter_errors(sample))
     assert list(Draft202012Validator(schema).iter_errors(sample | {"primary_category": "ResourceExhaustion"}))

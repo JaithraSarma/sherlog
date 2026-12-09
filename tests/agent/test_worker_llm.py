@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import httpx2
 import pytest
-from fake_llm import PROVIDER, ScriptedLLM, call, client, reply, settings
+from fake_llm import PROVIDER, ScriptedLLM, call, client, reply, settings, structured
 from test_investigator import NS_EVENTS_ARGS, OOM, UNANSWERED, finding, replay_gateway, verdict
 
 from sherlog.config import ProviderConfig
@@ -81,11 +81,11 @@ async def test_live_tools_triage_on_the_pinned_session():
         saved.append(state)
         return True
 
-    llm.script.append(reply(call("submit_verdict", verdict(culprit=None))))
+    llm.script += [reply(content="concluded"), structured(verdict(culprit=None))]
     outcome = await llm_investigation(client(llm, config))(RunContext(oom_job(), [OOM.alert], gateway, save))
     assert gateway.ctx.triage_llm is not None
     assert gateway.ctx.triage_llm.provider.name == "groq"
-    assert (outcome.stopped_by, outcome.provider, outcome.tokens) == ("verdict", "groq", 5600)
+    assert (outcome.stopped_by, outcome.provider, outcome.tokens) == ("concluded", "groq", 3 * 2800)
     assert saved
 
 
@@ -127,12 +127,16 @@ async def test_a_failed_attempt_resumes_from_its_checkpoint_in_the_next(pg_pool)
 
     async with pg_pool.connection() as conn:
         await conn.execute("UPDATE investigations SET run_after = now()")
-    llm.script += [reply(call("kube_describe", UNANSWERED)), reply(call("submit_verdict", verdict()))]
+    llm.script += [
+        reply(call("kube_describe", UNANSWERED)),
+        reply(content="concluded"),
+        structured(verdict()),
+    ]
     assert await w.run_once()
     done = await investigation(pg_pool)
-    assert (done["state"], done["stopped_by"], done["provider"]) == ("done", "verdict", "groq")
+    assert (done["state"], done["stopped_by"], done["provider"]) == ("done", "concluded", "groq")
     assert done["verdict"]["source"] == "agent"
-    assert (done["tool_calls"], done["tokens"]) == (6, 3 * 2800)
+    assert (done["tool_calls"], done["tokens"]) == (6, 4 * 2800)
     async with pg_pool.connection() as conn:
         cur = await conn.execute("SELECT attempt, step FROM tool_calls ORDER BY step")
         steps = [(r["attempt"], r["step"]) for r in await cur.fetchall()]

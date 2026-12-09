@@ -40,6 +40,7 @@ OOM_EVENTS_ARGS = {"namespace": "boutique", "workload": "cartservice", "since_mi
 NS_EVENTS_ARGS = {"namespace": "boutique"}
 # A call no fixture answers: it comes back as an error result.
 UNANSWERED = {"namespace": "boutique", "kind": "StatefulSet", "name": "cartservice"}
+CONCLUDED = reply(content="The memory limit was lowered and the container is OOMKilled.")
 
 
 def verdict(**overrides) -> dict:
@@ -57,6 +58,10 @@ def verdict(**overrides) -> dict:
 
 def finding(ref: str = "tool_call://kube_describe/2", claim: str = "server container OOMKilled") -> dict:
     return call("record_finding", {"claim": claim, "evidence_ref": ref}, call_id=f"rf-{ref}")
+
+
+def new_finding(ref: str = "tool_call://kube_describe/2", claim: str = "server container OOMKilled") -> dict:
+    return {"claim": claim, "evidence_ref": ref}
 
 
 def extra_fixtures(scenario: Scenario) -> list[CassetteEntry]:
@@ -116,17 +121,15 @@ async def test_happy_path_reasons_over_findings_not_chat_history(caplog):
     llm = ScriptedLLM(
         [
             reply(call("kube_events", NS_EVENTS_ARGS), finding()),
-            reply(
-                finding("tool_call://kube_events/5", "BackOff restarting the server container"),
-                call("submit_verdict", verdict(evidence_ids=["f_1", "f_2"])),
-            ),
+            reply(finding("tool_call://kube_events/5", "BackOff restarting the server container")),
+            CONCLUDED,
+            structured(verdict(evidence_ids=["f_1", "f_2"])),
         ]
     )
     inv = await investigator(llm)
     result = await inv.run(OOM.alert)
 
-    assert result.stopped_by == "verdict"
-    assert result.verdict.source == "agent"
+    assert (result.stopped_by, result.verdict.source) == ("concluded", "agent")
     assert result.verdict.primary_category == Category.MEMORY_LIMIT
     assert result.verdict.culprit == "deployment/cartservice"
     assert [f.evidence_ref for f in result.ledger.active()] == [
@@ -134,21 +137,23 @@ async def test_happy_path_reasons_over_findings_not_chat_history(caplog):
         "tool_call://kube_events/5",
     ]
     assert [r.ref for r in result.results] == [*SWEEP_REFS, "tool_call://kube_events/5"]
-    assert (result.tool_calls, result.llm_calls, result.tokens) == (5, 2, 2 * 2800)
+    assert (result.tool_calls, result.llm_calls, result.tokens) == (5, 4, 4 * 2800)
     assert (result.provider, result.model) == ("groq", "big")
 
-    first, second = (user_message(b) for b in llm.reasoning_bodies())
-    for body in llm.reasoning_bodies():
+    bodies = llm.reasoning_bodies()
+    first, second = (user_message(b) for b in bodies[:2])
+    for body in bodies:
         # One system prompt and one fresh user message per turn: no accumulated history.
         assert [m["role"] for m in body["messages"]] == ["system", "user"]
-        assert body["tools"] == inv.tools
-        assert "tool_choice" not in body
         message = user_message(body)
         assert "Ranked changes (tool_call://deploy_timeline/4)" in message
         # The sweep's evidence stays in view every turn.
         opening = section(message, "Opening evidence:")
         assert [line for line in opening.splitlines() if line.startswith("tool_call://")] == SWEEP_REFS[:3]
         assert "kube_describe Deployment boutique/cartservice" in opening
+    for body in bodies[:3]:
+        assert body["tools"] == inv.tools and "response_format" not in body
+    assert bodies[3]["response_format"] == VERDICT_FORMAT and "tools" not in bodies[3]
     assert "Recent evidence" not in first
     assert section(second, "Recent evidence (newest first):").startswith("tool_call://kube_events/5\n<<<")
     assert "f_1 tool_call://kube_describe/2: server container OOMKilled" in second
@@ -163,14 +168,48 @@ async def test_happy_path_reasons_over_findings_not_chat_history(caplog):
     assert phases[-1] == "investigator phase hypothesis_update -> stop"
 
 
+def test_verdicts_are_not_a_tool():
+    tools = build_registry(settings())
+    names = [t["function"]["name"] for t in tool_payload(tools, ["kube_events"])]
+    assert names == ["kube_events", "record_finding", "retract_finding"]
+
+
+async def test_the_verdict_reply_can_add_its_own_findings():
+    llm = ScriptedLLM(
+        [
+            CONCLUDED,
+            structured(
+                verdict(
+                    evidence_ids=[],
+                    new_findings=[
+                        new_finding(),
+                        new_finding("tool_call://kube_events/9", "never ran"),
+                        new_finding(SWEEP_REFS[3], "limit cut to 32Mi"),
+                        new_finding(SWEEP_REFS[0], "fourth, past the cap"),
+                    ],
+                )
+            ),
+        ]
+    )
+    result = await (await investigator(llm)).run(OOM.alert)
+    assert (result.stopped_by, result.verdict.source) == ("concluded", "agent")
+    # Recorded through the same checks as record_finding, then cited: the rejected one and the fourth are not.
+    assert [(f.id, f.evidence_ref) for f in result.ledger.active()] == [
+        ("f_1", SWEEP_REFS[1]),
+        ("f_2", SWEEP_REFS[3]),
+    ]
+    assert result.verdict.evidence_ids == ["f_1", "f_2"]
+
+
 async def test_the_opening_evidence_is_still_shown_on_turn_five():
     later = [
         reply(call("kube_events", NS_EVENTS_ARGS), finding()),
         *[reply(finding(SWEEP_REFS[i % 3], f"fact {i}")) for i in range(4)],
-        reply(call("submit_verdict", verdict())),
+        CONCLUDED,
+        structured(verdict()),
     ]
     llm = ScriptedLLM(later)
-    # Enough tokens that six turns stay out of the verdict phase: only the pinning is under test.
+    # Enough tokens that seven turns stay out of the budget's verdict phase: only the pinning is under test.
     result = await (await investigator(llm, max_tokens_per_investigation=60000)).run(OOM.alert)
     fifth = user_message(llm.reasoning_bodies()[5])
     opening = section(fifth, "Opening evidence:")
@@ -178,7 +217,7 @@ async def test_the_opening_evidence_is_still_shown_on_turn_five():
         assert f"{ref}\n<<<LOG_BEGIN" in opening
     assert "kube_describe Deployment boutique/cartservice" in opening
     assert "tool_call://kube_events/5\n<<<LOG_BEGIN" in section(fifth, "Recent evidence (newest first):")
-    assert result.stopped_by == "verdict"
+    assert result.stopped_by == "concluded"
 
 
 async def test_an_alert_without_a_namespace_spends_nothing():
@@ -204,7 +243,8 @@ async def test_a_repeated_call_is_not_run_again_and_costs_no_budget():
                 call("kube_events", {"workload": "cartservice", "namespace": "boutique"}),
                 finding(),
             ),
-            reply(call("submit_verdict", verdict())),
+            CONCLUDED,
+            structured(verdict()),
         ]
     )
     result = await (await investigator(llm, gateway=replay_gateway(OOM, recorder))).run(OOM.alert)
@@ -215,7 +255,7 @@ async def test_a_repeated_call_is_not_run_again_and_costs_no_budget():
         "kube_events not run: duplicate of tool_call://kube_events/1; its digest is in Opening evidence or "
         "Recent evidence"
     ) in second
-    assert result.stopped_by == "verdict"
+    assert result.stopped_by == "concluded"
 
 
 async def test_two_turns_without_progress_start_the_verdict_phase():
@@ -244,12 +284,14 @@ async def test_a_turn_with_a_finding_is_progress():
         [
             reply(call("kube_describe", UNANSWERED), finding()),
             reply(call("kube_describe", {**UNANSWERED, "kind": "DaemonSet"})),
-            reply(call("submit_verdict", verdict())),
+            reply(finding(SWEEP_REFS[0], "readiness fails")),
+            CONCLUDED,
+            structured(verdict()),
         ]
     )
     result = await (await investigator(llm)).run(OOM.alert)
-    assert "response_format" not in llm.reasoning_bodies()[2]
-    assert result.stopped_by == "verdict"
+    assert "response_format" not in llm.reasoning_bodies()[3]
+    assert result.stopped_by == "concluded"
 
 
 async def test_a_reply_in_text_goes_straight_to_the_verdict_phase_without_parsing_it():
@@ -268,7 +310,7 @@ async def test_a_reply_in_text_goes_straight_to_the_verdict_phase_without_parsin
 
 
 async def test_the_category_vocabulary_is_in_the_verdict_prompt_only():
-    llm = ScriptedLLM([reply(finding()), reply(content="done"), structured(verdict())])
+    llm = ScriptedLLM([reply(finding()), CONCLUDED, structured(verdict())])
     await (await investigator(llm)).run(OOM.alert)
     vocabulary = "category: " + " | ".join(c.value for c in Category)
     tool_turns, verdict_turn = llm.reasoning_bodies()[:2], llm.reasoning_bodies()[2]
@@ -278,81 +320,101 @@ async def test_the_category_vocabulary_is_in_the_verdict_prompt_only():
     assert "memory-limit | cpu-throttling" not in SYSTEM_PROMPT
 
 
-async def test_an_invalid_verdict_is_fed_back_once_then_the_baseline_takes_over():
+async def test_an_invalid_verdict_gets_one_retry_with_the_reasons():
     llm = ScriptedLLM(
         [
-            reply(finding(), call("submit_verdict", verdict(primary_category="cosmic-rays"))),
-            reply(call("submit_verdict", verdict(evidence_ids=["f_7"]))),
+            reply(finding()),
+            CONCLUDED,
+            structured(verdict(primary_category="ResourceExhaustion")),
+            structured(verdict()),
         ]
     )
     result = await (await investigator(llm)).run(OOM.alert)
+    retry = llm.reasoning_bodies()[3]
+    assert retry["response_format"] == VERDICT_FORMAT
+    assert "verdict rejected; fix it in your next reply: primary_category: Input should be" in user_message(
+        retry
+    )
+    assert "ResourceExhaustion" not in user_message(retry)
+    assert (result.stopped_by, result.verdict.source, result.llm_calls) == ("concluded", "agent", 4)
 
-    second = user_message(llm.reasoning_bodies()[1])
-    assert "a second rejection ends the investigation: primary_category: Input should be" in second
-    assert "cosmic-rays" not in second
-    assert result.stopped_by == "invalid_verdict"
-    assert result.verdict.source == "baseline_fallback"
+
+async def test_an_invalid_verdict_twice_falls_back_to_the_baseline():
+    llm = ScriptedLLM(
+        [reply(finding()), CONCLUDED, structured(verdict(evidence_ids=["f_9"])), structured("{")]
+    )
+    result = await (await investigator(llm)).run(OOM.alert)
+    assert "evidence id f_9 is not in the findings ledger" in user_message(llm.reasoning_bodies()[3])
+    assert (result.stopped_by, result.verdict.source) == ("concluded", "baseline_fallback")
     # The rules baseline over the same results, citing a finding it added to the same ledger.
     assert result.verdict.primary_category == Category.MEMORY_LIMIT
     assert result.verdict.evidence_ids == ["f_2"]
     assert result.verdict.validate_against(result.ledger) == []
-    assert result.llm_calls == 2
+
+
+async def test_a_structured_reply_the_provider_refused_is_retried_with_the_reason():
+    refused = {
+        "message": "Generated JSON does not match the expected schema: /primary_category : value must be "
+        "one of 'memory-limit', 'cpu-throttling'",
+        "code": "json_validate_failed",
+        "failed_generation": json.dumps(verdict(primary_category="OOM")),
+    }
+    llm = ScriptedLLM(
+        [reply(finding()), CONCLUDED, httpx2.Response(400, json={"error": refused}), structured(verdict())]
+    )
+    result = await (await investigator(llm)).run(OOM.alert)
+    retry = user_message(llm.reasoning_bodies()[3])
+    assert "the provider refused your last reply: Generated JSON does not match" in retry
+    assert "(you sent: /primary_category=OOM)" in retry
+    assert (result.stopped_by, result.verdict.source) == ("concluded", "agent")
 
 
 async def test_culprits_must_be_eligible_changes_or_objects_the_results_show():
+    upstream = verdict(primary_category="upstream-dependency")
     llm = ScriptedLLM(
         [
             reply(
-                call("record_finding", {"claim": "new conn-refused template", "evidence_ref": SWEEP_REFS[2]}),
-                call(
-                    "submit_verdict",
-                    verdict(primary_category="upstream-dependency", culprit="deployment/redis-cart"),
-                ),
+                call("record_finding", {"claim": "new conn-refused template", "evidence_ref": SWEEP_REFS[2]})
             ),
-            reply(
-                call(
-                    "submit_verdict",
-                    verdict(primary_category="upstream-dependency", culprit="service/redis-cart"),
-                )
-            ),
+            CONCLUDED,
+            structured(upstream | {"culprit": "deployment/redis-cart"}),
+            structured(upstream | {"culprit": "service/redis-cart"}),
         ]
     )
     result = await (await investigator(llm, UPSTREAM)).run(UPSTREAM.alert)
-    second = user_message(llm.reasoning_bodies()[1])
-    assert "culprit deployment/redis-cart is a change not eligible for blame" in second
-    assert result.stopped_by == "invalid_verdict"
+    assert "culprit deployment/redis-cart is a change not eligible for blame" in user_message(
+        llm.reasoning_bodies()[3]
+    )
+    assert result.verdict.source == "baseline_fallback"
 
-    # The described workload is an object the results show, so naming it is allowed.
+    # The described workload is an object the results show, so naming it is allowed; a GitHub deploy never is.
     llm = ScriptedLLM(
         [
-            reply(
-                call("record_finding", {"claim": "not ready", "evidence_ref": SWEEP_REFS[1]}),
-                call(
-                    "submit_verdict",
-                    verdict(primary_category="upstream-dependency", culprit="github/boutique"),
-                ),
-            ),
-            reply(call("submit_verdict", verdict(primary_category="upstream-dependency"))),
+            reply(call("record_finding", {"claim": "not ready", "evidence_ref": SWEEP_REFS[1]})),
+            CONCLUDED,
+            structured(upstream | {"culprit": "github/boutique"}),
+            structured(upstream),
         ]
     )
     result = await (await investigator(llm, UPSTREAM)).run(UPSTREAM.alert)
     assert "culprit github/boutique is a GitHub deploy, not a cluster object" in user_message(
-        llm.reasoning_bodies()[1]
+        llm.reasoning_bodies()[3]
     )
-    assert result.stopped_by == "verdict"
-    assert result.verdict.culprit == "deployment/cartservice"
+    assert (result.verdict.source, result.verdict.culprit) == ("agent", "deployment/cartservice")
 
 
 async def test_unknown_culprits_are_named_as_such():
     llm = ScriptedLLM(
         [
-            reply(finding(), call("submit_verdict", verdict(culprit="service/redis-cart"))),
-            reply(call("submit_verdict", verdict(culprit=None))),
+            reply(finding()),
+            CONCLUDED,
+            structured(verdict(culprit="service/redis-cart")),
+            structured(verdict(culprit=None)),
         ]
     )
     result = await (await investigator(llm)).run(OOM.alert)
     assert "neither an eligible change nor an object the tool results show" in user_message(
-        llm.reasoning_bodies()[1]
+        llm.reasoning_bodies()[3]
     )
     assert result.verdict.culprit is None
 
@@ -380,9 +442,9 @@ async def test_ledger_actions_are_checked_and_reported_back():
                 ),
                 call("retract_finding", []),
             ),
-            reply(finding(SWEEP_REFS[0], "readiness fails")),
-            reply(call("submit_verdict", verdict(evidence_ids=["f_2"])), call("submit_verdict", verdict())),
-            reply(call("submit_verdict", verdict())),
+            CONCLUDED,
+            structured(verdict(evidence_ids=["f_2"])),
+            structured(verdict()),
         ]
     )
     result = await (await investigator(llm)).run(OOM.alert)
@@ -400,29 +462,34 @@ async def test_ledger_actions_are_checked_and_reported_back():
     # Retracted findings leave the prompt's ledger; the retraction itself stays as a finding.
     assert "f_2 " not in section(second, "Findings ledger:")
     assert "f_3 tool_call://kube_describe/2: retracts f_2: describe shows OOMKilled" in second
-    assert "only the first submit_verdict of a turn is read" in fourth
     assert "evidence id f_2 was retracted by f_3" in fourth
-    assert result.stopped_by == "verdict"
+    assert (result.stopped_by, result.verdict.source) == ("concluded", "agent")
 
 
-async def test_a_tool_call_the_provider_refused_is_reported_back():
+async def test_a_tool_call_the_provider_refused_is_reported_back_with_what_was_sent():
     refused = {
-        "message": "Tool call validation failed: /kind: value must be one of 'Deployment', 'Pod'",
+        "message": "Tool call validation failed: parameters for tool kube_describe did not match schema: "
+        "errors: /kind : value must be one of 'Deployment', 'Pod'",
         "code": "tool_use_failed",
+        "failed_generation": json.dumps(
+            {"name": "kube_describe", "arguments": {"kind": "ReplicaSet", "name": "cart", "namespace": "x"}}
+        ),
     }
     llm = ScriptedLLM(
-        [httpx2.Response(400, json={"error": refused}), reply(finding(), call("submit_verdict", verdict()))]
+        [httpx2.Response(400, json={"error": refused}), reply(finding()), CONCLUDED, structured(verdict())]
     )
     result = await (await investigator(llm)).run(OOM.alert)
     second = user_message(llm.reasoning_bodies()[1])
     assert "the provider refused your last tool call: Tool call validation failed" in second
-    assert "called no tool" not in second
-    assert (result.stopped_by, result.llm_calls) == ("verdict", 2)
+    # Only the tool name and the refused value: never the rest of the generation.
+    assert "(you sent: tool kube_describe; /kind=ReplicaSet)" in second
+    assert '"name": "cart"' not in second
+    assert (result.stopped_by, result.llm_calls) == ("concluded", 4)
 
 
 async def test_the_ledger_is_capped(monkeypatch):
     monkeypatch.setattr("sherlog.agent.investigator.MAX_ACTIVE_FINDINGS", 2)
-    llm = ScriptedLLM([reply(finding(), finding(), finding()), reply(call("submit_verdict", verdict()))])
+    llm = ScriptedLLM([reply(finding(), finding(), finding()), CONCLUDED, structured(verdict())])
     result = await (await investigator(llm)).run(OOM.alert)
     assert "record_finding rejected: the ledger holds 2 active findings" in user_message(
         llm.reasoning_bodies()[1]
@@ -452,42 +519,9 @@ async def test_a_spent_tool_budget_starts_the_verdict_phase():
     assert (result.stopped_by, result.verdict.source, result.tool_calls) == ("budget_tool_calls", "agent", 5)
 
 
-async def test_an_invalid_structured_verdict_gets_one_retry_with_the_reasons():
-    llm = ScriptedLLM(
-        [
-            reply(call("kube_events", NS_EVENTS_ARGS), finding()),
-            structured(verdict(primary_category="ResourceExhaustion")),
-            structured(verdict()),
-        ]
-    )
-    result = await (await investigator(llm, max_tool_calls=5)).run(OOM.alert)
-    retry = llm.reasoning_bodies()[2]
-    assert retry["response_format"] == VERDICT_FORMAT
-    assert "submit_verdict rejected; fix and resubmit: primary_category: Input should be" in user_message(
-        retry
-    )
-    assert "ResourceExhaustion" not in user_message(retry)
-    assert (result.stopped_by, result.verdict.source, result.llm_calls) == ("budget_tool_calls", "agent", 3)
-
-
-async def test_an_invalid_structured_verdict_twice_falls_back_to_the_baseline():
-    llm = ScriptedLLM(
-        [
-            reply(call("kube_events", NS_EVENTS_ARGS)),
-            structured(verdict(evidence_ids=["f_9"])),
-            structured("not json"),
-        ]
-    )
-    result = await (await investigator(llm, max_tool_calls=5)).run(OOM.alert)
-    assert "submit_verdict rejected; fix and resubmit: evidence id f_9 is not in the findings ledger" in (
-        user_message(llm.reasoning_bodies()[2])
-    )
-    assert (result.stopped_by, result.verdict.source) == ("budget_tool_calls", "baseline_fallback")
-
-
 async def test_tokens_start_the_verdict_phase_while_its_two_calls_still_fit():
     llm = ScriptedLLM([reply(finding()), structured(verdict())])
-    result = await (await investigator(llm, max_tokens_per_investigation=14500)).run(OOM.alert)
+    result = await (await investigator(llm, max_tokens_per_investigation=13000)).run(OOM.alert)
     assert "response_format" not in llm.reasoning_bodies()[0]
     assert llm.reasoning_bodies()[1]["response_format"] == VERDICT_FORMAT
     assert (result.stopped_by, result.verdict.source) == ("budget_tokens", "agent")
@@ -514,9 +548,9 @@ async def test_the_llm_call_budget_and_wall_clock_start_the_verdict_phase():
         2,
     )
 
-    llm = ScriptedLLM([structured(verdict(evidence_ids=["f_9"])), structured(verdict(evidence_ids=["f_8"]))])
+    llm = ScriptedLLM([structured(verdict(evidence_ids=[], new_findings=[new_finding()]))])
     result = await (await investigator(llm, max_wall_clock_s=60)).run(OOM.alert)
-    assert (result.stopped_by, result.verdict.source) == ("budget_wall_clock", "baseline_fallback")
+    assert (result.stopped_by, result.verdict.source) == ("budget_wall_clock", "agent")
 
 
 async def test_a_reply_from_another_model_voids_the_run(monkeypatch):
@@ -560,7 +594,8 @@ async def test_resume_continues_from_the_checkpoint_with_fresh_step_numbers():
         [
             # A repeat of the first attempt's call is still recognised after the resume.
             reply(call("kube_events", NS_EVENTS_ARGS), call("kube_describe", UNANSWERED)),
-            reply(call("submit_verdict", verdict())),
+            CONCLUDED,
+            structured(verdict()),
         ]
     )
     result = await (await investigator(llm, gateway=gateway)).run(OOM.alert, checkpoint=checkpoint)
@@ -578,8 +613,8 @@ async def test_resume_continues_from_the_checkpoint_with_fresh_step_numbers():
         "tool_call://kube_describe/6",
     ]
     assert [f.id for f in result.ledger.active()] == ["f_1"]
-    assert (result.stopped_by, result.verdict.source) == ("verdict", "agent")
-    assert (result.tool_calls, result.llm_calls, result.tokens) == (6, 3, 3 * 2800)
+    assert (result.stopped_by, result.verdict.source) == ("concluded", "agent")
+    assert (result.tool_calls, result.llm_calls, result.tokens) == (6, 4, 4 * 2800)
 
 
 async def test_resume_mid_sweep_runs_only_the_calls_left():
@@ -592,13 +627,13 @@ async def test_resume_mid_sweep_runs_only_the_calls_left():
     with pytest.raises(FrameworkError, match="lease is gone"):
         await (await investigator(ScriptedLLM([]), sink=sink)).run(OOM.alert)
     recorder = MemoryRecorder()
-    llm = ScriptedLLM([reply(finding(), call("submit_verdict", verdict()))])
+    llm = ScriptedLLM([reply(finding()), CONCLUDED, structured(verdict())])
     gateway = replay_gateway(OOM, recorder, start_step=3, attempt=2)
     result = await (await investigator(llm, gateway=gateway)).run(OOM.alert, checkpoint=saved[-1])
     assert [r.tool for r in recorder.records] == ["loki_query", "deploy_timeline"]
     assert [r.ref for r in result.results] == SWEEP_REFS
     assert "Opening evidence:\ntool_call://kube_events/1" in user_message(llm.reasoning_bodies()[0])
-    assert result.stopped_by == "verdict"
+    assert result.stopped_by == "concluded"
 
 
 async def test_resume_refuses_a_gateway_that_would_reuse_steps():
@@ -631,9 +666,8 @@ async def test_every_prompt_fits_the_limit_on_every_scenario(scenario_id):
         [
             reply(call("kube_events", NS_EVENTS_ARGS), call("kube_describe", UNANSWERED), *claims),
             httpx2.Response(400, json={"error": refused}),
-            # Refused, then an invalid verdict: two turns without progress start the verdict phase.
-            reply(call("submit_verdict", verdict(evidence_ids=["f_99"]))),
-            structured("not json"),
+            reply(content="nothing more to check"),
+            structured(verdict(evidence_ids=["f_99"], new_findings=[new_finding(claim="z" * 300)] * 4)),
             structured(verdict(evidence_ids=["f_98"])),
         ]
     )
@@ -648,17 +682,17 @@ async def test_every_prompt_fits_the_limit_on_every_scenario(scenario_id):
 
 
 async def test_an_oversized_turn_cuts_the_opening_evidence_but_keeps_it():
-    llm = ScriptedLLM([reply(finding(), call("submit_verdict", verdict()))])
+    llm = ScriptedLLM([CONCLUDED, structured(verdict(evidence_ids=[], new_findings=[new_finding()]))])
     # Low enough that the sweep's digests cannot be shown whole.
-    result = await (await investigator(llm, prompt_token_limit=2600)).run(OOM.alert)
+    result = await (await investigator(llm, prompt_token_limit=2500)).run(OOM.alert)
     body = llm.reasoning_bodies()[0]
     message = user_message(body)
-    assert estimate_tokens(body["messages"], body["tools"]) <= 2600
+    assert estimate_tokens(body["messages"], body["tools"]) <= 2500
     opening = section(message, "Opening evidence:")
     for ref in SWEEP_REFS[:3]:
         assert f"{ref}\n<<<LOG_BEGIN" in opening
     assert "...\n<<<LOG_END>>>" in opening
-    assert result.stopped_by == "verdict"
+    assert result.stopped_by == "concluded"
 
 
 async def test_privileged_prompts_never_carry_raw_log_lines():
@@ -680,9 +714,14 @@ async def test_privileged_prompts_never_carry_raw_log_lines():
     llm = ScriptedLLM(
         [
             reply(content=triage, model="small"),
-            reply(
-                call("record_finding", {"claim": "new error template", "evidence_ref": SWEEP_REFS[2]}),
-                call("submit_verdict", verdict(primary_category="unknown", culprit=None)),
+            CONCLUDED,
+            structured(
+                verdict(
+                    primary_category="unknown",
+                    culprit=None,
+                    evidence_ids=[],
+                    new_findings=[new_finding(SWEEP_REFS[2], "new error template")],
+                )
             ),
         ]
     )
@@ -714,22 +753,11 @@ async def test_privileged_prompts_never_carry_raw_log_lines():
         )
         result = await Investigator(session, gateway, budget, clock=lambda: now).run(UPSTREAM.alert)
 
-    assert result.stopped_by == "verdict"
+    assert (result.stopped_by, result.verdict.source) == ("concluded", "agent")
     [triage_body] = [b for b in llm.bodies if b["model"] == "small"]
     # The quarantined model saw the line; the reasoning model saw none of it, not even the unsafe summary.
     assert "zebraquokka" in json.dumps(triage_body)
-    [privileged] = llm.reasoning_bodies()
-    assert "zebraquokka" not in json.dumps(privileged)
-    assert "kubectl delete" not in json.dumps(privileged)
-    assert 'loki_query {namespace="boutique", app="cartservice"}' in user_message(privileged)
-
-
-def test_the_agent_sends_the_tool_list_and_ledger_tools_only():
-    tools = build_registry(settings())
-    payload = tool_payload(tools, ["kube_events"])
-    assert [t["function"]["name"] for t in payload] == [
-        "kube_events",
-        "record_finding",
-        "retract_finding",
-        "submit_verdict",
-    ]
+    for privileged in llm.reasoning_bodies():
+        assert "zebraquokka" not in json.dumps(privileged)
+        assert "kubectl delete" not in json.dumps(privileged)
+    assert 'loki_query {namespace="boutique", app="cartservice"}' in user_message(llm.reasoning_bodies()[0])

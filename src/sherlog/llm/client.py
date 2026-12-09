@@ -5,8 +5,10 @@ Every call is bounded before it is sent (prompt size, investigation budget, per-
 accounted after (daily breaker, metrics, investigation budget).
 """
 
+import json
 import logging
 import math
+import re
 from typing import Any
 
 import httpx2
@@ -32,8 +34,14 @@ MAX_ATTEMPTS = 3
 MAX_RETRY_AFTER_S = MAX_BLOCK_S
 # Groq's error code for a model-written tool call that breaks the schema it was given.
 TOOL_USE_FAILED = "tool_use_failed"
+# Groq's code for a structured-output reply that breaks the `response_format` schema it was given.
+JSON_VALIDATE_FAILED = "json_validate_failed"
 # Long enough for a refusal that lists every allowed enum value (the full root-cause vocabulary).
 _REFUSAL_MAX_CHARS = 1000
+_SENT_VALUE_MAX_CHARS = 160
+# The JSON pointers a refusal names ("/kind : value must be one of ...").
+_REFUSED_PATH = re.compile(r"(/[A-Za-z0-9_][A-Za-z0-9_/]*)\s*:")
+_MISSING = object()
 # OpenAI's SDK refuses to build a client without a key and would otherwise fall back to OPENAI_API_KEY from
 # the environment, which must never be sent to some other provider. Keyless endpoints (Ollama) ignore it.
 _NO_KEY = "unused"
@@ -53,6 +61,53 @@ def _header_int(headers: httpx2.Headers, name: str) -> int | None:
 def _header_reset(headers: httpx2.Headers, name: str) -> float | None:
     value = headers.get(name)
     return parse_reset(value) if value is not None else None
+
+
+def _at(value: Any, pointer: str) -> Any:
+    for part in pointer.strip("/").split("/"):
+        if isinstance(value, dict) and part in value:
+            value = value[part]
+        elif isinstance(value, list) and part.isdigit() and int(part) < len(value):
+            value = value[int(part)]
+        else:
+            return _MISSING
+    return value
+
+
+def refused_values(body: dict[str, Any], message: str) -> str | None:
+    """What the model sent that the provider refused: the tool name and the values at the paths the
+    refusal names, read from `failed_generation`, each redacted, whitelisted and capped. Never the generation
+    itself, which is the model's raw output and may echo cluster text. None when nothing can be read."""
+    raw = body.get("failed_generation")
+    if not isinstance(raw, str):
+        return None
+    try:
+        generation = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(generation, list) and generation:
+        generation = generation[0]
+    if not isinstance(generation, dict):
+        return None
+    parts = []
+    name = generation.get("name")
+    # A tool call wraps its arguments; a structured reply is the object itself.
+    target: Any = generation
+    if isinstance(name, str):
+        parts.append(f"tool {untrusted_field(name, _SENT_VALUE_MAX_CHARS)}")
+        target = generation.get("arguments", generation.get("parameters"))
+        if isinstance(target, str):
+            try:
+                target = json.loads(target)
+            except json.JSONDecodeError:
+                target = None
+    for pointer in dict.fromkeys(_REFUSED_PATH.findall(message)):
+        value = _at(target, pointer)
+        if value is _MISSING:
+            continue
+        text = value if isinstance(value, str) else canonical_json(value)
+        parts.append(f"{pointer}={untrusted_field(text, _SENT_VALUE_MAX_CHARS)}")
+    return "; ".join(parts) or None
 
 
 def _retry_after(error: openai.APIStatusError) -> float | None:
@@ -288,11 +343,15 @@ class LLMClient:
             except (openai.AuthenticationError, openai.PermissionDeniedError) as e:
                 raise LLMUnavailable(f"{where}: credentials rejected (HTTP {e.status_code})") from e
             except openai.BadRequestError as e:
-                if e.code != TOOL_USE_FAILED:
+                # A structured reply that broke its schema is refused the same way as a bad tool call.
+                correctable = e.code == TOOL_USE_FAILED or (
+                    e.code == JSON_VALIDATE_FAILED and "response_format" in request
+                )
+                if not correctable:
                     raise
                 # Groq checks tool-call arguments against the schema server-side and refuses a call that
                 # breaks it. That is the model's mistake, which it can correct, not an outage or a bug here.
-                return await self._tool_use_failed(session, model, reserved, estimate, e)
+                return await self._refused(session, model, reserved, estimate, e)
             except (openai.APIConnectionError, openai.InternalServerError) as e:
                 self.limiter.settle(model, reserved=reserved, actual=0)
                 if attempt == MAX_ATTEMPTS:
@@ -318,7 +377,7 @@ class LLMClient:
         if _header_int(headers, "x-ratelimit-remaining-requests") == 0 and reset is not None:
             self.limiter.block(model, reset)
 
-    async def _tool_use_failed(
+    async def _refused(
         self, session: LLMSession, model: str, reserved: int, estimate: int, error: openai.BadRequestError
     ) -> LLMResponse:
         # The refusal carries no usage: the prompt is counted at its estimate, and the limiter keeps the whole
@@ -334,8 +393,13 @@ class LLMClient:
             investigation_id=session.investigation_id,
         )
         body = error.body if isinstance(error.body, dict) else {}
-        # The message only: `failed_generation` is the model's raw output, which may echo cluster text.
-        message = str(body.get("message") or "tool call refused by the provider")
+        message = str(body.get("message") or "reply refused by the provider")
+        refusal = untrusted_field(message, _REFUSAL_MAX_CHARS)
+        sent = refused_values(body, message)
+        if sent is not None:
+            # In the error, so the model sees what it got wrong and the cassette replays it as recorded.
+            refusal += f" (you sent: {sent})"
+        logger.warning("%s %s refused a reply (%s): %s", provider, model, error.code, sent or "-")
         return LLMResponse(
             content=None,
             tool_calls=[],
@@ -343,8 +407,8 @@ class LLMClient:
             provider=provider,
             prompt_tokens=estimate,
             completion_tokens=0,
-            finish_reason=TOOL_USE_FAILED,
-            error=untrusted_field(message, _REFUSAL_MAX_CHARS),
+            finish_reason=str(error.code),
+            error=refusal,
         )
 
     async def _account(self, session: LLMSession, model: str, reserved: int, completion: Any) -> LLMResponse:
