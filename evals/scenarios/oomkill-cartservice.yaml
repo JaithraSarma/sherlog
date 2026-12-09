@@ -33,7 +33,8 @@ expected:
     - fact: the new revision's container is OOM-killed
       any_of:
         - {tool: kube_describe, contains: OOMKilled}
-        - {tool: prom_query, args: {template: oom_kills}, contains: cartservice-6f8d9c7b54-q7xkz}
+        # The series names the pod whatever its value; only a last value of 1 says it was OOM-killed.
+        - {tool: prom_query, args: {template: oom_kills}, contains: cartservice-6f8d9c7b54-q7xkz, min: 1}
     - fact: the rollout lowered the memory limit from 128Mi to 32Mi
       any_of:
         - {tool: deploy_timeline, contains: 32Mi}

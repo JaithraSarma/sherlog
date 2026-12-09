@@ -609,3 +609,52 @@ def test_an_unexpected_generation_shape_is_logged_without_its_values(caplog):
     message = record.getMessage()
     assert "{tool_calls: [{function: {name: str, arguments: {kind: str}}}, ...]}" in message
     assert "secretvalue" not in message and "kube_describe" not in message
+
+
+async def test_a_provider_may_report_a_configured_alias_of_the_model_asked_for():
+    # OpenRouter serves `:free` variants and reports the model without the suffix: the same weights.
+    openrouter = next(p for p in Settings(_env_file=None).llm_providers if p.name == "openrouter")
+    client, server, _, _ = make(openrouter, keys={"openrouter": KEY})
+    server.replies += [ok(model="openai/gpt-oss-120b"), ok(model="openai/gpt-oss-20b-but-other")]
+    session = await client.for_investigation("inv-1", eval_provider="openrouter")
+    reply = await session.chat("reasoning", MESSAGES)
+    assert server.chat_bodies()[0]["model"] == "openai/gpt-oss-120b:free"
+    assert reply.model == "openai/gpt-oss-120b"
+    with pytest.raises(MixedProviderRun, match="answered by openrouter openai/gpt-oss-20b-but-other"):
+        await session.chat("triage", MESSAGES)
+
+
+async def test_groq_accepts_only_the_exact_model():
+    groq = next(p for p in Settings(_env_file=None).llm_providers if p.name == "groq")
+    assert groq.model_aliases == {}
+    client, server, _, _ = make(groq)
+    server.replies.append(ok(model="openai/gpt-oss-120b:free"))
+    session = await client.for_investigation("inv-1", eval_provider="groq")
+    with pytest.raises(MixedProviderRun):
+        await session.chat("reasoning", MESSAGES)
+
+
+async def test_replay_accepts_a_recorded_alias(tmp_path):
+    aliased = GROQ.model_copy(update={"model_aliases": {"big": ["big-2026"]}})
+    client, server, _, _ = make(aliased)
+    server.replies.append(ok(model="big-2026"))
+    cassette = LLMCassette("s", 0, mode="record")
+    session = await client.for_investigation("inv-1", eval_provider="groq", cassette=cassette)
+    await session.chat("reasoning", MESSAGES)
+    cassette.save(tmp_path / "c.json")
+    replayed = await client.for_investigation(
+        "inv-1", eval_provider="groq", cassette=LLMCassette.load(tmp_path / "c.json")
+    )
+    assert (await replayed.chat("reasoning", MESSAGES)).model == "big-2026"
+
+
+def test_refused_values_read_paths_groq_writes_in_backticks():
+    # Groq's refusal as it arrives (the recorded cassettes hold it whitelisted, which drops the backticks).
+    message = (
+        "Tool call validation failed: tool call validation failed: parameters for tool kube_describe did "
+        "not match schema: errors: [`/kind`: value must be one of 'Deployment', 'StatefulSet', 'DaemonSet', "
+        "'Pod', `/kind`: expected null, but got string]"
+    )
+    generation = {"name": "kube_describe", "arguments": {"namespace": "boutique", "kind": "ReplicaSet"}}
+    sent = refused_values({"failed_generation": json.dumps(generation)}, message)
+    assert sent == "tool kube_describe; /kind=ReplicaSet"

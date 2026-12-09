@@ -237,12 +237,17 @@ class Investigator:
                 reply = action
         self.actions = []
         if reply is not None:
+            # A verdict's findings are staged: they enter the ledger only with a verdict that stands, so a
+            # retry starts from the ledger as it was and a rejected reply's claims never become evidence.
+            staged = self.ledger.to_dict()
             verdict, problems = self._judge(reply.arguments)
             if verdict is not None and not problems:
                 self.verdict = verdict
                 self.stopped_by = self.ending or "concluded"
                 return Phase.STOP
+            self.ledger = FindingsLedger.from_dict(staged, clock=self._clock)
             self._note("verdict rejected; fix it in your next reply: " + "; ".join(problems))
+            self._note("the rejected verdict's new findings and cited refs were not kept: restate them")
             self.final_turns += 1
             if self.final_turns >= MAX_FINAL_TURNS:
                 return self._fallback(self.ending or "concluded")

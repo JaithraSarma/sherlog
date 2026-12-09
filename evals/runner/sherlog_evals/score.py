@@ -85,6 +85,15 @@ def _satisfies(rec: ToolCallRecord | None, spec: EvidenceSpec) -> bool:
     if any(rec.args.get(key) != value for key, value in spec.args.items()):
         return False
     needle = spec.contains.lower()
+    if spec.min is not None:
+        if rec.response.get("no_data"):
+            return False
+        return any(
+            isinstance(series.get("last"), int | float)
+            and series["last"] >= spec.min
+            and any(needle in s.lower() for s in _strings(series.get("labels")))
+            for series in rec.response.get("series") or []
+        )
     return any(needle in s.lower() for s in _result_strings(rec))
 
 

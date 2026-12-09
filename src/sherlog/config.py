@@ -60,6 +60,13 @@ class ProviderConfig(BaseModel):
     supports_reasoning_effort: bool = False
     # False for local endpoints (Ollama) that take no key, so a missing key there is not a reason to skip.
     requires_api_key: bool = True
+    # Other names the provider may report for a model it was asked for (OpenRouter answers a `:free` request
+    # as the plain model id). A reply naming anything else is another model (constraint 9).
+    model_aliases: dict[str, list[str]] = {}
+
+    def answers_as(self, requested: str, reported: str) -> bool:
+        """Whether a reply reporting `reported` came from the model `requested`."""
+        return reported == requested or reported in self.model_aliases.get(requested, [])
 
     def api_key(self) -> SecretStr | None:
         """The key from `api_key_file`, else `SHERLOG_<NAME>_API_KEY` (process env or `.env`, resolved by
@@ -111,6 +118,10 @@ DEFAULT_PROVIDERS = [
         base_url="https://openrouter.ai/api/v1",
         reasoning_model="openai/gpt-oss-120b:free",
         triage_model="openai/gpt-oss-20b:free",
+        model_aliases={
+            "openai/gpt-oss-120b:free": ["openai/gpt-oss-120b"],
+            "openai/gpt-oss-20b:free": ["openai/gpt-oss-20b"],
+        },
     ),
     ProviderConfig(
         name="ollama",

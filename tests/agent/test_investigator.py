@@ -947,3 +947,29 @@ async def test_a_culprit_is_compared_in_lowercase():
     )
     result = await (await investigator(llm, scenario, gateway=replay_gateway(scenario))).run(scenario.alert)
     assert (result.verdict.source, result.verdict.culprit) == ("agent", "configmap/checkout-config")
+
+
+async def test_a_rejected_verdict_leaves_the_ledger_as_it_was():
+    llm = ScriptedLLM(
+        [
+            CONCLUDED,
+            # Rejected (no such culprit), after recording a new finding and citing a tool ref.
+            structured(
+                verdict(
+                    evidence_ids=[SWEEP_REFS[0]],
+                    new_findings=[new_finding(claim="rejected reply's finding")],
+                    culprit="deployment/nowhere",
+                )
+            ),
+            structured(
+                verdict(evidence_ids=[], new_findings=[new_finding(claim="accepted reply's finding")])
+            ),
+        ]
+    )
+    result = await (await investigator(llm)).run(OOM.alert)
+    assert result.verdict.source == "agent"
+    findings = result.ledger.to_dict()["findings"]
+    assert [(f["id"], f["claim"]) for f in findings] == [("f_1", "accepted reply's finding")]
+    assert result.verdict.evidence_ids == ["f_1"]
+    retry = user_message(llm.reasoning_bodies()[-1])
+    assert "verdict rejected" in retry and "not kept" in retry

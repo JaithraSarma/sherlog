@@ -249,3 +249,26 @@ def test_an_evidence_id_missing_from_the_ledger_is_an_irrelevant_citation():
     v = verdict(ledger).model_copy(update={"evidence_ids": ["f_1", "f_7"]})
     s = score_run(EXPECTED, v, ledger, [record(1)], ())
     assert (s.evidence_precision, s.evidence_recall) == (0.5, 1.0)
+
+
+def test_a_min_spec_needs_a_series_with_the_marker_whose_last_value_reaches_it():
+    def oom_series(*series: dict) -> ToolCallRecord:
+        return record(
+            1, "prom_query", {"no_data": False, "series": list(series)}, args={"template": "oom_kills"}
+        )
+
+    spec = EvidenceSpec(tool="prom_query", contains="cart-7", args={"template": "oom_kills"}, min=1)
+    expected = facts([spec])
+    ref = ("tool_call://prom_query/1",)
+    zero = oom_series({"labels": {"pod": "cart-7"}, "last": 0.0, "max": 1.0})
+    killed = oom_series({"labels": {"pod": "cart-7"}, "last": 1.0, "max": 1.0})
+    # The marker on a zero-valued series, or the value on another pod's series, shows nothing.
+    other = oom_series({"labels": {"pod": "cart-7"}, "last": 0.0}, {"labels": {"pod": "cart-9"}, "last": 2.0})
+    assert score(expected, records=[zero], refs=ref).evidence_recall == 0.0
+    assert score(expected, records=[other], refs=ref).evidence_recall == 0.0
+    assert score(expected, records=[killed], refs=ref).evidence_recall == 1.0
+
+
+def test_min_applies_to_prom_query_only():
+    with pytest.raises(ValidationError, match="prom_query"):
+        EvidenceSpec(tool="kube_events", contains="x", min=1)

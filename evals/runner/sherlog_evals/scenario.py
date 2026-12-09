@@ -26,11 +26,19 @@ class EvidenceSpec(_Strict):
     Admissible pair rule: a (tool, marker) pair may stand for a fact only when the tool's result in the fault
     fixture carries the marker in a result field (never a request echo) and the same tool would not show it
     with the system healthy. A marker the tool shows either way (a pod name in a restart series) is not
-    evidence of the fault."""
+    evidence of the fault. For a prom_query, `min` holds the marker to a series whose last value is at least
+    `min`: the series' labels name the pod either way, its value is what differs."""
 
     tool: str = Field(min_length=1)
     contains: str = Field(min_length=1)
     args: dict[str, Any] = {}
+    min: float | None = None
+
+    @model_validator(mode="after")
+    def _min_is_for_series(self) -> Self:
+        if self.min is not None and self.tool != "prom_query":
+            raise ValueError("min applies to prom_query series only")
+        return self
 
 
 class EvidenceFact(_Strict):

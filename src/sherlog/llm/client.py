@@ -40,8 +40,8 @@ JSON_VALIDATE_FAILED = "json_validate_failed"
 # Long enough for a refusal that lists every allowed enum value (the full root-cause vocabulary).
 _REFUSAL_MAX_CHARS = 1000
 _SENT_VALUE_MAX_CHARS = 160
-# The JSON pointers a refusal names ("/kind : value must be one of ...").
-_REFUSED_PATH = re.compile(r"(/[A-Za-z0-9_][A-Za-z0-9_/]*)\s*:")
+# The JSON pointers a refusal names: Groq writes "`/kind`: value must be one of ...", others "/kind : ...".
+_REFUSED_PATH = re.compile(r"`?(/[A-Za-z0-9_][A-Za-z0-9_/]*)`?\s*:")
 _MISSING = object()
 # OpenAI's SDK refuses to build a client without a key and would otherwise fall back to OPENAI_API_KEY from
 # the environment, which must never be sent to some other provider. Keyless endpoints (Ollama) ignore it.
@@ -202,7 +202,7 @@ class LLMSession:
         kind: RequestKind = "structured" if response_format is not None else "tools"
         if self._cassette is not None and self._cassette.mode == "replay":
             response = self._cassette.replay(turn, role, prompt_hash, kind)
-            if (response.provider, response.model) != (self.provider.name, model):
+            if not self._answered(response, model):
                 raise CassetteProviderMismatch(
                     f"{self._cassette.scenario_id} run {self._cassette.run} turn {turn}: recorded "
                     f"{response.provider} {response.model}, pinned {self.provider.name} {model}"
@@ -219,7 +219,7 @@ class LLMSession:
             response = await self._client._send(self, role, request, estimate)
             # The model the provider says answered, not the one asked for: a provider that substitutes
             # another model would otherwise mix models in one run unnoticed (constraint 9).
-            if (response.provider, response.model) != (self.provider.name, model):
+            if not self._answered(response, model):
                 raise MixedProviderRun(
                     f"asked {self.provider.name} for {model}, "
                     f"answered by {response.provider} {response.model}"
@@ -233,6 +233,9 @@ class LLMSession:
             # The full total: the 25k cap bounds what an investigation sends, cached or not.
             self._budget.spend("tokens", response.prompt_tokens + response.completion_tokens)
         return response
+
+    def _answered(self, response: LLMResponse, model: str) -> bool:
+        return response.provider == self.provider.name and self.provider.answers_as(model, response.model)
 
     @property
     def settings(self) -> Settings:

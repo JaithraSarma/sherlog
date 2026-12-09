@@ -71,3 +71,9 @@ These gaps in the text rules are known and accepted for now:
   (same harmony format and tool-calling behaviour as the Groq model), qwen2.5:7b only if RAM forces it, and
   then labelled as a different model in every result. Groq's gpt-oss-120b, at 200k tokens a day, serves
   n = 1-3 headline spot checks, reported without confidence intervals.
+- **Eval recordings have no wall-clock cap.** Eval budgets run on a frozen clock so a recording and its replay
+  stop at the same turn; a recording is bounded instead by `llm_timeout_s` x `max_llm_calls` (plus tool time,
+  which is nil on fixtures). A live investigation keeps the 900 s cap.
+- **Implicit findings repeat the verdict summary.** A tool ref cited directly by a verdict becomes a finding
+  whose claim is the verdict's summary, not an observation. The UI (Task 13) must label these "cited by
+  verdict" and never list them as observations.
