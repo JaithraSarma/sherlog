@@ -12,10 +12,12 @@ import respx
 from fake_llm import ScriptedLLM, call, client, reply, settings, structured, user_message
 
 from sherlog.agent.investigator import Investigator
-from sherlog.agent.prompts import SYSTEM_PROMPT, VERDICT_FORMAT, tool_payload
+from sherlog.agent.prompts import MEMORY_PROTOCOL, SYSTEM_PROMPT, VERDICT_FORMAT, system_prompt, tool_payload
 from sherlog.errors import FrameworkError, LLMUnavailable, MixedProviderRun
 from sherlog.llm.budget import InvestigationBudget
 from sherlog.llm.client import LLMClient, estimate_tokens
+from sherlog.memory.embed import HashEmbedder
+from sherlog.memory.store import InMemoryStore
 from sherlog.tools.gateway import ToolGateway
 from sherlog.tools.recorder import Cassette, CassetteEntry, MemoryRecorder
 from sherlog.tools.registry import ToolContext, build_registry
@@ -976,3 +978,33 @@ async def test_a_rejected_verdict_leaves_the_ledger_as_it_was():
     assert result.verdict.evidence_ids == ["f_1"]
     retry = user_message(llm.reasoning_bodies()[-1])
     assert "verdict rejected" in retry and "not kept" in retry
+
+
+async def test_the_memory_protocol_line_is_sent_only_when_the_memory_tool_is():
+    assert system_prompt(False) == SYSTEM_PROMPT
+    assert system_prompt(True) == SYSTEM_PROMPT + MEMORY_PROTOCOL
+
+    off = ScriptedLLM([reply(finding()), CONCLUDED, structured(verdict())])
+    await (await investigator(off)).run(OOM.alert)
+    assert all(body["messages"][0]["content"] == SYSTEM_PROMPT for body in off.reasoning_bodies())
+
+    config = settings(memory_enabled=True)
+    tools = build_registry(config)
+    now = eval_clock(OOM)
+    memory = InMemoryStore(HashEmbedder(), [])
+    gateway = ToolGateway(
+        tools,
+        list(tools),
+        MemoryRecorder(),
+        "inv-1",
+        mode="replay",
+        cassette=Cassette([*OOM.fixtures, *extra_fixtures(OOM)]),
+        ctx=ToolContext(settings=config, memory=memory, clock=lambda: now),
+        clock=lambda: now,
+    )
+    on = ScriptedLLM([reply(finding()), CONCLUDED, structured(verdict())])
+    await (await investigator(on, gateway=gateway, memory_enabled=True)).run(OOM.alert)
+    bodies = on.reasoning_bodies()
+    assert all(body["messages"][0]["content"] == SYSTEM_PROMPT + MEMORY_PROTOCOL for body in bodies)
+    # Within the prompt cap with the memory tool's schema and the protocol line.
+    assert all(estimate_tokens(body["messages"], body.get("tools") or []) <= 4500 for body in bodies)

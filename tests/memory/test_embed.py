@@ -69,15 +69,20 @@ async def test_cloudflare_embedder_sends_nothing_for_no_texts():
 
 @respx.mock
 @pytest.mark.parametrize(
-    "response",
+    ("response", "message"),
     [
-        httpx.Response(401, json={"success": False, "errors": [{"message": f"bad token {TOKEN}"}]}),
-        httpx.Response(503, text="unavailable"),
+        (
+            httpx.Response(401, json={"success": False, "errors": [{"message": f"bad token {TOKEN}"}]}),
+            r"^Workers AI rejected the credentials \(401\): token needs Workers AI Read and the account id "
+            r"must match$",
+        ),
+        (httpx.Response(403, text="forbidden"), r"^Workers AI rejected the credentials \(403\)"),
+        (httpx.Response(503, text="unavailable"), r"^workers ai returned HTTP 503$"),
     ],
 )
-async def test_cloudflare_http_failures_name_the_status_only(response):
+async def test_cloudflare_http_failures_name_the_status_only(response, message):
     respx.post(URL).mock(return_value=response)
-    with pytest.raises(FrameworkError, match=r"^workers ai returned HTTP \d+$") as info:
+    with pytest.raises(FrameworkError, match=message) as info:
         await embedder().embed(["a"])
     assert ACCOUNT not in str(info.value) and TOKEN not in str(info.value)
 

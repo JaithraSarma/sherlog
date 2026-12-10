@@ -144,3 +144,29 @@ def test_seed_memory_reports_an_embedding_failure_without_a_traceback(capsys, mo
     monkeypatch.setattr(HashEmbedder, "embed", failing)
     assert main(["seed-memory", "--embedder", "hash", "--scenario-dir", str(SCENARIO_DIR)]) == 1
     assert capsys.readouterr().err == "sherlog-eval: workers ai returned HTTP 401\n"
+
+
+def test_a_memory_run_with_rejected_credentials_stops_with_one_line(tmp_path, capsys, monkeypatch):
+    async def rejected(self, texts):
+        raise FrameworkError(
+            "Workers AI rejected the credentials (401): token needs Workers AI Read and the account id "
+            "must match"
+        )
+
+    monkeypatch.setattr(HashEmbedder, "embed", rejected)
+    args = [
+        "run",
+        "--arm",
+        "sherlog",
+        "--memory",
+        "hash",
+        "--scenarios",
+        "upstream-*",
+        "--out",
+        str(tmp_path),
+    ]
+    assert main([*args, "--scenario-dir", str(SCENARIO_DIR)]) == 1
+    assert capsys.readouterr().err == (
+        "sherlog-eval: Workers AI rejected the credentials (401): token needs Workers AI Read and the "
+        "account id must match\n"
+    )

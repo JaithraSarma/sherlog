@@ -35,6 +35,7 @@ from sherlog.agent.prompts import (
     RetractFindingArgs,
     Turn,
     fit_messages,
+    system_prompt,
     tool_payload,
 )
 from sherlog.baseline import diagnose
@@ -47,6 +48,7 @@ from sherlog.llm.client import LLMSession, estimate_tokens
 from sherlog.observability import span
 from sherlog.sweep import sweep_calls
 from sherlog.tools.gateway import ToolGateway, ToolResult
+from sherlog.tools.memory_search import NAME as MEMORY_TOOL
 from sherlog.tools.recorder import canonical_json
 from sherlog.verdict import EVIDENCE_REF, FindingsLedger, Verdict
 
@@ -135,6 +137,7 @@ class Investigator:
         self.checkpoint_sink = checkpoint_sink
         self.settings = llm_session.settings
         self.tools = tool_payload(gateway.tools, gateway.allowlist)
+        self._system = system_prompt(MEMORY_TOOL in gateway.allowlist)
         self.ledger = FindingsLedger(clock=clock)
         self._clock = clock
         self.results: list[ToolResult] = []
@@ -342,7 +345,9 @@ class Investigator:
             recent=[Evidence(r.ref, r.digest) for r in reversed(shown) if r.ref not in opening],
             final=self.ending is not None,
         )
-        return fit_messages(turn, self._tag, self._sent(), self.settings.prompt_token_limit)
+        return fit_messages(
+            turn, self._tag, self._sent(), self.settings.prompt_token_limit, system=self._system
+        )
 
     def _note(self, text: str) -> None:
         used = sum(len(n) for n in self.notes)

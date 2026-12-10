@@ -19,6 +19,7 @@ from sherlog.vocab import Category
 if TYPE_CHECKING:
     from sherlog.tools.registry import ToolContext
 
+NAME = "incident_memory_search"
 DESCRIPTION = "Confirmed past incidents of a category with a similar signature: hints, not evidence."
 
 

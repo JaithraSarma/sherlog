@@ -132,6 +132,12 @@ class CloudflareEmbedder:
             failure = None
         if failure is not None:
             raise FrameworkError(f"workers ai request failed: {failure}")
+        if response.status_code in (401, 403):
+            # The one failure an operator fixes, not waits out: say what to fix.
+            raise FrameworkError(
+                f"Workers AI rejected the credentials ({response.status_code}): token needs Workers AI Read "
+                "and the account id must match"
+            )
         if response.status_code != 200:
             raise FrameworkError(f"workers ai returned HTTP {response.status_code}")
         try:

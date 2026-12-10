@@ -113,6 +113,13 @@ def _run(args: argparse.Namespace) -> int:
         except (OSError, ValueError) as e:
             print(f"sherlog-eval: {e}", file=sys.stderr)
             return 2
+        try:
+            # One embedding up front, so bad credentials stop the run with one line instead of failing every
+            # scenario as a framework error.
+            asyncio.run(embedder.embed(["category:unknown"]))
+        except FrameworkError as e:
+            print(f"sherlog-eval: {e}", file=sys.stderr)
+            return 1
         memory = leave_one_out(seed, embedder)
         settings = settings.model_copy(update={"memory_enabled": True})
         # Named apart, so a memory run's results can never be compared as if they were the plain arm's.

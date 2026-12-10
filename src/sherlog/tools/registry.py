@@ -106,7 +106,7 @@ def build_registry(settings: Settings) -> dict[str, Tool]:
 
         tools.append(
             Tool(
-                name="incident_memory_search",
+                name=memory_search.NAME,
                 description=memory_search.DESCRIPTION,
                 args_model=memory_search.IncidentMemorySearchArgs,
                 handler=memory_search.handle,
