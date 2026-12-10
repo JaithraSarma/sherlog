@@ -194,6 +194,14 @@ class Kube:
         what = kind or "Deployment, StatefulSet or DaemonSet"
         raise ToolError(f"no {what} named {name} in namespace {namespace}")
 
+    async def workload_exists(self, namespace: str, name: str) -> bool:
+        """Whether a Deployment, StatefulSet or DaemonSet called `name` exists. Only a 404 means no: a refusal
+        (403) or an unreachable cluster raises, so a caller deleting on False never deletes on an error."""
+        for reader in WORKLOAD_KINDS.values():
+            if await self._call(getattr(self._apps, reader), name, namespace, missing_ok=True) is not None:
+                return True
+        return False
+
     async def resolve_workload(self, namespace: str, name: str) -> Workload:
         """The Deployment, StatefulSet or DaemonSet called `name`, tried in that order, with what it owns."""
         kind, obj = await self.read_workload(namespace, name)
