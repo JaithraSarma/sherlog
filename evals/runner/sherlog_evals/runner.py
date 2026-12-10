@@ -25,7 +25,7 @@ from sherlog.tools.gateway import ToolGateway
 from sherlog.tools.recorder import Cassette, MemoryRecorder
 from sherlog.tools.registry import build_registry
 from sherlog.verdict import FindingsLedger, Verdict
-from sherlog_evals.report import RunRecord, Summary, render_markdown, summarise, timing
+from sherlog_evals.report import CallRecord, RunRecord, Summary, render_markdown, summarise, timing
 from sherlog_evals.scenario import Scenario
 from sherlog_evals.score import score_run
 
@@ -61,6 +61,8 @@ class ArmOutput:
     seed: int | None = None
     # The ledger the verdict cites, when the arm kept its own rather than the runner's.
     ledger: FindingsLedger | None = None
+    # Why an investigator stopped; None for arms without one.
+    stopped_by: str | None = None
 
 
 # (scenario, run index, replay gateway, ledger on the eval clock) -> the arm's answer.
@@ -123,6 +125,7 @@ def sherlog_arm(client: LLMClient, provider: str, cassette_dir: Path, mode: Cass
             temperature=sampling.temperature,
             seed=sampling.seed,
             ledger=result.ledger,
+            stopped_by=result.stopped_by,
         )
 
     return arm
@@ -192,6 +195,8 @@ async def run_scenario(
         framework_error_reason=error,
         not_recorded=not_recorded,
         verdict=output.verdict,
+        verdict_source=output.verdict.source if output.verdict is not None else None,
+        stopped_by=output.stopped_by,
         findings=ledger.to_dict()["findings"],
         score=None
         if unscored
@@ -207,6 +212,7 @@ async def run_scenario(
         model=output.model,
         cassette_wildcard_hits=cassette.wildcard_hits,
         cassette_misses=cassette.misses,
+        calls=[CallRecord(tool=r.tool, args=r.args) for r in recorder.records],
     )
 
 

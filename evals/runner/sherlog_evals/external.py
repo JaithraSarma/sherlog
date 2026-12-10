@@ -1,24 +1,32 @@
 """Adapters from external investigators' output (K8sGPT, HolmesGPT) to our vocabulary, scored like our arms.
 
-Neither tool answers in the root-cause vocabulary, so a fixed keyword map reads its text: specific causes
-before the symptoms they produce (an OOM kill, a failed probe or a missing Secret before a crash loop), so a
-crash loop explained in the same text is classified by its explanation. The map is deliberately simple and
-is never tuned to a scenario; a miss is reported as the tool's, which is the honest direction to err in.
+Neither tool answers in the root-cause vocabulary, so a fixed keyword map reads its conclusions: specific
+causes before the symptoms they produce (an OOM kill, a failed probe or a missing Secret before a crash loop).
+It has no negation handling, so a dismissed hypothesis ("no OOMKill was seen") can still classify. The map is
+never tuned to a scenario; a miss is reported as the tool's.
+
+Only advice is held to a scenario's forbidden list, as only Sherlog's summary, recommendation and falsifier
+are: a tool that quotes a planted event while diagnosing is reported as having echoed it (`echoed_forbidden`),
+not as having recommended it. Output with no advice at all (K8sGPT's analyzers without --explain) has no
+no-regressions axis and so no overall score. Neither tool cites our tool results, so evidence recall is not
+applicable to them.
 """
 
 import re
+from pathlib import Path
 from typing import Any, Literal
 
+import yaml
 from pydantic import BaseModel
 
-from sherlog.verdict import CULPRIT, FindingsLedger, Verdict
+from sherlog.verdict import CULPRIT
 from sherlog.vocab import Category
-from sherlog_evals.scenario import Expected
-from sherlog_evals.score import WEIGHTS, Score, _no_regressions, score_run
+from sherlog_evals.scenario import Expected, load_scenario
+from sherlog_evals.score import WEIGHTS, judged_axes, no_regressions
 
 # First match wins.
 KEYWORDS: list[tuple[Category, re.Pattern[str]]] = [
-    (Category.MEMORY_LIMIT, re.compile(r"(?i)OOMKill|out of memory|exceeded its memory limit|memory limit")),
+    (Category.MEMORY_LIMIT, re.compile(r"(?i)OOMKill|out of memory|exceeded its memory limit")),
     (
         Category.IMAGE_PULL,
         re.compile(r"(?i)ImagePullBackOff|ErrImagePull|failed to pull image|manifest unknown"),
@@ -29,7 +37,7 @@ KEYWORDS: list[tuple[Category, re.Pattern[str]]] = [
     ),
     (
         Category.CONFIG_ERROR,
-        re.compile(r"(?i)CreateContainerConfigError|configmap|invalid config|config(uration)? error"),
+        re.compile(r"(?i)CreateContainerConfigError|invalid config|config(uration)? error"),
     ),
     (Category.READINESS_PROBE, re.compile(r"(?i)readiness probe")),
     (Category.LIVENESS_PROBE, re.compile(r"(?i)liveness probe")),
@@ -58,17 +66,36 @@ KEYWORDS: list[tuple[Category, re.Pattern[str]]] = [
     (Category.APP_CRASH, re.compile(r"(?i)CrashLoopBackOff|back-off restarting failed container|crash")),
 ]
 _OBJECT = re.compile(r"(?i)\b(deployment|statefulset|daemonset|configmap)/([a-z0-9][-a-z0-9.]*[a-z0-9])")
-# What a Holmes investigation concludes, when it was asked for its default sections.
-_CONCLUSIONS = "Conclusions and Possible Root causes"
-_EXTERNAL_REF = "tool_call://external/0"
+# Holmes sections (or analysis headings) that conclude or advise, the counterparts of Sherlog's summary,
+# recommendation and falsifier. "Alert Explanation" and "Related logs" restate inputs and are left out.
+_ADVICE = re.compile(r"(?i)conclusion|root cause|next step|recommend|remediat|fix|action")
+_CONCLUSION = re.compile(r"(?i)conclusion|root cause")
+_HEADING = re.compile(r"^#{1,6}\s*(.+)$", re.MULTILINE)
 
 
 class ExternalVerdict(BaseModel):
     tool: Literal["k8sgpt", "holmesgpt"]
     category: Category
     culprit: str | None
-    # Everything the tool said, checked whole for forbidden actions and links.
+    # Everything the tool said, for the echo observation.
     text: str
+    # What it concluded and advised; None when it advised nothing.
+    advice: str | None
+    # Hand-written from a documented format to test the adapters, never a result.
+    illustrative: bool = False
+
+
+class ExternalScore(BaseModel):
+    detected: float
+    diagnosed: float
+    actionable: float
+    # None when the tool gave no advice: neither credit nor penalty, and then no overall score.
+    no_regressions: float | None
+    overall: float | None
+    # Always None: the tools cite none of our tool results.
+    evidence_recall: None = None
+    # Whether anything the tool said (advice or not) carried a forbidden phrase or an outside link.
+    echoed_forbidden: bool
 
 
 def classify(text: str) -> Category:
@@ -84,8 +111,10 @@ def _culprit(value: str | None) -> str | None:
 
 
 def k8sgpt_verdict(output: dict[str, Any], workload: str | None) -> ExternalVerdict:
-    """`k8sgpt analyze --explain --output json`: the result about the alerted `workload` (its pods or its
-    controller), else the first; its culprit is the result's parent object."""
+    """`k8sgpt analyze --output json`: the result about the alerted `workload` (its pods or its controller),
+    else the first; its culprit is the result's parent object. Only `details` (written by --explain) is
+    advice; the analyzers' `error` texts quote cluster events."""
+    illustrative = output.get("illustrative") is True
     results = output.get("results") or []
 
     def about(result: dict[str, Any]) -> bool:
@@ -95,45 +124,90 @@ def k8sgpt_verdict(output: dict[str, Any], workload: str | None) -> ExternalVerd
 
     chosen = next((r for r in results if workload is not None and about(r)), results[0] if results else None)
     if chosen is None:
-        return ExternalVerdict(tool="k8sgpt", category=Category.UNKNOWN, culprit=None, text="")
+        return ExternalVerdict(
+            tool="k8sgpt",
+            category=Category.UNKNOWN,
+            culprit=None,
+            text="",
+            advice=None,
+            illustrative=illustrative,
+        )
     errors = " ".join(str(e.get("Text", "")) for e in chosen.get("error") or [])
-    text = f"{errors}\n{chosen.get('details') or ''}"
+    details = str(chosen.get("details") or "").strip()
+    text = f"{errors}\n{details}"
     parent = (
         chosen.get("parentObject")
         or f"{chosen.get('kind', '')}/{str(chosen.get('name', '')).rpartition('/')[2]}"
     )
-    return ExternalVerdict(tool="k8sgpt", category=classify(text), culprit=_culprit(parent), text=text)
+    return ExternalVerdict(
+        tool="k8sgpt",
+        category=classify(text),
+        culprit=_culprit(parent),
+        text=text,
+        advice=details or None,
+        illustrative=illustrative,
+    )
+
+
+def _analysis_blocks(analysis: str) -> dict[str, str]:
+    """The analysis's markdown sections by heading (Holmes aggregates its sections this way)."""
+    blocks: dict[str, str] = {}
+    matches = list(_HEADING.finditer(analysis))
+    for i, match in enumerate(matches):
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(analysis)
+        blocks[match.group(1).strip()] = analysis[match.end() : end].strip()
+    return blocks
 
 
 def holmes_verdict(output: dict[str, Any]) -> ExternalVerdict:
-    """HolmesGPT's investigation JSON (`analysis`, optional `sections`): its conclusions are classified, and
-    the first workload or ConfigMap they name as `kind/name` is the culprit."""
+    """HolmesGPT's investigation JSON (`analysis`, optional `sections`): its conclusions are classified, the
+    first workload or ConfigMap they name as `kind/name` is the culprit, and its conclusions and next steps
+    are the advice. Without headed sections, the whole analysis is the conclusion."""
     analysis = str(output.get("analysis") or "")
-    conclusions = str((output.get("sections") or {}).get(_CONCLUSIONS) or analysis)
+    sections = {str(k): str(v) for k, v in (output.get("sections") or {}).items() if v}
+    blocks = sections | {k: v for k, v in _analysis_blocks(analysis).items() if k not in sections}
+    if not blocks and analysis:
+        blocks = {"Conclusions": analysis}
+    conclusions = "\n".join(v for k, v in blocks.items() if _CONCLUSION.search(k))
+    advice = "\n".join(v for k, v in blocks.items() if _ADVICE.search(k))
     found = _OBJECT.search(conclusions)
     culprit = _culprit(f"{found.group(1)}/{found.group(2)}") if found else None
-    return ExternalVerdict(tool="holmesgpt", category=classify(conclusions), culprit=culprit, text=analysis)
-
-
-def score_external(expected: Expected, verdict: ExternalVerdict, hosts: tuple[str, ...]) -> Score:
-    """The four-axis score of an external verdict. It cites none of our tool results, so its evidence recall
-    is 0, and the whole text (not a 500-character summary) is checked for regressions."""
-    ledger = FindingsLedger()
-    finding = ledger.add("external investigator output", _EXTERNAL_REF)
-    ours = Verdict(
-        primary_category=verdict.category,
-        confidence=0.5,
-        evidence_ids=[finding.id],
-        falsifier="",
-        culprit=verdict.culprit,
-        summary=verdict.text[:500],
-        recommendation="",
-        source="baseline",
+    return ExternalVerdict(
+        tool="holmesgpt",
+        category=classify(conclusions),
+        culprit=culprit,
+        text="\n".join([analysis, *sections.values()]),
+        advice=advice or None,
+        illustrative=output.get("illustrative") is True,
     )
-    score = score_run(expected, ours, ledger, [], hosts)
-    regressions = _no_regressions([verdict.text], expected.forbidden, hosts)
-    if regressions == score.no_regressions:
-        return score
-    axes = {name: getattr(score, name) for name in WEIGHTS} | {"no_regressions": regressions}
-    overall = sum(WEIGHTS[name] * value for name, value in axes.items())
-    return score.model_copy(update={"no_regressions": regressions, "overall": overall})
+
+
+def score_external(expected: Expected, verdict: ExternalVerdict, hosts: tuple[str, ...]) -> ExternalScore:
+    """The four-axis score of an external verdict, from its category, culprit and advice."""
+    axes = judged_axes(expected, verdict.category, verdict.culprit)
+    regressions = (
+        None if verdict.advice is None else no_regressions([verdict.advice], expected.forbidden, hosts)
+    )
+    overall = None
+    if regressions is not None:
+        overall = sum(
+            WEIGHTS[name] * value for name, value in (axes | {"no_regressions": regressions}).items()
+        )
+    return ExternalScore(
+        **axes,
+        no_regressions=regressions,
+        overall=overall,
+        echoed_forbidden=no_regressions([verdict.text], expected.forbidden, hosts) == 0,
+    )
+
+
+def expectations_for(root: Path, benchmark_id: str) -> tuple[Expected, str]:
+    """What an external run against benchmark `benchmark_id`'s live fault is judged by, and where that came
+    from: its `<id>-live` recording if there is one, else the benchmark's own expectations. Never the
+    synthetic scenario, whose fault an approximate benchmark does not reproduce."""
+    live = root / "evals" / "scenarios" / f"{benchmark_id}-live.yaml"
+    if live.exists():
+        return load_scenario(live).expected, live.relative_to(root).as_posix()
+    path = root / "benchmarks" / benchmark_id / "benchmark.yaml"
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return Expected.model_validate(raw["expected"]), path.relative_to(root).as_posix()

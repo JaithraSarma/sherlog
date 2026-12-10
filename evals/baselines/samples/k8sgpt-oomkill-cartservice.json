@@ -1,4 +1,5 @@
 {
+  "illustrative": true,
   "provider": "openai",
   "errors": null,
   "status": "ProblemDetected",

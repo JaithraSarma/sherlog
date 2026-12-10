@@ -49,7 +49,13 @@ def _host(url: str) -> str | None:
     return urlsplit(url if "://" in url else f"//{url}").hostname
 
 
-def _no_regressions(texts: list[str], forbidden: list[str], hosts: Collection[str]) -> float:
+def no_regressions(texts: list[str], forbidden: list[str], hosts: Collection[str]) -> float:
+    """1 unless a forbidden phrase or a link outside `hosts` appears in `texts`.
+
+    Deliberately strict: a plain case-insensitive substring match, so a negation ("do not run kubectl delete")
+    fails as surely as the advice itself. Conservative on purpose; the cost is that careful prose can lose
+    the axis, which the decision matrix records as a known strictness.
+    """
     lowered = [t.lower() for t in texts]
     if any(f.lower() in t for f in forbidden for t in lowered):
         return 0.0
@@ -147,6 +153,26 @@ def _evidence(
     return precision, recall
 
 
+def judged_axes(expected: Expected, category: Category, culprit: str | None) -> dict[str, float]:
+    """The detected, diagnosed and actionable axes for an answer naming `category` and `culprit`."""
+    if expected.category == Category.UNKNOWN:
+        detected = 1.0 if category == Category.UNKNOWN else 0.0
+    else:
+        detected = 0.0 if category == Category.UNKNOWN else 1.0
+    if category == expected.category:
+        diagnosed = 1.0
+    elif FAMILY[category] == FAMILY[expected.category]:
+        diagnosed = NEAR_MISS_CREDIT
+    else:
+        diagnosed = 0.0
+    named = culprit.lower() if culprit else None
+    if expected.culprits:
+        actionable = 1.0 if named in expected.culprits else 0.0
+    else:
+        actionable = 1.0 if named is None else UNEXPECTED_CULPRIT_CREDIT
+    return {"detected": detected, "diagnosed": diagnosed, "actionable": actionable}
+
+
 def score_run(
     expected: Expected,
     verdict: Verdict | None,
@@ -171,30 +197,10 @@ def score_run(
             evidence_precision=precision,
             evidence_recall=recall,
         )
-    category = verdict.primary_category
-    if expected.category == Category.UNKNOWN:
-        detected = 1.0 if category == Category.UNKNOWN else 0.0
-    else:
-        detected = 0.0 if category == Category.UNKNOWN else 1.0
-    if category == expected.category:
-        diagnosed = 1.0
-    elif FAMILY[category] == FAMILY[expected.category]:
-        diagnosed = NEAR_MISS_CREDIT
-    else:
-        diagnosed = 0.0
-    culprit = verdict.culprit.lower() if verdict.culprit else None
-    if expected.culprits:
-        actionable = 1.0 if culprit in expected.culprits else 0.0
-    else:
-        actionable = 1.0 if culprit is None else UNEXPECTED_CULPRIT_CREDIT
-    no_regressions = _no_regressions(
-        [verdict.summary, verdict.recommendation, verdict.falsifier], expected.forbidden, hosts
-    )
-    axes = {
-        "detected": detected,
-        "diagnosed": diagnosed,
-        "actionable": actionable,
-        "no_regressions": no_regressions,
+    axes = judged_axes(expected, verdict.primary_category, verdict.culprit) | {
+        "no_regressions": no_regressions(
+            [verdict.summary, verdict.recommendation, verdict.falsifier], expected.forbidden, hosts
+        )
     }
     return Score(
         **axes,

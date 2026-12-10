@@ -8,7 +8,7 @@ from eval_helpers import SCENARIO_DIR, scenario_dict
 from sherlog.config import Settings
 from sherlog.errors import FrameworkError
 from sherlog.vocab import Category
-from sherlog_evals.report import RunRecord, summarise_scenario
+from sherlog_evals.report import MIN_CI_RUNS, RunRecord, summarise_scenario
 from sherlog_evals.runner import (
     EVAL_ALLOWED_HOSTS,
     ArmOutput,
@@ -141,7 +141,8 @@ async def test_run_arm_writes_runs_and_summaries(tmp_path):
     assert cart.accuracy == 1.0
     assert cart.near_miss_rate == 0.0
     assert cart.mean_overall == pytest.approx(1.0)
-    assert cart.ci95 == pytest.approx((1.0, 1.0))
+    # Two scored runs are far too few for an interval: none is computed below MIN_CI_RUNS.
+    assert cart.ci95 is None
     assert on_disk["allowed_hosts"] == ["sherlog.example.com"]
     assert not cart.fixtures_stale
     assert stale.cassette_misses == 3
@@ -194,7 +195,7 @@ async def test_single_run_has_no_ci(tmp_path):
     summary = await run_arm("baseline", scenarios, 1, tmp_path, settings=SETTINGS)
     assert summary.scenarios[0].ci95 is None
     md = (tmp_path / "summary.md").read_text(encoding="utf-8")
-    assert "| 1.00 [n<2] |" in md
+    assert "| 1.00 [n/a (n<10)] |" in md
     assert "[1.00, 1.00]" not in md
 
 
@@ -214,3 +215,35 @@ def test_summarise_counts_only_exact_diagnoses_as_accurate():
     summary = summarise_scenario([run(0, 1.0), run(1, NEAR_MISS_CREDIT), run(2, 0.0)], 3)
     assert summary.accuracy == pytest.approx(1 / 3)
     assert summary.near_miss_rate == pytest.approx(1 / 3)
+
+
+async def test_ten_scored_runs_get_an_interval(tmp_path):
+    scenarios = [Scenario.model_validate(scenario_dict())]
+    summary = await run_arm("baseline", scenarios, MIN_CI_RUNS, tmp_path, settings=SETTINGS)
+    assert summary.scenarios[0].ci95 == pytest.approx((1.0, 1.0))
+    assert "| 1.00 [1.00, 1.00] |" in (tmp_path / "summary.md").read_text(encoding="utf-8")
+
+
+async def test_runs_record_how_they_ended_and_the_calls_they_made():
+    scenario = Scenario.model_validate(scenario_dict())
+    run = await run_scenario(scenario, 0, "baseline", settings=SETTINGS)
+    assert (run.verdict_source, run.stopped_by) == ("baseline", None)
+    assert [c.tool for c in run.calls] == ["kube_events", "kube_describe", "loki_query", "deploy_timeline"]
+    assert run.calls[0].args["namespace"] == "shop"
+
+
+async def test_fallback_verdicts_are_flagged_and_counted(tmp_path):
+    async def fallback(scenario, run_index, gateway, ledger):
+        output = await baseline_arm(scenario, run_index, gateway, ledger)
+        verdict = output.verdict.model_copy(update={"source": "baseline_fallback"})
+        return ArmOutput(verdict, stopped_by="no_progress")
+
+    scenarios = [Scenario.model_validate(scenario_dict())]
+    summary = await run_arm("sherlog", scenarios, 1, tmp_path, settings=SETTINGS, arm=fallback)
+    [only] = summary.scenarios
+    assert only.fallbacks == 1
+    md = (tmp_path / "summary.md").read_text(encoding="utf-8")
+    assert "fallback: rules" in md
+    assert "Fallback verdicts (the rules over the agent's results): 1 of 1 scored runs." in md
+    run = json.loads((tmp_path / "runs.jsonl").read_text(encoding="utf-8"))
+    assert (run["verdict_source"], run["stopped_by"]) == ("baseline_fallback", "no_progress")
