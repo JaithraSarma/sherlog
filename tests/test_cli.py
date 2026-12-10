@@ -55,3 +55,34 @@ async def test_migrate_and_maintain_tasks_print_what_they_did(pg_pool, capsys):
         "migrations: none pending",
         "retention 14 days: deleted 0 tool calls, 0 llm calls, 0 investigations",
     ]
+
+
+FAKE_TOKEN = "cf-token-never-printed-0123456789abcdefghij"
+
+
+def test_invalid_settings_never_print_a_secret_value(monkeypatch, tmp_path, capsys):
+    # Mn2: pydantic's message quoted the whole environment (secrets included) and went to stderr raw.
+    secret_file = tmp_path / "cf_api_token"
+    secret_file.write_text("from-file-0123456789", encoding="utf-8")
+    monkeypatch.setenv("SHERLOG_CF_API_TOKEN", FAKE_TOKEN)
+    monkeypatch.setenv("SHERLOG_CF_API_TOKEN_FILE", str(secret_file))
+    monkeypatch.setattr(cli, "configure_logging", lambda: None)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["worker"])
+    assert exit_info.value.code == 2
+    err = capsys.readouterr().err
+    assert "set cf_api_token or cf_api_token_file, not both" in err
+    assert FAKE_TOKEN[-12:] not in err and "from-file" not in err
+
+
+def test_load_settings_errors_name_fields_not_values(monkeypatch, tmp_path):
+    from sherlog.config import SettingsError, load_settings
+
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SettingsError) as raised:
+        load_settings(max_tool_calls=-1, alertmanager_token=FAKE_TOKEN, reasoning_effort=FAKE_TOKEN)
+    message = str(raised.value)
+    assert "max_tool_calls" in message and "reasoning_effort" in message
+    assert FAKE_TOKEN[-12:] not in message
+    assert raised.value.__cause__ is None and raised.value.__suppress_context__

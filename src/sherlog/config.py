@@ -15,6 +15,7 @@ from pydantic import (
     PrivateAttr,
     SecretStr,
     StringConstraints,
+    ValidationError,
     model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -280,3 +281,21 @@ class Settings(BaseSettings):
         if model in self.model_limits:
             return self.model_limits[model]
         return BUILTIN_MODEL_LIMITS.get(model, self.default_model_limits)
+
+
+class SettingsError(ValueError):
+    """The settings are invalid. The message names fields and problems only, never a value."""
+
+
+def load_settings(**overrides: Any) -> Settings:
+    """`Settings()` for an entrypoint. pydantic's own error message quotes the input, which for a model
+    validator is the whole environment, secrets included, and an uncaught error at startup is printed raw,
+    past the redacting log handler; this one names only the fields and what is wrong with them."""
+    try:
+        return Settings(**overrides)
+    except ValidationError as e:
+        problems = "; ".join(
+            f"{'.'.join(str(part) for part in error['loc']) or 'settings'}: {error['msg']}"
+            for error in e.errors(include_url=False, include_input=False, include_context=False)
+        )
+        raise SettingsError(f"invalid settings: {problems}") from None

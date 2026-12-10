@@ -8,7 +8,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from sherlog.config import Settings
+from sherlog.config import Settings, SettingsError, load_settings
 from sherlog.errors import FrameworkError
 from sherlog.llm.budget import MemoryDailyBudget
 from sherlog.llm.client import LLMClient
@@ -103,7 +103,11 @@ def _run(args: argparse.Namespace) -> int:
         print(f"sherlog-eval: {e}", file=sys.stderr)
         return 2
     out = args.out or DEFAULT_OUT
-    settings = Settings()
+    try:
+        settings = load_settings()
+    except SettingsError as e:
+        print(f"sherlog-eval: {e}", file=sys.stderr)
+        return 2
     memory = None
     arm_name = args.arm
     if args.memory != "off":
@@ -164,7 +168,7 @@ def _compare(args: argparse.Namespace) -> int:
 def _seed_memory(args: argparse.Namespace) -> int:
     try:
         scenarios = select_scenarios(args.scenario_dir, "all")
-        embedder = _embedder(args.embedder, Settings())
+        embedder = _embedder(args.embedder, load_settings())
     except (ValueError, ValidationError) as e:
         print(f"sherlog-eval: {e}", file=sys.stderr)
         return 2

@@ -1,6 +1,7 @@
 """`sherlog <api|worker|migrate|maintain|mcp>`: the one entrypoint of the image."""
 
 import argparse
+import sys
 from collections.abc import Awaitable, Callable, Sequence
 
 import anyio
@@ -8,7 +9,7 @@ from kubernetes.config import ConfigException
 
 from sherlog import worker
 from sherlog.api import app as api_app
-from sherlog.config import Settings
+from sherlog.config import Settings, SettingsError, load_settings
 from sherlog.maintain import memory_upkeep, run_maintenance
 from sherlog.memory.embed import CloudflareEmbedder
 from sherlog.observability import configure_logging
@@ -20,7 +21,7 @@ DbTask = Callable[[Pool, Settings], Awaitable[None]]
 
 
 def _settings() -> Settings:
-    return Settings()
+    return load_settings()
 
 
 async def _migrate(pool: Pool, settings: Settings) -> None:
@@ -86,7 +87,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = _parser().parse_args(argv)
     # Every entrypoint logs through the redacting JSON handler, from the first record on.
     configure_logging()
-    settings = _settings()
+    try:
+        settings = _settings()
+    except SettingsError as e:
+        # Its message names fields only; printed plainly, it tells the operator what to fix.
+        print(f"sherlog: {e}", file=sys.stderr)
+        raise SystemExit(2) from None
     if args.command == "api":
         api_app.main(settings, args.host, args.port)
     elif args.command == "worker":
