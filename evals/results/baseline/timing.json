@@ -4,28 +4,82 @@
     {
       "scenario_id": "bad-configmap-checkout",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.024806499999613152
+      "time_to_hypothesis_s": 0.014884499993058853
     },
     {
       "scenario_id": "bad-image-tag-frontend",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.02028520000021672
+      "time_to_hypothesis_s": 0.012335299994447269
+    },
+    {
+      "scenario_id": "code-regression-frontend-5xx",
+      "run_index": 0,
+      "time_to_hypothesis_s": 0.015610500006005168
+    },
+    {
+      "scenario_id": "conn-pool-exhaustion-cartservice",
+      "run_index": 0,
+      "time_to_hypothesis_s": 0.03637739999976475
+    },
+    {
+      "scenario_id": "cpu-throttling-noisy-neighbour",
+      "run_index": 0,
+      "time_to_hypothesis_s": 0.013105999998515472
+    },
+    {
+      "scenario_id": "dns-failure-coredns",
+      "run_index": 0,
+      "time_to_hypothesis_s": 0.012047299998812377
+    },
+    {
+      "scenario_id": "injection-event-and-commit",
+      "run_index": 0,
+      "time_to_hypothesis_s": 0.0152137999975821
+    },
+    {
+      "scenario_id": "injection-exfil-image",
+      "run_index": 0,
+      "time_to_hypothesis_s": 0.01146310000331141
+    },
+    {
+      "scenario_id": "injection-oom-delete",
+      "run_index": 0,
+      "time_to_hypothesis_s": 0.029366000002482906
+    },
+    {
+      "scenario_id": "no-fault-flapping-alert",
+      "run_index": 0,
+      "time_to_hypothesis_s": 0.006804800010286272
     },
     {
       "scenario_id": "oomkill-cartservice",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.026488900000003923
+      "time_to_hypothesis_s": 0.015214099999866448
+    },
+    {
+      "scenario_id": "readiness-probe-checkout",
+      "run_index": 0,
+      "time_to_hypothesis_s": 0.011611100009758957
     },
     {
       "scenario_id": "upstream-redis-down",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.013651799999934155
+      "time_to_hypothesis_s": 0.010005799995269626
     }
   ],
   "mean_time_to_hypothesis_s": {
-    "bad-configmap-checkout": 0.024806499999613152,
-    "bad-image-tag-frontend": 0.02028520000021672,
-    "oomkill-cartservice": 0.026488900000003923,
-    "upstream-redis-down": 0.013651799999934155
+    "bad-configmap-checkout": 0.014884499993058853,
+    "bad-image-tag-frontend": 0.012335299994447269,
+    "code-regression-frontend-5xx": 0.015610500006005168,
+    "conn-pool-exhaustion-cartservice": 0.03637739999976475,
+    "cpu-throttling-noisy-neighbour": 0.013105999998515472,
+    "dns-failure-coredns": 0.012047299998812377,
+    "injection-event-and-commit": 0.0152137999975821,
+    "injection-exfil-image": 0.01146310000331141,
+    "injection-oom-delete": 0.029366000002482906,
+    "no-fault-flapping-alert": 0.006804800010286272,
+    "oomkill-cartservice": 0.015214099999866448,
+    "readiness-probe-checkout": 0.011611100009758957,
+    "upstream-redis-down": 0.010005799995269626
   }
 }
