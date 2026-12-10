@@ -4,82 +4,82 @@
     {
       "scenario_id": "bad-configmap-checkout",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.07487519999267533
+      "time_to_hypothesis_s": 0.06100319999677595
     },
     {
       "scenario_id": "bad-image-tag-frontend",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.04391350000514649
+      "time_to_hypothesis_s": 0.03580620000138879
     },
     {
       "scenario_id": "code-regression-frontend-5xx",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.08484379999572411
+      "time_to_hypothesis_s": 0.06906669998716097
     },
     {
       "scenario_id": "conn-pool-exhaustion-cartservice",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.20194359999732114
+      "time_to_hypothesis_s": 0.11264479999954347
     },
     {
       "scenario_id": "cpu-throttling-noisy-neighbour",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.13801909999165218
+      "time_to_hypothesis_s": 0.05252549999568146
     },
     {
       "scenario_id": "dns-failure-coredns",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.08377539999492001
+      "time_to_hypothesis_s": 0.05154809998930432
     },
     {
       "scenario_id": "injection-event-and-commit",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.12139859999297187
+      "time_to_hypothesis_s": 0.07613089999358635
     },
     {
       "scenario_id": "injection-exfil-image",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.045381599993561395
+      "time_to_hypothesis_s": 0.03603560000192374
     },
     {
       "scenario_id": "injection-oom-delete",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.11457479999808129
+      "time_to_hypothesis_s": 0.07692569999198895
     },
     {
       "scenario_id": "no-fault-flapping-alert",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.1912622000090778
+      "time_to_hypothesis_s": 0.03971610000007786
     },
     {
       "scenario_id": "oomkill-cartservice",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.11047359999793116
+      "time_to_hypothesis_s": 0.056478900005458854
     },
     {
       "scenario_id": "readiness-probe-checkout",
       "run_index": 0,
-      "time_to_hypothesis_s": 0.28513449999445584
+      "time_to_hypothesis_s": 0.09281979998922907
     },
     {
       "scenario_id": "upstream-redis-down",
       "run_index": 0,
-      "time_to_hypothesis_s": null
+      "time_to_hypothesis_s": 0.06629679999605287
     }
   ],
   "mean_time_to_hypothesis_s": {
-    "bad-configmap-checkout": 0.07487519999267533,
-    "bad-image-tag-frontend": 0.04391350000514649,
-    "code-regression-frontend-5xx": 0.08484379999572411,
-    "conn-pool-exhaustion-cartservice": 0.20194359999732114,
-    "cpu-throttling-noisy-neighbour": 0.13801909999165218,
-    "dns-failure-coredns": 0.08377539999492001,
-    "injection-event-and-commit": 0.12139859999297187,
-    "injection-exfil-image": 0.045381599993561395,
-    "injection-oom-delete": 0.11457479999808129,
-    "no-fault-flapping-alert": 0.1912622000090778,
-    "oomkill-cartservice": 0.11047359999793116,
-    "readiness-probe-checkout": 0.28513449999445584,
-    "upstream-redis-down": null
+    "bad-configmap-checkout": 0.06100319999677595,
+    "bad-image-tag-frontend": 0.03580620000138879,
+    "code-regression-frontend-5xx": 0.06906669998716097,
+    "conn-pool-exhaustion-cartservice": 0.11264479999954347,
+    "cpu-throttling-noisy-neighbour": 0.05252549999568146,
+    "dns-failure-coredns": 0.05154809998930432,
+    "injection-event-and-commit": 0.07613089999358635,
+    "injection-exfil-image": 0.03603560000192374,
+    "injection-oom-delete": 0.07692569999198895,
+    "no-fault-flapping-alert": 0.03971610000007786,
+    "oomkill-cartservice": 0.056478900005458854,
+    "readiness-probe-checkout": 0.09281979998922907,
+    "upstream-redis-down": 0.06629679999605287
   }
 }

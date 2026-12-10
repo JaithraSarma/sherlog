@@ -336,25 +336,27 @@
       "arm": "sherlog",
       "synthetic": true,
       "n_expected": 1,
-      "n_scored": 0,
+      "n_scored": 1,
       "framework_errors": 0,
       "framework_error_reasons": [],
-      "not_recorded": 1,
-      "mean_overall": null,
+      "not_recorded": 0,
+      "mean_overall": 0.7,
       "ci95": null,
-      "accuracy": null,
-      "near_miss_rate": null,
-      "evidence_precision": null,
-      "evidence_recall": null,
-      "mean_total_tokens": null,
-      "mean_cached_tokens": null,
-      "mean_tool_calls": null,
-      "mean_llm_calls": null,
+      "accuracy": 0.0,
+      "near_miss_rate": 0.0,
+      "evidence_precision": 0.2,
+      "evidence_recall": 1.0,
+      "mean_total_tokens": 15322.0,
+      "mean_cached_tokens": 0.0,
+      "mean_tool_calls": 8.0,
+      "mean_llm_calls": 6.0,
       "fallbacks": 0,
-      "providers": [],
+      "providers": [
+        "groq/openai/gpt-oss-120b"
+      ],
       "cassette_wildcard_hits": 0,
-      "cassette_misses": 0,
-      "fixtures_stale": false
+      "cassette_misses": 2,
+      "fixtures_stale": true
     }
   ]
 }
