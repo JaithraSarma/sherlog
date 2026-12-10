@@ -7,6 +7,7 @@ import pytest
 from eval_helpers import SCENARIO_DIR
 
 from sherlog.config import Settings
+from sherlog.errors import FrameworkError
 from sherlog.memory.embed import HashEmbedder
 from sherlog_evals.cli import main
 from sherlog_evals.memory import leave_one_out, load_seed, memory_id, seed_entries, write_seed
@@ -134,3 +135,12 @@ def test_memory_run_is_named_apart_from_the_plain_arm(tmp_path):
     args += ["--scenario-dir", str(SCENARIO_DIR), "--cassette-dir", str(tmp_path / "none"), "--out", str(out)]
     assert main(args) == 0
     assert json.loads((out / "summary.json").read_text(encoding="utf-8"))["arm"] == "sherlog+memory-hash"
+
+
+def test_seed_memory_reports_an_embedding_failure_without_a_traceback(capsys, monkeypatch):
+    async def failing(self, texts):
+        raise FrameworkError("workers ai returned HTTP 401")
+
+    monkeypatch.setattr(HashEmbedder, "embed", failing)
+    assert main(["seed-memory", "--embedder", "hash", "--scenario-dir", str(SCENARIO_DIR)]) == 1
+    assert capsys.readouterr().err == "sherlog-eval: workers ai returned HTTP 401\n"

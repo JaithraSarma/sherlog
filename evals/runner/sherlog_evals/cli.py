@@ -9,6 +9,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from sherlog.config import Settings
+from sherlog.errors import FrameworkError
 from sherlog.llm.budget import MemoryDailyBudget
 from sherlog.llm.client import LLMClient
 from sherlog.llm.limiter import RateLimiter
@@ -160,7 +161,11 @@ def _seed_memory(args: argparse.Namespace) -> int:
     except (ValueError, ValidationError) as e:
         print(f"sherlog-eval: {e}", file=sys.stderr)
         return 2
-    entries = asyncio.run(seed_entries(scenarios, embedder))
+    try:
+        entries = asyncio.run(seed_entries(scenarios, embedder))
+    except FrameworkError as e:
+        print(f"sherlog-eval: {e}", file=sys.stderr)
+        return 1
     path = _seed_path(args.embedder, args.out)
     write_seed(path, entries)
     print(f"wrote {len(entries)} memories ({len(scenarios) - len(entries)} scenarios give none) to {path}")
