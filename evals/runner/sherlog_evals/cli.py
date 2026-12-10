@@ -1,5 +1,5 @@
-"""`sherlog-eval`: run an arm over scenarios, seed incident memory from their ground truth, or gate one summary
-against another."""
+"""`sherlog-eval`: run an arm over scenarios, seed incident memory from their ground truth, or gate one
+summary against another."""
 
 import argparse
 import asyncio
