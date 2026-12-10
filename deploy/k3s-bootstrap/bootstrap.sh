@@ -25,6 +25,11 @@ KUBECTL=(k3s kubectl)
 log() { printf '==> %s\n' "$*"; }
 die() { printf 'bootstrap: %s\n' "$*" >&2; exit 1; }
 
+# Temporary files (the k3s installer, the token) are removed however the script exits.
+TMPFILES=()
+cleanup() { rm -f "${TMPFILES[@]}"; }
+trap cleanup EXIT
+
 [[ "$(id -u)" -eq 0 ]] || die "run as root"
 # k3s does not support 64K-page kernels; Ubuntu's arm64 kernel uses 4K, some other distros do not.
 pagesize="$(getconf PAGESIZE)"
@@ -36,7 +41,7 @@ if command -v k3s >/dev/null && [[ "$(k3s --version | head -n1)" == *"${K3S_VERS
 else
   log "installing k3s ${K3S_VERSION}"
   installer="$(mktemp)"
-  trap 'rm -f "${installer}"' EXIT
+  TMPFILES+=("${installer}")
   # The installer from the pinned tag, checked before it runs, rather than whatever get.k3s.io serves today.
   curl -fsSL "https://raw.githubusercontent.com/k3s-io/k3s/${K3S_VERSION/+/%2B}/install.sh" -o "${installer}"
   echo "${K3S_INSTALL_SHA256}  ${installer}" | sha256sum -c - >/dev/null || die "k3s install.sh checksum mismatch"
@@ -51,7 +56,8 @@ log "waiting for the node to be Ready"
 "${KUBECTL[@]}" wait --for=condition=Ready node --all --timeout=300s >/dev/null
 
 log "namespaces"
-# Same Pod Security labels as the chart's templates/namespace.yaml (tests/deploy/test_helm.py checks those).
+# The VM has no helm to render the chart's templates/namespace.yaml, so its labels are repeated here;
+# tests/deploy/test_helm.py asserts the two copies match.
 "${KUBECTL[@]}" apply -f - >/dev/null <<'EOF'
 apiVersion: v1
 kind: Namespace
@@ -70,19 +76,30 @@ metadata:
 EOF
 
 # One shared bearer token: Sherlog checks it on /v1/alertmanager, Alertmanager reads it from its own copy.
-# Generated once; an existing token is never replaced.
-if ! "${KUBECTL[@]}" -n monitoring get secret sherlog-alertmanager >/dev/null 2>&1; then
-  log "generating the Alertmanager -> Sherlog bearer token"
-  token_file="$(mktemp)"
-  chmod 600 "${token_file}"
+# Whichever copy exists is the source (Alertmanager's first), a new token only when neither does, and both
+# Secrets are then written from that one value, so a re-run after any partial failure converges on a match.
+token_file="$(mktemp)"
+TMPFILES+=("${token_file}")
+chmod 600 "${token_file}"
+secret_key() { "${KUBECTL[@]}" -n "$1" get secret "$2" -o "jsonpath={.data.$3}" 2>/dev/null | base64 -d; }
+if secret_key monitoring sherlog-alertmanager token >"${token_file}" && [[ -s "${token_file}" ]]; then
+  log "Alertmanager -> Sherlog token: reusing Alertmanager's copy"
+elif secret_key sherlog sherlog alertmanager_token >"${token_file}" && [[ -s "${token_file}" ]]; then
+  log "Alertmanager -> Sherlog token: reusing Sherlog's copy"
+else
+  log "Alertmanager -> Sherlog token: generating"
   head -c 32 /dev/urandom | base64 | tr -d '\n=+/' >"${token_file}"
-  "${KUBECTL[@]}" -n monitoring create secret generic sherlog-alertmanager \
-    --from-file=token="${token_file}" >/dev/null
-  # The sherlog-side copy holds only this key; the operator adds the others (see below) with
-  # `kubectl create secret generic sherlog ... --dry-run=client -o yaml | kubectl apply -f -`.
-  "${KUBECTL[@]}" -n sherlog create secret generic sherlog \
-    --from-file=alertmanager_token="${token_file}" >/dev/null
-  rm -f "${token_file}"
+fi
+# apply, not create: idempotent, and it rewrites a copy that disagrees.
+"${KUBECTL[@]}" -n monitoring create secret generic sherlog-alertmanager --from-file=token="${token_file}" \
+  --dry-run=client -o yaml | "${KUBECTL[@]}" apply -f - >/dev/null
+if "${KUBECTL[@]}" -n sherlog get secret sherlog >/dev/null 2>&1; then
+  # The operator's Secret holds other keys too (see below): set this one key and keep the rest. The value
+  # travels on stdin, not argv.
+  { printf '{"data":{"alertmanager_token":"'; base64 -w0 <"${token_file}"; printf '"}}'; } \
+    | "${KUBECTL[@]}" -n sherlog patch secret sherlog --type merge --patch-file /dev/stdin >/dev/null
+else
+  "${KUBECTL[@]}" -n sherlog create secret generic sherlog --from-file=alertmanager_token="${token_file}" >/dev/null
 fi
 
 # Writes a HelmChart for k3s's helm-controller with the values file embedded.
