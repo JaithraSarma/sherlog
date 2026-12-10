@@ -9,6 +9,8 @@ from fake_llm import PROVIDER, ScriptedLLM, call, client, reply, settings, struc
 from test_investigator import NS_EVENTS_ARGS, OOM, UNANSWERED, finding, replay_gateway, verdict
 
 from sherlog.config import ProviderConfig
+from sherlog.context.logmine import Signal, TemplateDelta
+from sherlog.context.quarantine import summarise
 from sherlog.integrations.alertmanager import dedup_key, stored_alert
 from sherlog.llm.budget import MemoryDailyBudget, breaker_limit
 from sherlog.observability import InstrumentedRecorder
@@ -153,3 +155,53 @@ async def test_a_tripped_triage_model_keeps_jobs_ready(pg_pool):
     await trip(budget, "small")
     assert not await w.step()
     assert (await investigation(pg_pool))["state"] == "ready"
+
+
+async def test_a_spent_budget_at_the_triage_call_labels_logs_by_code_and_the_run_goes_on():
+    # I-2: the triage call inside loki_query checks the investigation budget; a BudgetExceeded used to escape
+    # the gateway and fail the attempt the same way on every retry.
+    llm = ScriptedLLM([])
+    config = settings(max_tokens_per_investigation=1000)
+    tools = build_registry(config)
+    gone = TemplateDelta(
+        template_id="a" * 16,
+        template="dial tcp <IP>: connect: connection refused",
+        count=40,
+        baseline_count=0,
+        first_seen=OOM.alert.starts_at,
+        last_seen=OOM.alert.starts_at,
+        is_new=True,
+        rate_change=None,
+        is_error=True,
+        signal=Signal.CONN_REFUSED,
+    )
+
+    async def logs(args, ctx):
+        records = await summarise([gone], ctx.triage_llm, "session")
+        window = {"from": None, "to": None, "lines": 40, "lines_cut": 0, "truncated": False}
+        return {
+            "namespace": args.namespace,
+            "workload": args.workload,
+            "window": args.window,
+            "selector": "{}",
+            "incident": window,
+            "baseline": None,
+            "templates_total": 1,
+            "truncated": False,
+            "templates": [r.model_dump(mode="json") for r in records],
+        }
+
+    tools["loki_query"] = replace(tools["loki_query"], handler=logs)
+    recorder = MemoryRecorder()
+    gateway = ToolGateway(tools, ["loki_query"], recorder, "inv", ctx=ToolContext(settings=config))
+
+    async def save(state):
+        return True
+
+    outcome = await llm_investigation(client(llm, config))(RunContext(oom_job(), [OOM.alert], gateway, save))
+    [loki] = [r for r in recorder.records if r.tool == "loki_query"]
+    assert not loki.is_error
+    assert loki.response["templates"][0]["labelled_by"] == "heuristic"
+    assert outcome.verdict is not None and outcome.verdict.source == "baseline_fallback"
+    assert outcome.stopped_by == "budget_tokens"
+    assert llm.bodies == []

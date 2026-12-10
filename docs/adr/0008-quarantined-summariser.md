@@ -9,13 +9,19 @@ text and ids; `diff` refuses windows mined separately. Code computes every fact 
 id (hash of the text), counts, first/last seen, new, vanished (in the baseline, absent now), rate change per
 second of covered span, an error flag and a keyword-classified `signal` enum. A separate triage call sees the
 templates only inside `wrap_untrusted` sentinels and returns, per template, a severity enum, an anomaly bool and
-a summary; the reply is parsed strictly, and a missing, malformed, truncated or unsafe label (link or markup
-characters, a dotted host, imperative or role words) is replaced by a code-built one. `QuarantinedTemplate` has
-no template-text field, so the privileged loop never sees a log body.
+a summary; the reply is parsed strictly, and a missing, malformed or truncated label is replaced by a code-built
+one. `QuarantinedTemplate` has no template-text field. Its `summary`, the only text the reasoning loop's digest
+shows, is always built by code from the facts ("new template, conn-refused, error, 40 lines"). The model's own
+summary is stored as `model_summary` for the record and the UI only, after the same filter as before (link or
+markup characters, a dotted host, imperative or role words drop it); it is never put in a prompt. A spent
+investigation budget or an unavailable provider at the triage call means code labels every template; the tool
+call does not fail.
 
-**Consequences.** A compromised triage model can at worst mislabel severity or anomaly or write a bland summary;
-it cannot pass a URL, a command or a quoted instruction on, which the injection-corpus tests check by echoing every
-corpus line through a fake model. The summary filter still over-rejects some text (`host:port`, `a.b` tokens),
-which costs only a terser code-built summary. Only the first 12 templates of a diff are sent for triage so the
-prompt and the reply both fit their caps; the rest are labelled by code. Raw lines for a template are a separate,
-explicit request by template id (§20).
+**Consequences.** Raw log bodies and model-written text from the triage call never reach the reasoning model. A
+compromised triage model can at worst mislabel severity or anomaly (enums the loop does see), which can steer
+what it looks at next but cannot carry a URL, a command, a quoted instruction or a false diagnosis in words; the
+injection-corpus tests echo every corpus line through a fake model and check both summaries. The filter still
+over-rejects some model text (`host:port`, `a.b` tokens), which now costs only the UI's extra line. Only the
+first 12 templates of a diff are sent for triage so the prompt and the reply both fit their caps; the rest are
+labelled by code. Fetching the raw lines of one template by id (§20) is not implemented; it is listed in
+`docs/ideas.md`.

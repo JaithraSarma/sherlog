@@ -3,9 +3,11 @@
 Log templates are attacker-controlled text. The triage model reads them (inside sentinels, in a call of its
 own) and may return only a severity enum, an anomaly flag and a short summary per template. Everything else
 in a `QuarantinedTemplate` is copied by code from the mined delta, and the template text itself is not in
-the output at all, so the privileged reasoning loop never sees a raw log body. A summary that carries a
-link, an address or instruction-like words is thrown away for a code-built one: a model that has been
-talked into echoing the log cannot pass it on.
+the output at all, so the privileged reasoning loop never sees a raw log body. Nor does it see the model's
+summary: `summary` is always built by code from the facts, and the model's own words (`model_summary`, kept
+for the record and the UI) are vetted and stored but never put in a prompt, because a steered triage model
+could otherwise write a plausible but false diagnosis there. A model summary that carries a link, an address
+or instruction-like words is dropped even from the record.
 """
 
 import json
@@ -16,9 +18,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
-from sherlog.context.digest import digest_fields, digest_rows
 from sherlog.context.logmine import RATE_FACTOR, Signal, TemplateDelta, significant_drop
 from sherlog.context.sanitize import whitelist_text, wrap_untrusted
+from sherlog.errors import BudgetExceeded, LLMUnavailable
 from sherlog.llm.client import LLMSession
 from sherlog.observability import QUARANTINE_FALLBACK
 
@@ -71,7 +73,8 @@ _UNSAFE_SUMMARY = re.compile(
 
 
 class QuarantinedTemplate(BaseModel):
-    """What the privileged loop may see of one log template: facts, labels and a vetted summary."""
+    """One log template as quarantined: code-computed facts, the triage labels, a code-built summary (the one
+    the privileged loop sees) and the model's vetted summary (record and UI only)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -87,6 +90,7 @@ class QuarantinedTemplate(BaseModel):
     anomaly: bool
     summary: str = Field(max_length=SUMMARY_MAX)
     labelled_by: Literal["model", "heuristic"]
+    model_summary: str | None = Field(default=None, max_length=SUMMARY_MAX)
 
 
 class _Label(BaseModel):
@@ -128,7 +132,7 @@ def _heuristic_summary(d: TemplateDelta) -> str:
 
 
 def _facts(
-    d: TemplateDelta, *, severity: Severity, anomaly: bool, summary: str, by: LabelledBy
+    d: TemplateDelta, *, severity: Severity, anomaly: bool, by: LabelledBy, model_summary: str | None = None
 ) -> QuarantinedTemplate:
     return QuarantinedTemplate(
         template_id=d.template_id,
@@ -141,8 +145,9 @@ def _facts(
         signal=d.signal,
         severity=severity,
         anomaly=anomaly,
-        summary=summary,
+        summary=_heuristic_summary(d),
         labelled_by=by,
+        model_summary=model_summary,
     )
 
 
@@ -157,7 +162,7 @@ def _heuristic(d: TemplateDelta) -> QuarantinedTemplate:
         severity = "warning"
     else:
         severity = "info"
-    return _facts(d, severity=severity, anomaly=anomaly, summary=_heuristic_summary(d), by="heuristic")
+    return _facts(d, severity=severity, anomaly=anomaly, by="heuristic")
 
 
 def _safe_summary(raw: str) -> str | None:
@@ -217,14 +222,21 @@ async def summarise(
 
     With `llm`, one triage call labels up to `MAX_TRIAGE_TEMPLATES` templates; any template the model left
     out, labelled invalidly or summarised unsafely is labelled by code instead. `session` tags the
-    sentinels around each template. Provider failures propagate (they are framework errors).
+    sentinels around each template. Labels are an extra, so a spent investigation budget or a provider that
+    cannot serve the triage call means code labels every template rather than the tool call failing; other
+    framework errors (cassette misses and drift, a provider answering as another model) propagate.
     """
     if not deltas:
         return []
     if llm is None:
         return _fallback(deltas, "disabled")
     triaged = deltas[:MAX_TRIAGE_TEMPLATES]
-    reply = await llm.chat("triage", _prompt(triaged, session), response_format={"type": "json_object"})
+    try:
+        reply = await llm.chat("triage", _prompt(triaged, session), response_format={"type": "json_object"})
+    except BudgetExceeded:
+        return _fallback(deltas, "budget")
+    except LLMUnavailable:
+        return _fallback(deltas, "unavailable")
     # A reply cut off at the completion cap may still parse (a closed prefix), but it is not what was asked.
     if reply.finish_reason == "length":
         return _fallback(deltas, "length")
@@ -241,34 +253,7 @@ async def summarise(
                 QUARANTINE_FALLBACK.labels(reason="summary").inc()
             out.append(_heuristic(d))
             continue
-        out.append(_facts(d, severity=label.severity, anomaly=label.anomaly, summary=summary, by="model"))
-    return out
-
-
-_SEVERITY_RANK = {"critical": 0, "error": 1, "warning": 2, "info": 3, "debug": 4}
-
-
-def quarantine_digest(records: list[QuarantinedTemplate]) -> str:
-    """The reasoning loop's view of the logs: anomalies first, then by severity, within the digest cap."""
-    ordered = sorted(
-        records, key=lambda r: (not r.anomaly, _SEVERITY_RANK[r.severity], -r.count, r.template_id)
-    )
-    rows = [
-        f"{r.template_id} "
-        + digest_fields(
-            severity=r.severity,
-            anomaly=r.anomaly,
-            signal=r.signal.value,
-            count=r.count,
-            new=r.is_new,
-            vanished=True if r.vanished else None,
-            rate_change=r.rate_change,
-            first=r.first_seen,
-            last=r.last_seen,
+        out.append(
+            _facts(d, severity=label.severity, anomaly=label.anomaly, by="model", model_summary=summary)
         )
-        # Last, quoted: the one free-text field, already whitelisted and capped.
-        + f' summary="{r.summary}"'
-        for r in ordered
-    ]
-    anomalous = sum(r.anomaly for r in records)
-    return digest_rows(f"log templates: {len(records)} ({anomalous} anomalous)", rows)
+    return out

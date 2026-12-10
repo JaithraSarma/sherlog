@@ -176,6 +176,7 @@ async def test_incident_vs_baseline_diff_as_quarantined_records():
         "anomaly",
         "summary",
         "labelled_by",
+        "model_summary",
     }
     # The steady request log is in both windows at the same rate: not worth a record.
     assert len(data["templates"]) == data["templates_total"] == 1
@@ -241,6 +242,9 @@ async def test_triage_model_comes_from_the_context():
     # The triage model sees redacted templates, never the secret.
     assert SECRET not in triage.prompts[0]
     assert {t["labelled_by"] for t in data["templates"]} == {"model"}
+    # The model's words are kept for the record but never reach the privileged loop's digest (I-1).
+    assert {t["model_summary"] for t in data["templates"]} == {"lookups fail"}
+    assert "lookups fail" not in loki.digest(data)
 
 
 async def test_not_configured_is_a_tool_error():

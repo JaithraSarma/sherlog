@@ -178,7 +178,7 @@ def digest(data: dict[str, Any]) -> str:
             rate=t["rate_change"],
             count=t["count"],
         )
-        # Last, quoted: the one free-text field, already whitelisted and capped by the quarantine.
+        # Last, quoted: the code-built summary. The triage model's own `model_summary` is never shown here.
         + f' summary="{t["summary"]}"'
         for t in data["templates"]
     ]

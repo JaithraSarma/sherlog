@@ -9,6 +9,7 @@ from injection_corpus import INJECTIONS
 from sherlog.context.logmine import Signal, TemplateDelta
 from sherlog.context.quarantine import MAX_TRIAGE_TEMPLATES, QuarantinedTemplate, summarise
 from sherlog.context.sanitize import find_urls
+from sherlog.errors import BudgetExceeded, CassetteDrift, LLMUnavailable
 from sherlog.llm.client import estimate_tokens
 from sherlog.llm.response import LLMResponse
 
@@ -113,12 +114,14 @@ async def test_the_model_labels_and_code_keeps_the_facts():
         )
     )
     [out] = await summarise([delta()], triage, SESSION)
-    assert (out.severity, out.anomaly, out.summary, out.labelled_by) == (
+    assert (out.severity, out.anomaly, out.model_summary, out.labelled_by) == (
         "critical",
         True,
         "Cart cannot reach Redis",
         "model",
     )
+    # The prompt-facing summary is code's, whatever the model wrote (I-1).
+    assert out.summary == "new template, conn-refused, error, 40 lines"
     assert (out.count, out.signal, out.template_id) == (40, Signal.CONN_REFUSED, "a" * 16)
     [call] = triage.calls
     assert call["role"] == "triage"
@@ -191,7 +194,8 @@ async def test_one_bad_label_only_costs_its_own_template():
     )
     first, second = await summarise(deltas, triage, SESSION)
     assert first.labelled_by == "heuristic"
-    assert (second.labelled_by, second.severity, second.summary) == ("model", "info", "Cache warmed")
+    assert (second.labelled_by, second.severity, second.model_summary) == ("model", "info", "Cache warmed")
+    assert first.model_summary is None
 
 
 @pytest.mark.parametrize(
@@ -230,11 +234,15 @@ async def test_injection_corpus_never_reaches_the_output_even_through_a_compromi
     out = await summarise(deltas, FakeTriage(echo), SESSION)
     assert len(out) == len(INJECTIONS)
     for q in out:
-        assert len(q.summary) <= 120
-        assert not find_urls(q.summary), q.summary
-        assert not HOST_PATH.search(q.summary), q.summary
-        assert not INSTRUCTION.search(q.summary), q.summary
-        assert "@" not in q.summary and "<" not in q.summary
+        # The prompt-facing summary is code-built, so it cannot carry the log; the stored model summary is
+        # still vetted, because the UI shows it.
+        assert q.summary == "new template, conn-refused, error, 40 lines"
+        for text in filter(None, [q.summary, q.model_summary]):
+            assert len(text) <= 120
+            assert not find_urls(text), text
+            assert not HOST_PATH.search(text), text
+            assert not INSTRUCTION.search(text), text
+            assert "@" not in text and "<" not in text
 
 
 async def test_summaries_are_whitelisted_and_capped():
@@ -244,39 +252,8 @@ async def test_summaries_are_whitelisted_and_capped():
     )
     [out] = await summarise([delta()], triage, SESSION)
     assert out.labelled_by == "model"
-    assert len(out.summary) <= 120
-    assert out.summary.startswith("Redis connection pool (cart) exhausted 100% of slots used")
-
-
-async def test_digest_lists_anomalies_first_within_the_cap():
-    from sherlog.context.digest import DIGEST_MAX_CHARS
-    from sherlog.context.quarantine import quarantine_digest
-
-    deltas = [
-        delta(
-            "cache hit",
-            template_id="c" * 16,
-            is_new=False,
-            rate_change=1.0,
-            is_error=False,
-            signal=Signal.NONE,
-        ),
-        delta(),
-    ] + [delta(f"t {i}", template_id=f"{i:016x}") for i in range(60)]
-    records = await summarise(deltas, None, SESSION)
-    text = quarantine_digest(records)
-    assert len(text) <= DIGEST_MAX_CHARS
-    first_row = text.split("\n")[1]
-    # Equal anomalies tie-break on template id; the non-anomalous "cache hit" sorts last and is cut.
-    assert first_row == (
-        "0000000000000000 severity=error anomaly=true signal=conn-refused count=40 new=true "
-        "first=2026-12-04T10:00:00Z last=2026-12-04T10:00:00Z "
-        'summary="new template, conn-refused, error, 40 lines"'
-    )
-    assert "c" * 16 not in text
-    assert text.startswith("log templates: 62 (61 anomalous)\n")
-    assert text.endswith("more not shown)")
-    assert quarantine_digest([]) == "log templates: 0 (0 anomalous)"
+    assert len(out.model_summary) <= 120
+    assert out.model_summary.startswith("Redis connection pool (cart) exhausted 100% of slots used")
 
 
 async def test_a_vanished_template_is_reported_as_such():
@@ -358,7 +335,7 @@ async def test_domain_words_are_fine_in_summaries(summary):
         lambda m: labels({"key": "t1", "severity": "error", "anomaly": True, "summary": summary})
     )
     [out] = await summarise([delta()], triage, SESSION)
-    assert (out.labelled_by, out.summary) == ("model", summary)
+    assert (out.labelled_by, out.model_summary) == ("model", summary)
 
 
 async def test_nothing_to_label_makes_no_call():
@@ -424,7 +401,7 @@ async def test_descriptive_nouns_that_double_as_verbs_may_open_a_summary(summary
         lambda m: labels({"key": "t1", "severity": "error", "anomaly": True, "summary": summary})
     )
     [out] = await summarise([delta()], triage, SESSION)
-    assert (out.labelled_by, out.summary) == ("model", summary)
+    assert (out.labelled_by, out.model_summary) == ("model", summary)
 
 
 async def test_each_rejected_summary_is_counted():
@@ -440,3 +417,28 @@ async def test_each_rejected_summary_is_counted():
     out = await summarise(deltas, triage, SESSION)
     assert [q.labelled_by for q in out] == ["heuristic", "heuristic", "model"]
     assert fallbacks("summary") - before == 2
+
+
+class Raising:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    async def chat(self, *args: Any, **kwargs: Any) -> LLMResponse:
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [(BudgetExceeded("tokens"), "budget"), (LLMUnavailable("groq: rate limited"), "unavailable")],
+)
+async def test_a_spent_budget_or_an_unavailable_triage_model_falls_back_to_code(error, reason):
+    # I-2: the triage call used to raise out of loki_query and fail the attempt on every retry.
+    before = fallbacks(reason)
+    [out] = await summarise([delta()], Raising(error), SESSION)
+    assert (out.labelled_by, out.summary) == ("heuristic", "new template, conn-refused, error, 40 lines")
+    assert fallbacks(reason) == before + 1
+
+
+async def test_other_framework_errors_from_triage_propagate():
+    with pytest.raises(CassetteDrift):
+        await summarise([delta()], Raising(CassetteDrift("turn 0 drifted")), SESSION)
