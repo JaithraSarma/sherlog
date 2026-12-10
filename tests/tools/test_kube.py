@@ -346,3 +346,12 @@ async def test_a_full_configmap_list_is_refused_rather_than_read():
     k = Kube(Full(), FakeApps(), timeout=(5.0, 20.0))
     with pytest.raises(FrameworkError, match="unexpected ConfigMap metadata list"):
         await k.list_configmap_metadata("shop")
+
+
+def test_from_environment_with_a_context_reads_only_that_kubeconfig_context(monkeypatch):
+    calls = []
+    monkeypatch.setattr(kube.config, "load_incluster_config", lambda: calls.append("incluster"))
+    monkeypatch.setattr(kube.config, "load_kube_config", lambda context=None: calls.append(context))
+    Kube.from_environment(Settings(_env_file=None), context="kind-sherlog")
+    # A named context is never swapped for whatever cluster the process happens to run in.
+    assert calls == ["kind-sherlog"]

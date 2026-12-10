@@ -9,7 +9,8 @@ from sherlog_evals.cli import main
 from sherlog_evals.compare import compare
 from sherlog_evals.report import Summary
 
-# Every committed scenario, as the runner orders them.
+# Every committed scenario as the runner orders them, live recordings (`<id>-live`) included: the baseline
+# arm needs no LLM cassette, so it runs them too.
 ALL_IDS = sorted(p.stem for p in SCENARIO_DIR.glob("*.yaml"))
 
 

@@ -11,13 +11,16 @@
 set -euo pipefail
 
 CLUSTER="${CLUSTER:-sherlog}"
-KIND_NODE_IMAGE="${KIND_NODE_IMAGE:-kindest/node:v1.31.0}"
+# Pinned by digest (tags are mutable); resolved from Docker Hub on 2026-12-10.
+KIND_NODE_IMAGE="${KIND_NODE_IMAGE:-kindest/node:v1.31.0@sha256:25a3504b2b340954595fa7a6ed1575ef2edadf5abd83c0776a4308b64bf47c93}"
 KPS_CHART_VERSION="${KPS_CHART_VERSION:-65.1.1}"
 LOKI_CHART_VERSION="${LOKI_CHART_VERSION:-6.16.0}"
 ALLOY_CHART_VERSION="${ALLOY_CHART_VERSION:-0.9.1}"
 CHAOS_MESH_CHART_VERSION="${CHAOS_MESH_CHART_VERSION:-2.7.0}"
-BOUTIQUE_VERSION="${BOUTIQUE_VERSION:-v0.10.2}"
-BOUTIQUE_MANIFESTS="https://raw.githubusercontent.com/GoogleCloudPlatform/microservices-demo/${BOUTIQUE_VERSION}/release/kubernetes-manifests.yaml"
+BOUTIQUE_VERSION="v0.10.2"
+# The commit tag v0.10.2 points to, so the manifests cannot change under the tag.
+BOUTIQUE_COMMIT="${BOUTIQUE_COMMIT:-982d28c8da717fa8c05a3263883ab77ba63552ef}"
+BOUTIQUE_MANIFESTS="https://raw.githubusercontent.com/GoogleCloudPlatform/microservices-demo/${BOUTIQUE_COMMIT}/release/kubernetes-manifests.yaml"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VALUES="${ROOT}/deploy/kind/values"

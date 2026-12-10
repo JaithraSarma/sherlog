@@ -10,11 +10,13 @@ from sherlog.tools.recorder import ToolCallRecord
 from sherlog_evals.live import (
     ALERT_LEAD,
     Step,
+    existing_recordings,
     fill,
     fixtures,
     follow_up_calls,
     live_alert,
     load_benchmark,
+    require_kind_context,
     scenario_document,
 )
 from sherlog_evals.runner import eval_clock
@@ -101,3 +103,19 @@ def test_follow_ups_cover_the_workload_its_pods_and_every_template():
     assert tools.count("prom_query") == 18
     assert ("kube_describe", {"namespace": "boutique", "kind": "Pod", "name": "cartservice-b"}) in calls
     assert ("loki_query", {"namespace": "boutique", "workload": "cartservice", "window": "1h"}) in calls
+
+
+def test_benchmarks_refuse_any_context_but_the_kind_clusters():
+    require_kind_context("kind-sherlog", "kind-sherlog")
+    with pytest.raises(ValueError, match="current kubectl context is prod-eu, not kind-sherlog"):
+        require_kind_context("prod-eu", "kind-sherlog")
+    with pytest.raises(ValueError, match="not a kind cluster"):
+        require_kind_context("prod-eu", "prod-eu")
+
+
+def test_existing_recordings_are_found_so_they_are_not_overwritten(tmp_path):
+    assert existing_recordings(tmp_path, "oomkill-cartservice") == []
+    cassette = tmp_path / "evals" / "cassettes" / "oomkill-cartservice-live" / "run-0.json"
+    cassette.parent.mkdir(parents=True)
+    cassette.write_text("{}", encoding="utf-8")
+    assert existing_recordings(tmp_path, "oomkill-cartservice") == [cassette]

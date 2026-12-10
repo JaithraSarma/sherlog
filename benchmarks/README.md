@@ -17,7 +17,10 @@ uv run --env-file .env python evals/live/record.py oomkill-cartservice     # fau
 uv run sherlog-eval run --arm sherlog --scenarios oomkill-cartservice-live  # replay offline
 ```
 
-`--no-agent` records the first sweep only (no LLM); `--keep` leaves the fault in place.
+`--no-agent` records the first sweep only (no LLM); `--keep` leaves the fault in place and `--cleanup-only`
+removes it later (no investigation, nothing written). record.py refuses to run unless the current kubectl
+context is the kind cluster's (`kind-sherlog`, or `--context kind-<name>`), passes that context to every
+kubectl call, and will not replace an existing `<id>-live` recording without `--force`.
 
 ## Faithful and approximate
 

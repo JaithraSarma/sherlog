@@ -20,6 +20,8 @@ from sherlog.tools import prom
 from sherlog.tools.recorder import ToolCallRecord
 from sherlog_evals.scenario import SCENARIO_ID, Expected
 
+# The kind cluster scripts/dev-up.sh creates; record.py acts only through its context.
+CLUSTER = "sherlog"
 # The alert is dated this long before the recording starts, so the eval clock (alert start + 5 min, see
 # `runner.eval_clock`) is the moment the investigation ran.
 ALERT_LEAD = timedelta(minutes=5)
@@ -167,3 +169,23 @@ def scenario_document(benchmark: Benchmark, alert: Alert, entries: list[dict[str
         "expected": benchmark.expected.model_dump(mode="json", exclude_defaults=True),
         "fixtures": entries,
     }
+
+
+def require_kind_context(current: str, expected: str) -> None:
+    """Refuse every cluster but the local kind one: benchmark steps break things on purpose."""
+    if not expected.startswith("kind-"):
+        raise ValueError(f"context {expected} is not a kind cluster's; benchmarks only run on kind")
+    if current != expected:
+        raise ValueError(
+            f"the current kubectl context is {current}, not {expected}; switch with "
+            f"kubectl config use-context {expected} (scripts/dev-up.sh creates it)"
+        )
+
+
+def existing_recordings(root: Path, benchmark_id: str) -> list[Path]:
+    """The `<id>-live` scenario and cassette a recording would overwrite, where they exist."""
+    paths = [
+        root / "evals" / "scenarios" / f"{benchmark_id}-live.yaml",
+        root / "evals" / "cassettes" / f"{benchmark_id}-live" / "run-0.json",
+    ]
+    return [p for p in paths if p.exists()]

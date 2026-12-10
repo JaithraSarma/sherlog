@@ -13,7 +13,11 @@ from sherlog_evals.score import _shown
 
 
 def test_committed_scenarios_load_and_are_marked_synthetic():
-    scenarios = select_scenarios(SCENARIO_DIR, "all")
+    everything = select_scenarios(SCENARIO_DIR, "all")
+    # Live recordings (`<id>-live`, written by evals/live/record.py) sit beside the synthetic scenarios.
+    live = [s for s in everything if s.id.endswith("-live")]
+    assert not any(s.synthetic for s in live)
+    scenarios = [s for s in everything if not s.id.endswith("-live")]
     assert [s.id for s in scenarios] == [
         "bad-configmap-checkout",
         "bad-image-tag-frontend",

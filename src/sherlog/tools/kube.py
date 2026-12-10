@@ -84,13 +84,17 @@ class Kube:
         self.timeout = timeout
 
     @classmethod
-    def from_environment(cls, settings: Settings) -> Self:
-        """In-cluster service-account config when running in a pod, else the local kubeconfig."""
+    def from_environment(cls, settings: Settings, *, context: str | None = None) -> Self:
+        """In-cluster service-account config when running in a pod, else the local kubeconfig. With `context`,
+        exactly that kubeconfig context (tooling that must not reach whichever cluster is current)."""
         # Not `config.load_config()`: it prints to stdout, which is the MCP server's protocol channel.
-        try:
-            config.load_incluster_config()
-        except config.ConfigException:
-            config.load_kube_config()
+        if context is not None:
+            config.load_kube_config(context=context)
+        else:
+            try:
+                config.load_incluster_config()
+            except config.ConfigException:
+                config.load_kube_config()
         timeout = (settings.k8s_connect_timeout_s, settings.k8s_read_timeout_s)
         return cls(client.CoreV1Api(), client.AppsV1Api(), client.NetworkingV1Api(), timeout=timeout)
 

@@ -39,13 +39,16 @@ from sherlog.tools.registry import ToolContext, build_registry
 from sherlog.verdict import FindingsLedger
 from sherlog_evals.live import (
     ALERT_LEAD,
+    CLUSTER,
     Benchmark,
     Step,
+    existing_recordings,
     fill,
     fixtures,
     follow_up_calls,
     live_alert,
     load_benchmark,
+    require_kind_context,
     scenario_document,
 )
 from sherlog_evals.runner import baseline_arm, session_id, sherlog_arm
@@ -64,10 +67,15 @@ def run(command: list[str], *, stdin: str | None = None) -> str:
     return done.stdout
 
 
-def newest_pod(namespace: str) -> Any:
+def kubectl(context: str, *args: str, stdin: str | None = None) -> str:
+    # Every call names the context: the current one may change during a long recording.
+    return run(["kubectl", "--context", context, *args], stdin=stdin)
+
+
+def newest_pod(context: str, namespace: str) -> Any:
     def find(app: str) -> tuple[str, str]:
         listed = json.loads(
-            run(["kubectl", "get", "pods", "-n", namespace, "-l", f"app={app}", "-o", "json"])
+            kubectl(context, "get", "pods", "-n", namespace, "-l", f"app={app}", "-o", "json")
         )
         pods = sorted(listed["items"], key=lambda p: p["metadata"]["creationTimestamp"])
         if not pods:
@@ -77,11 +85,11 @@ def newest_pod(namespace: str) -> Any:
     return find
 
 
-def execute(steps: list[Step], benchmark: Benchmark, directory: Path) -> None:
-    resolve = newest_pod(benchmark.namespace)
+def execute(steps: list[Step], benchmark: Benchmark, directory: Path, context: str) -> None:
+    resolve = newest_pod(context, benchmark.namespace)
     for step in steps:
         if step.kubectl is not None:
-            run(["kubectl", *[fill(a, resolve) for a in step.kubectl]])
+            kubectl(context, *[fill(a, resolve) for a in step.kubectl])
         elif step.docker is not None:
             run(["docker", *step.docker])
         elif step.sleep is not None:
@@ -90,12 +98,12 @@ def execute(steps: list[Step], benchmark: Benchmark, directory: Path) -> None:
         else:
             verb, manifest = ("apply", step.apply) if step.apply is not None else ("delete", step.delete)
             text = fill((directory / str(manifest)).read_text(encoding="utf-8"), resolve)
-            run(["kubectl", verb, "-f", "-"], stdin=text)
+            kubectl(context, verb, "-f", "-", stdin=text)
 
 
 async def investigate(benchmark: Benchmark, settings: Settings, args: argparse.Namespace) -> Path:
     recorded_at = datetime.now(UTC)
-    alert = live_alert(benchmark, recorded_at, newest_pod(benchmark.namespace))
+    alert = live_alert(benchmark, recorded_at, newest_pod(args.context, benchmark.namespace))
     scenario = Scenario.model_validate(
         {
             "id": f"{benchmark.id}-live",
@@ -106,7 +114,7 @@ async def investigate(benchmark: Benchmark, settings: Settings, args: argparse.N
             "fixtures": [],
         }
     )
-    kube = Kube.from_environment(settings)
+    kube = Kube.from_environment(settings, context=args.context)
     tools = build_registry(settings)
     recorder = MemoryRecorder()
     gateway = ToolGateway(
@@ -135,7 +143,7 @@ async def investigate(benchmark: Benchmark, settings: Settings, args: argparse.N
     for name in [workload, *benchmark.also]:
         kind, _ = await kube.read_workload(benchmark.namespace, name)
         listed = json.loads(
-            run(["kubectl", "get", "pods", "-n", benchmark.namespace, "-l", f"app={name}", "-o", "json"])
+            kubectl(args.context, "get", "pods", "-n", benchmark.namespace, "-l", f"app={name}", "-o", "json")
         )
         pods = [p["metadata"]["name"] for p in listed["items"]]
         for tool, call_args in follow_up_calls(benchmark.namespace, name, kind, pods):
@@ -156,34 +164,57 @@ async def investigate(benchmark: Benchmark, settings: Settings, args: argparse.N
     return path
 
 
+def current_context() -> str:
+    return run(["kubectl", "config", "current-context"]).strip()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="record", description=__doc__.split("\n\n")[0])
     parser.add_argument("benchmark", help="a directory name under benchmarks/")
+    parser.add_argument("--context", default=f"kind-{CLUSTER}", help="the kind cluster's kubectl context")
     parser.add_argument("--no-agent", action="store_true", help="record the baseline's sweep only (no LLM)")
     parser.add_argument("--provider", default="groq", help="the provider to pin (no fallback)")
     parser.add_argument("--keep", action="store_true", help="leave the fault in place (skip cleanup)")
+    parser.add_argument(
+        "--cleanup-only", action="store_true", help="only remove the fault: no investigation, nothing written"
+    )
+    parser.add_argument("--force", action="store_true", help="replace an existing <id>-live recording")
     args = parser.parse_args(argv)
 
     directory = BENCHMARKS / args.benchmark
     benchmark = load_benchmark(directory)
+    try:
+        require_kind_context(current_context(), args.context)
+    except ValueError as e:
+        print(f"record: {e}", file=sys.stderr)
+        return 2
+    if args.cleanup_only:
+        execute(benchmark.cleanup, benchmark, directory, args.context)
+        return 0
+    existing = existing_recordings(ROOT, benchmark.id)
+    if existing and not args.force:
+        names = ", ".join(p.relative_to(ROOT).as_posix() for p in existing)
+        print(f"record: {names} already exist; pass --force to replace them", file=sys.stderr)
+        return 2
     settings = Settings()
     if settings.prometheus_url is None or settings.loki_url is None:
         print(
             "record: set SHERLOG_PROMETHEUS_URL and SHERLOG_LOKI_URL (see scripts/dev-up.sh)", file=sys.stderr
         )
         return 2
-    run(["kubectl", "wait", "-n", benchmark.namespace, "--for=condition=Available", "deployment", "--all",
-         "--timeout=5m"])  # fmt: skip
-    execute(benchmark.setup, benchmark, directory)
+    ready = ("--for=condition=Available", "deployment", "--all", "--timeout=5m")
+    kubectl(args.context, "wait", "-n", benchmark.namespace, *ready)
     try:
-        execute(benchmark.fault, benchmark, directory)
+        # Setup is inside the try: a step that fails halfway still gets the cleanup.
+        execute(benchmark.setup, benchmark, directory, args.context)
+        execute(benchmark.fault, benchmark, directory, args.context)
         print(f"(fault injected; settling {benchmark.settle_s}s)", flush=True)
         time.sleep(benchmark.settle_s)
         path = asyncio.run(investigate(benchmark, settings, args))
         print(f"wrote {path}")
     finally:
         if not args.keep:
-            execute(benchmark.cleanup, benchmark, directory)
+            execute(benchmark.cleanup, benchmark, directory, args.context)
     return 0
 
 
