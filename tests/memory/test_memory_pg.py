@@ -9,7 +9,14 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from sherlog.memory.embed import EMBEDDING_DIMS
-from sherlog.memory.store import Memory, PgMemoryStore, remember_confirmed
+from sherlog.memory.store import (
+    Memory,
+    PgMemoryStore,
+    _vector_literal,
+    forget_disconfirmed,
+    remember_confirmed,
+)
+from sherlog.store.db import open_pool
 from sherlog.vocab import Category
 
 pytestmark = pytest.mark.pg
@@ -53,25 +60,48 @@ def memory(sig: str, category: Category, mechanism: str | None = "deployment", *
     )
 
 
-async def test_filter_runs_before_the_vector_ordering(pg_pool):
+NAIVE = (
+    "SELECT investigation_id FROM incident_memory WHERE category = %s"
+    " ORDER BY embedding <=> %s::vector LIMIT 3"
+)
+
+
+async def test_filter_runs_before_the_vector_ordering(pg_pool, pg_url):
     vectors = {"query": unit(0), "cpu": at_distance(0.30)}
     vectors |= {f"oom-{i}": at_distance(0.001 * i) for i in range(60)}
-    store = PgMemoryStore(pg_pool, FakeEmbedder(vectors))
-    # Sixty memory-limit memories nearer the query than the one cpu-throttling memory: an index scan that
-    # filtered after taking the nearest candidates would find no cpu-throttling row among them.
+    # Sixty memory-limit memories nearer the query than the one cpu-throttling memory: more than an HNSW
+    # scan's 40 candidates (hnsw.ef_search), so a query filtering after an index scan finds no such row.
     for i in range(60):
-        assert await store.remember(memory(f"oom-{i}", Category.MEMORY_LIMIT))
+        assert await PgMemoryStore(pg_pool, FakeEmbedder(vectors)).remember(
+            memory(f"oom-{i}", Category.MEMORY_LIMIT)
+        )
     cpu = memory("cpu", Category.CPU_THROTTLING)
-    assert await store.remember(cpu)
+    assert await PgMemoryStore(pg_pool, FakeEmbedder(vectors)).remember(cpu)
 
-    hits = await store.search(Category.CPU_THROTTLING, None, "query")
-    assert [(h.investigation_id, h.category) for h in hits] == [
-        (cpu.investigation_id, Category.CPU_THROTTLING)
-    ]
-    assert hits[0].distance == pytest.approx(0.30, abs=1e-6)
-    assert hits[0].date == T0.date() and hits[0].service == "cart" and hits[0].mechanism == "deployment"
-    # A closer vector of the wrong category is never returned, at any threshold.
-    assert await store.search(Category.CPU_THROTTLING, None, "query", max_distance=2, k=100) == hits
+    [row] = await execute(pg_pool, "SELECT current_schema() AS schema")
+    # Sequential scans priced out and the category btree gone (this test's schema only), so the planner takes
+    # the HNSW index wherever it can: on 61 rows it would otherwise sort exactly, and a naive post-filtering
+    # query would pass this test too.
+    await execute(pg_pool, "DROP INDEX incident_memory_filter")
+    indexed = await open_pool(pg_url, options=f"-c search_path={row['schema']},public -c enable_seqscan=off")
+    try:
+        query = _vector_literal(unit(0))
+        plan = await execute(indexed, "EXPLAIN " + NAIVE, ("cpu-throttling", query))
+        assert "incident_memory_embedding" in " ".join(r["QUERY PLAN"] for r in plan)
+        # The naive query, on the index, loses the row: this is the failure the filter-first query prevents.
+        assert await execute(indexed, NAIVE, ("cpu-throttling", query)) == []
+
+        store = PgMemoryStore(indexed, FakeEmbedder(vectors))
+        hits = await store.search(Category.CPU_THROTTLING, None, "query")
+        assert [(h.investigation_id, h.category) for h in hits] == [
+            (cpu.investigation_id, Category.CPU_THROTTLING)
+        ]
+        assert hits[0].distance == pytest.approx(0.30, abs=1e-6)
+        assert hits[0].date == T0.date() and hits[0].service == "cart" and hits[0].mechanism == "deployment"
+        # A closer vector of the wrong category is never returned, at any threshold.
+        assert await store.search(Category.CPU_THROTTLING, None, "query", max_distance=2, k=100) == hits
+    finally:
+        await indexed.close()
 
 
 async def test_mechanism_filters_too_and_none_means_any(pg_pool):
@@ -200,10 +230,39 @@ async def test_only_verdicts_confirmed_in_slack_are_remembered(pg_pool):
     assert await remember_confirmed(pg_pool, store) == 0  # already remembered
     rows = await execute(pg_pool, "SELECT * FROM incident_memory")
     assert [
-        (r["investigation_id"], r["category"], r["mechanism"], r["namespace"], r["service"]) for r in rows
-    ] == [(confirmed, "memory-limit", "deployment", "boutique", "cart")]
+        (
+            r["investigation_id"],
+            r["category"],
+            r["mechanism"],
+            r["namespace"],
+            r["service"],
+            r["workload_kind"],
+        )
+        for r in rows
+    ] == [(confirmed, "memory-limit", "deployment", "boutique", "cart", "deployment")]
     assert rows[0]["created_at"] == T0
     assert embedder.texts == [
         "category:memory-limit kind:deployment kind:pod signal:oom alert:KubePodCrashLooping "
         "template:1111111111111111"
     ]
+
+
+async def test_memories_whose_votes_turned_are_forgotten(pg_pool):
+    oom = {"primary_category": "memory-limit", "culprit": "deployment/cart"}
+    kept = await investigation(pg_pool, oom, votes=[True, True, False])
+    turned = await investigation(pg_pool, oom, votes=[True])
+    store = PgMemoryStore(pg_pool, SignatureEmbedder())
+    assert await remember_confirmed(pg_pool, store) == 2
+    # A second voter marks `turned` Wrong: 1 Correct, 1 Wrong is no longer confirmed.
+    await execute(
+        pg_pool,
+        "INSERT INTO feedback (investigation_id, slack_user_hash, verdict_correct)"
+        " VALUES (%s, 'late', false)",
+        (turned,),
+    )
+    # A memory whose investigation retention already deleted has no votes left to turn, and is kept.
+    orphan = memory("s", Category.APP_CRASH)
+    await PgMemoryStore(pg_pool, FakeEmbedder({"s": unit(0)})).remember(orphan)
+    assert await forget_disconfirmed(pg_pool) == 1
+    rows = await execute(pg_pool, "SELECT investigation_id FROM incident_memory ORDER BY created_at, id")
+    assert {str(r["investigation_id"]) for r in rows} == {str(kept), orphan.investigation_id}

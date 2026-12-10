@@ -5,6 +5,7 @@ kinds, log signals, log template ids, alert names). No prose goes in and none co
 with structured fields of past verdicts, never with text an attacker could have written.
 """
 
+import logging
 import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -18,6 +19,8 @@ from sherlog.integrations.alertmanager import Alert, workload_of
 from sherlog.memory.embed import Embedder
 from sherlog.store.db import Pool, connection
 from sherlog.vocab import Category
+
+log = logging.getLogger(__name__)
 
 
 class ResourceKind(StrEnum):
@@ -55,6 +58,10 @@ _LABEL_KINDS = {
 ALERTNAME = re.compile(r"[A-Za-z_:][A-Za-z0-9_:]{0,63}")
 TEMPLATE_ID = re.compile(r"[0-9a-f]{16}")
 _NAMESPACE = re.compile(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?")
+# The kinds `sherlog maintain` can check by name (Kube.workload_exists), lowercase.
+WORKLOAD_KINDS = frozenset({"deployment", "statefulset", "daemonset"})
+# A DNS-1123 label, as Deployment names are in practice; a stored name is shown again in later incidents.
+MAX_WORKLOAD_CHARS = 63
 MAX_TEMPLATES = 5
 MAX_ALERTNAMES = 3
 DEFAULT_K = 3
@@ -103,6 +110,8 @@ class Memory:
     service: str
     signature: str
     created_at: datetime | None = None
+    # deployment, statefulset or daemonset: the one kind `sherlog maintain` checks still exists.
+    workload_kind: str | None = None
 
 
 @dataclass(frozen=True)
@@ -157,9 +166,9 @@ class PgMemoryStore:
             cur = await conn.execute(
                 """
                 INSERT INTO incident_memory
-                    (category, mechanism, namespace, service, signature, embedding, investigation_id,
-                     created_at)
-                VALUES (%s, %s, %s, %s, %s, %s::vector, %s, coalesce(%s, now()))
+                    (category, mechanism, namespace, service, workload_kind, signature, embedding,
+                     investigation_id, created_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s::vector, %s, coalesce(%s, now()))
                 ON CONFLICT (investigation_id) DO NOTHING
                 """,
                 (
@@ -167,6 +176,7 @@ class PgMemoryStore:
                     memory.mechanism,
                     memory.namespace,
                     memory.service,
+                    memory.workload_kind,
                     memory.signature,
                     _vector_literal(embedding),
                     memory.investigation_id,
@@ -288,11 +298,13 @@ def memory_of(
     category: Category,
     culprit: str | None,
     loki_responses: Sequence[Mapping[str, Any]],
+    describe_responses: Sequence[Mapping[str, Any]] = (),
     created_at: datetime | None = None,
 ) -> Memory | None:
     """The memory of one investigation from its stored data: alerts (as persisted), the verdict's category and
-    culprit, and its `loki_query` results. None when it is not worth remembering: an `unknown` verdict, or no
-    alert naming both a namespace and a workload (`sherlog maintain` could never check it still exists)."""
+    culprit, and its `loki_query` and `kube_describe` results. None when it is not worth remembering: an
+    `unknown` verdict, or no alerted workload that is known to be a Deployment, StatefulSet or DaemonSet
+    (`sherlog maintain` could never check it still exists, and a guessed kind's 404 would delete it)."""
     if category is Category.UNKNOWN:
         return None
     parsed = [Alert.model_validate(a) for a in alerts]
@@ -327,6 +339,20 @@ def memory_of(
             if TEMPLATE_ID.fullmatch(str(template.get("template_id", ""))):
                 templates.append(template["template_id"])
     namespace, service = target
+    if len(service) > MAX_WORKLOAD_CHARS:
+        log.info(
+            "not remembering %s: workload name longer than %d chars", investigation_id, MAX_WORKLOAD_CHARS
+        )
+        return None
+    workload_kind = _workload_kind(namespace, service, culprit, describe_responses)
+    if workload_kind is None:
+        log.info(
+            "not remembering %s: %s/%s is not a Deployment, StatefulSet or DaemonSet in its results",
+            investigation_id,
+            namespace,
+            service,
+        )
+        return None
     return Memory(
         investigation_id=investigation_id,
         category=category,
@@ -341,7 +367,28 @@ def memory_of(
             alertnames=alertnames[:MAX_ALERTNAMES],
         ),
         created_at=created_at,
+        workload_kind=workload_kind,
     )
+
+
+def _workload_kind(
+    namespace: str, service: str, culprit: str | None, describe_responses: Sequence[Mapping[str, Any]]
+) -> str | None:
+    """The kind of the alerted workload, from the verdict's culprit when it names that workload, else from a
+    `kube_describe` result of it. No Kubernetes call: only what the investigation already read."""
+    if culprit is not None:
+        kind, _, name = culprit.partition("/")
+        if name == service and kind in WORKLOAD_KINDS:
+            return kind
+    for response in describe_responses:
+        kind = str(response.get("kind", "")).lower()
+        if (
+            response.get("namespace") == namespace
+            and response.get("name") == service
+            and kind in WORKLOAD_KINDS
+        ):
+            return kind
+    return None
 
 
 async def remember_confirmed(pool: Pool, store: PgMemoryStore) -> int:
@@ -366,20 +413,38 @@ async def remember_confirmed(pool: Pool, store: PgMemoryStore) -> int:
     for row in confirmed:
         async with connection(pool) as conn:
             cur = await conn.execute(
-                "SELECT response FROM tool_calls WHERE investigation_id = %s"
-                " AND tool = 'loki_query' AND NOT is_error ORDER BY attempt, step",
+                "SELECT tool, response FROM tool_calls WHERE investigation_id = %s"
+                " AND tool IN ('loki_query', 'kube_describe') AND NOT is_error ORDER BY attempt, step",
                 (str(row["id"]),),
             )
-            loki = [r["response"] for r in await cur.fetchall()]
+            calls = await cur.fetchall()
         verdict = row["verdict"]
         memory = memory_of(
             str(row["id"]),
             alerts=row["alerts"],
             category=Category(verdict["primary_category"]),
             culprit=verdict.get("culprit"),
-            loki_responses=loki,
+            loki_responses=[c["response"] for c in calls if c["tool"] == "loki_query"],
+            describe_responses=[c["response"] for c in calls if c["tool"] == "kube_describe"],
             created_at=row["finished_at"],
         )
         if memory is not None and await store.remember(memory):
             stored += 1
     return stored
+
+
+async def forget_disconfirmed(pool: Pool) -> int:
+    """Delete memories whose investigation still exists and now has at least as many Wrong votes as Correct
+    ones (votes can change after a memory was stored); returns how many."""
+    async with connection(pool) as conn:
+        cur = await conn.execute(
+            """
+            DELETE FROM incident_memory m
+             USING investigations i
+             WHERE m.investigation_id = i.id
+               AND (SELECT count(*) FILTER (WHERE f.verdict_correct)
+                           - count(*) FILTER (WHERE NOT f.verdict_correct)
+                      FROM feedback f WHERE f.investigation_id = i.id) <= 0
+            """
+        )
+        return cur.rowcount

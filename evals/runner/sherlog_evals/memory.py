@@ -34,6 +34,7 @@ class SeedEntry(BaseModel):
     mechanism: str | None
     namespace: str
     service: str
+    workload_kind: str
     created_at: datetime
     signature: str
     embedding: list[float]
@@ -47,6 +48,7 @@ class SeedEntry(BaseModel):
             service=self.service,
             signature=self.signature,
             created_at=self.created_at,
+            workload_kind=self.workload_kind,
         )
 
 
@@ -64,6 +66,9 @@ def ground_truth_memory(scenario: Scenario) -> Memory | None:
         category=scenario.expected.category,
         culprit=culprits[0] if culprits else None,
         loki_responses=[f.response for f in scenario.fixtures if f.tool == "loki_query" and not f.is_error],
+        describe_responses=[
+            f.response for f in scenario.fixtures if f.tool == "kube_describe" and not f.is_error
+        ],
         created_at=scenario.alert.starts_at,
     )
 
@@ -81,6 +86,7 @@ async def seed_entries(scenarios: Sequence[Scenario], embedder: Embedder) -> lis
             mechanism=m.mechanism,
             namespace=m.namespace,
             service=m.service,
+            workload_kind=m.workload_kind,  # type: ignore[arg-type]  # memory_of always sets it
             created_at=m.created_at,  # type: ignore[arg-type]  # ground truth always dates it
             signature=m.signature,
             embedding=vector,

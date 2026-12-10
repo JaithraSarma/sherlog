@@ -91,6 +91,7 @@ def test_memory_of_builds_from_alerts_verdict_and_anomalous_templates_only():
             "template:4444444444444444"
         ),
         created_at=T0,
+        workload_kind="deployment",
     )
     # The template summary (the one free-text field of a loki record) never reaches the signature.
     assert "ignore" not in memory.signature
@@ -103,10 +104,54 @@ def test_memory_of_drops_unusable_alert_names_and_unknown_culprit_kinds():
         category=Category.CONFIG_ERROR,
         culprit="widget/cart-config",
         loki_responses=[],
+        describe_responses=[describe("StatefulSet", "cart")],
     )
     assert memory is not None
-    assert memory.mechanism is None
+    assert memory.mechanism is None and memory.workload_kind == "statefulset"
     assert memory.signature == "category:config-error kind:deployment"
+
+
+def describe(kind: str, name: str, namespace: str = "shop") -> dict:
+    return {"namespace": namespace, "kind": kind, "name": name}
+
+
+@pytest.mark.parametrize(
+    ("labels", "culprit", "described"),
+    [
+        # A Job's pod: the workload name is stripped from the pod, but nothing says it is a Deployment.
+        ({"pod": "migrate-x7k2p"}, "pod/migrate-x7k2p", [describe("Pod", "migrate-x7k2p")]),
+        # A service label naming a Service whose Deployment has another name: never guessed.
+        ({"service": "cart-svc"}, "deployment/cart", [describe("Deployment", "cart")]),
+        # The right name in another namespace, or a culprit of another kind, does not resolve it.
+        ({"deployment": "cart"}, "configmap/cart", [describe("Deployment", "cart", namespace="other")]),
+        # Longer than a DNS-1123 label.
+        ({"deployment": "c" * 64}, f"deployment/{'c' * 64}", []),
+    ],
+)
+def test_memory_of_stores_only_workloads_known_to_be_a_checkable_kind(labels, culprit, described):
+    alerts = [alert(alertname="X", namespace="shop", **labels)]
+    memory = memory_of(
+        "i",
+        alerts=alerts,
+        category=Category.APP_CRASH,
+        culprit=culprit,
+        loki_responses=[],
+        describe_responses=described,
+    )
+    assert memory is None
+
+
+def test_memory_of_takes_the_kind_from_a_describe_of_the_alerted_workload():
+    alerts = [alert(alertname="X", namespace="shop", pod="cart-6f8d9c7b54-q7xkz")]
+    memory = memory_of(
+        "i",
+        alerts=alerts,
+        category=Category.APP_CRASH,
+        culprit=None,
+        loki_responses=[],
+        describe_responses=[describe("Pod", "cart-6f8d9c7b54-q7xkz"), describe("DaemonSet", "cart")],
+    )
+    assert memory is not None and memory.workload_kind == "daemonset" and memory.service == "cart"
 
 
 @pytest.mark.parametrize(

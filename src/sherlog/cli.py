@@ -9,9 +9,8 @@ from kubernetes.config import ConfigException
 from sherlog import worker
 from sherlog.api import app as api_app
 from sherlog.config import Settings
-from sherlog.maintain import prune_memories, run_maintenance
+from sherlog.maintain import memory_upkeep, run_maintenance
 from sherlog.memory.embed import CloudflareEmbedder
-from sherlog.memory.store import PgMemoryStore, remember_confirmed
 from sherlog.observability import configure_logging
 from sherlog.store.db import Pool, database_url, event_loop, migrate, open_pool
 from sherlog.tools import mcp_server
@@ -30,17 +29,24 @@ async def _migrate(pool: Pool, settings: Settings) -> None:
 
 
 async def _maintain(pool: Pool, settings: Settings) -> None:
-    # Remembered before retention runs, so a confirmed verdict's log results are still there to sign it with.
-    if settings.memory_enabled:
-        store = PgMemoryStore(pool, CloudflareEmbedder.from_settings(settings))
-        print(f"incident memory: remembered {await remember_confirmed(pool, store)} confirmed verdicts")
-        pruned = await prune_memories(pool, _kube(settings))
-        print("incident memory: prune skipped" if pruned is None else f"incident memory: pruned {pruned}")
+    # Retention first and unconditionally: it deletes personal data on schedule and is the Supabase
+    # keep-alive, so nothing in the optional memory upkeep may stand in its way.
     deleted = await run_maintenance(pool, settings.retention_days)
     print(
         f"retention {settings.retention_days} days: deleted {deleted.tool_calls} tool calls, "
         f"{deleted.llm_calls} llm calls, {deleted.investigations} investigations"
     )
+    if not settings.memory_enabled:
+        return
+    upkeep = await memory_upkeep(
+        pool, lambda: CloudflareEmbedder.from_settings(settings), lambda: _kube(settings)
+    )
+    # "-": the step failed, or (prune) was skipped; the log says which and why.
+    shown = ["-" if n is None else str(n) for n in (upkeep.forgotten, upkeep.pruned, upkeep.remembered)]
+    print("incident memory: forgot {}, pruned {}, remembered {}".format(*shown))
+    if upkeep.failures:
+        # Retention is done; a failed Job (kube_job_status_failed) is how the upkeep failure gets noticed.
+        raise SystemExit(1)
 
 
 def _kube(settings: Settings) -> Kube | None:

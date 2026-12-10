@@ -60,13 +60,15 @@ def settings(**kw) -> Settings:
 async def test_migrate_is_idempotent_and_tracked(pg_pool):
     assert await migrate(pg_pool) == []
     versions = [row["version"] for row in await fetch(pg_pool, "SELECT version FROM schema_migrations")]
-    expected = ["001_init", "002_outbox", "003_memory"]
+    expected = ["001_init", "002_outbox", "003_memory", "004_memory_workload_kind"]
     assert versions == [version for version, _ in migration_files()] == expected
 
 
 async def test_incident_memory_index_is_hnsw_cosine_with_the_planned_parameters(pg_pool):
     [index] = await fetch(
-        pg_pool, "SELECT indexdef FROM pg_indexes WHERE indexname = 'incident_memory_embedding'"
+        pg_pool,
+        "SELECT indexdef FROM pg_indexes"
+        " WHERE schemaname = current_schema() AND indexname = 'incident_memory_embedding'",
     )
     assert "USING hnsw (embedding vector_cosine_ops)" in index["indexdef"]
     assert "m='16'" in index["indexdef"] and "ef_construction='64'" in index["indexdef"]
