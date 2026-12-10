@@ -21,7 +21,7 @@ namespace:
 # .env.example; values are strings (JSON for lists and objects). Unset = the built-in default in config.py.
 # Secret-looking names are refused at render time: those go in `secret.files`.
 config:
-  SHERLOG_PROMETHEUS_URL: "http://kube-prometheus-stack-prometheus.monitoring.svc:9090"
+  SHERLOG_PROMETHEUS_URL: "http://kps-kube-prometheus-stack-prometheus.monitoring.svc:9090"
   SHERLOG_LOKI_URL: "http://loki.monitoring.svc:3100"
   SHERLOG_SLACK_CHANNEL: ""
   SHERLOG_UI_BASE_URL: ""
