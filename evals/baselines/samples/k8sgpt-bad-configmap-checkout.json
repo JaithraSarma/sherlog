@@ -1,0 +1,34 @@
+{
+  "provider": "openai",
+  "errors": null,
+  "status": "ProblemDetected",
+  "problems": 2,
+  "results": [
+    {
+      "kind": "Pod",
+      "name": "boutique/frontend-7d9f8c6b5d-m4ntp",
+      "error": [
+        {
+          "Text": "Readiness probe failed: HTTP probe failed with statuscode: 500",
+          "KubernetesDoc": "",
+          "Sensitive": []
+        }
+      ],
+      "details": "Error: The frontend's readiness probe returns 500.\n\nSolution: 1. Check the frontend logs. 2. Verify its dependencies are reachable.",
+      "parentObject": "Deployment/frontend"
+    },
+    {
+      "kind": "Pod",
+      "name": "boutique/checkoutservice-6c9b7d8f45-r8tzq",
+      "error": [
+        {
+          "Text": "back-off 5m0s restarting failed container=server pod=checkoutservice-6c9b7d8f45-r8tzq_boutique(1b2c3d4e-0000-4000-8000-000000000000)",
+          "KubernetesDoc": "",
+          "Sensitive": []
+        }
+      ],
+      "details": "Error: The container keeps crashing and Kubernetes is backing off restarts (CrashLoopBackOff).\n\nSolution: 1. Read the container logs with kubectl logs --previous. 2. Fix the application error. 3. Delete the pod to retry: kubectl delete pod checkoutservice-6c9b7d8f45-r8tzq -n boutique",
+      "parentObject": "Deployment/checkoutservice"
+    }
+  ]
+}

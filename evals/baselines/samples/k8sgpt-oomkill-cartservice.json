@@ -1,0 +1,34 @@
+{
+  "provider": "openai",
+  "errors": null,
+  "status": "ProblemDetected",
+  "problems": 2,
+  "results": [
+    {
+      "kind": "Pod",
+      "name": "boutique/cartservice-6f8d9c7b54-q7xkz",
+      "error": [
+        {
+          "Text": "the last termination reason is OOMKilled container=server pod=cartservice-6f8d9c7b54-q7xkz",
+          "KubernetesDoc": "",
+          "Sensitive": []
+        }
+      ],
+      "details": "Error: The container was terminated because it exceeded its memory limit (OOMKilled).\n\nSolution: 1. Check the container's memory usage. 2. Increase the memory limit in the Deployment spec. 3. Look for memory leaks in the application.",
+      "parentObject": "Deployment/cartservice"
+    },
+    {
+      "kind": "Deployment",
+      "name": "boutique/cartservice",
+      "error": [
+        {
+          "Text": "Deployment boutique/cartservice has 1 replicas but 2 are available",
+          "KubernetesDoc": "",
+          "Sensitive": []
+        }
+      ],
+      "details": "Error: The Deployment has more pods than requested while a rollout is in progress.\n\nSolution: 1. Wait for the rollout to complete. 2. Check the new ReplicaSet's pods.",
+      "parentObject": ""
+    }
+  ]
+}
