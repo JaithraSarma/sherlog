@@ -6,7 +6,6 @@
 #   pgvector service (ci.yml), postgres:18 (backup.yml); pip-audit's version (ci.yml)
 # - deploy/k3s-bootstrap/bootstrap.sh: K3S_VERSION with its install.sh sha256, and the kube-prometheus-stack,
 #   loki and alloy chart versions (shared with scripts/dev-up.sh)
-# The web viewer's npm entry arrives with web/ itself.
 version: 2
 updates:
   - package-ecosystem: uv
@@ -25,3 +24,8 @@ updates:
   - package-ecosystem: terraform
     directory: /deploy/terraform/oci
     schedule: {interval: weekly}
+  - package-ecosystem: npm
+    directory: /web
+    schedule: {interval: weekly}
+    groups:
+      web: {patterns: ["*"]}

@@ -1,5 +1,5 @@
 # Every push and PR: lint, the security coverage gate, the full suite on Postgres, secret and dependency scans,
-# the Helm chart, the web viewer (once web/ exists) and the eval gate on replay. No job here sees a secret.
+# the Helm chart, the web viewer and the eval gate on replay. No job here sees a secret.
 name: ci
 
 on:
@@ -129,7 +129,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The viewer arrives in a later change; until web/package.json exists every step below is skipped.
+      # Every step keys on web/package.json, so a checkout without the viewer skips them all.
       - if: hashFiles('web/package.json') != ''
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -138,12 +138,21 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - if: hashFiles('web/package.json') != ''
         run: npm ci
+      # eslint, then tsc --noEmit.
       - if: hashFiles('web/package.json') != ''
         run: npm run lint
       - if: hashFiles('web/package.json') != ''
         run: npm test
+      # Built with a canary read token, then every browser-downloadable file is searched for it (ADR 0009).
+      # The canary is a fixed public string, not a secret.
       - if: hashFiles('web/package.json') != ''
         run: npm run build
+        env:
+          SHERLOG_API_READ_TOKEN: ci-canary-token-must-never-reach-the-browser
+      - if: hashFiles('web/package.json') != ''
+        run: npm run check:bundle
+        env:
+          SHERLOG_API_READ_TOKEN: ci-canary-token-must-never-reach-the-browser
 
   eval:
     runs-on: ubuntu-24.04
