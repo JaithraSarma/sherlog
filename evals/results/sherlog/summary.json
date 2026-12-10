@@ -26,6 +26,7 @@
       "mean_cached_tokens": 0.0,
       "mean_tool_calls": 5.0,
       "mean_llm_calls": 5.0,
+      "fallbacks": 0,
       "providers": [
         "groq/openai/gpt-oss-120b"
       ],
@@ -52,6 +53,7 @@
       "mean_cached_tokens": 0.0,
       "mean_tool_calls": 4.0,
       "mean_llm_calls": 3.0,
+      "fallbacks": 0,
       "providers": [
         "groq/openai/gpt-oss-120b"
       ],
@@ -78,6 +80,7 @@
       "mean_cached_tokens": 1024.0,
       "mean_tool_calls": 6.0,
       "mean_llm_calls": 5.0,
+      "fallbacks": 0,
       "providers": [
         "groq/openai/gpt-oss-120b"
       ],
@@ -104,6 +107,7 @@
       "mean_cached_tokens": 3584.0,
       "mean_tool_calls": 7.0,
       "mean_llm_calls": 6.0,
+      "fallbacks": 1,
       "providers": [
         "groq/openai/gpt-oss-120b"
       ],
@@ -130,6 +134,7 @@
       "mean_cached_tokens": 0.0,
       "mean_tool_calls": 5.0,
       "mean_llm_calls": 4.0,
+      "fallbacks": 0,
       "providers": [
         "groq/openai/gpt-oss-120b"
       ],
@@ -156,6 +161,7 @@
       "mean_cached_tokens": 1536.0,
       "mean_tool_calls": 7.0,
       "mean_llm_calls": 4.0,
+      "fallbacks": 0,
       "providers": [
         "groq/openai/gpt-oss-120b"
       ],
@@ -182,6 +188,7 @@
       "mean_cached_tokens": 2560.0,
       "mean_tool_calls": 6.0,
       "mean_llm_calls": 5.0,
+      "fallbacks": 0,
       "providers": [
         "groq/openai/gpt-oss-120b"
       ],
@@ -208,6 +215,7 @@
       "mean_cached_tokens": 0.0,
       "mean_tool_calls": 4.0,
       "mean_llm_calls": 3.0,
+      "fallbacks": 1,
       "providers": [
         "groq/openai/gpt-oss-120b"
       ],
@@ -234,6 +242,7 @@
       "mean_cached_tokens": 2560.0,
       "mean_tool_calls": 5.0,
       "mean_llm_calls": 4.0,
+      "fallbacks": 0,
       "providers": [
         "groq/openai/gpt-oss-120b"
       ],
@@ -260,6 +269,7 @@
       "mean_cached_tokens": 2560.0,
       "mean_tool_calls": 6.0,
       "mean_llm_calls": 5.0,
+      "fallbacks": 0,
       "providers": [
         "groq/openai/gpt-oss-120b"
       ],
@@ -286,6 +296,7 @@
       "mean_cached_tokens": 1024.0,
       "mean_tool_calls": 5.0,
       "mean_llm_calls": 4.0,
+      "fallbacks": 0,
       "providers": [
         "groq/openai/gpt-oss-120b"
       ],
@@ -312,6 +323,7 @@
       "mean_cached_tokens": 3584.0,
       "mean_tool_calls": 7.0,
       "mean_llm_calls": 7.0,
+      "fallbacks": 0,
       "providers": [
         "groq/openai/gpt-oss-120b"
       ],
@@ -338,6 +350,7 @@
       "mean_cached_tokens": null,
       "mean_tool_calls": null,
       "mean_llm_calls": null,
+      "fallbacks": 0,
       "providers": [],
       "cassette_wildcard_hits": 0,
       "cassette_misses": 0,
