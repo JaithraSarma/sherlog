@@ -1,4 +1,5 @@
-"""`sherlog-eval`: run an arm over scenarios, or gate one summary against another."""
+"""`sherlog-eval`: run an arm over scenarios, seed incident memory from their ground truth, or gate one summary
+against another."""
 
 import argparse
 import asyncio
@@ -11,7 +12,9 @@ from sherlog.config import Settings
 from sherlog.llm.budget import MemoryDailyBudget
 from sherlog.llm.client import LLMClient
 from sherlog.llm.limiter import RateLimiter
+from sherlog.memory.embed import CloudflareEmbedder, Embedder, HashEmbedder
 from sherlog_evals.compare import compare
+from sherlog_evals.memory import leave_one_out, load_seed, seed_entries, write_seed
 from sherlog_evals.report import Summary
 from sherlog_evals.runner import ARMS, STALE_LLM_CASSETTE, Arm, run_arm, sherlog_arm
 from sherlog_evals.scenario import select_scenarios
@@ -21,6 +24,7 @@ DEFAULT_SCENARIO_DIR = Path("evals/scenarios")
 # Untracked: committed results under evals/results/<arm>/ are refreshed only by naming them with --out.
 DEFAULT_OUT = Path("evals/results/latest")
 DEFAULT_CASSETTE_DIR = Path("evals/cassettes")
+DEFAULT_MEMORY_DIR = Path("evals/memory")
 
 
 def _positive(text: str) -> int:
@@ -47,6 +51,21 @@ def _parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--provider", default="groq", help="sherlog arm: the provider to pin (no fallback)")
     run.add_argument("--cassette-dir", type=Path, default=DEFAULT_CASSETTE_DIR)
+    run.add_argument(
+        "--memory",
+        choices=["off", "hash", "cf"],
+        default="off",
+        help="sherlog arm: incident memory seeded leave-one-out from evals/memory/<embedder>.json "
+        "(use a separate --cassette-dir: memory changes the prompts)",
+    )
+    run.add_argument("--memory-seed", type=Path, help="seed file (default: evals/memory/<embedder>.json)")
+
+    seed = commands.add_parser(
+        "seed-memory", help="embed every scenario's ground truth as an incident memory"
+    )
+    seed.add_argument("--embedder", choices=["hash", "cf"], required=True)
+    seed.add_argument("--scenario-dir", type=Path, default=DEFAULT_SCENARIO_DIR)
+    seed.add_argument("--out", type=Path, help="seed file (default: evals/memory/<embedder>.json)")
 
     gate = commands.add_parser("compare", help="exit non-zero if NEW regresses against BASE")
     gate.add_argument("base", type=Path)
@@ -62,9 +81,20 @@ def _arm(args: argparse.Namespace, settings: Settings) -> Arm:
     return sherlog_arm(client, args.provider, args.cassette_dir, "record" if args.record else "replay")
 
 
+def _embedder(name: str, settings: Settings) -> Embedder:
+    return HashEmbedder() if name == "hash" else CloudflareEmbedder.from_settings(settings)
+
+
+def _seed_path(embedder: str, given: Path | None) -> Path:
+    return given or DEFAULT_MEMORY_DIR / f"{embedder}.json"
+
+
 def _run(args: argparse.Namespace) -> int:
     if args.record and args.arm != "sherlog":
         print("sherlog-eval: --record only applies to the sherlog arm", file=sys.stderr)
+        return 2
+    if args.memory != "off" and args.arm != "sherlog":
+        print("sherlog-eval: --memory only applies to the sherlog arm", file=sys.stderr)
         return 2
     try:
         scenarios = select_scenarios(args.scenario_dir, args.scenarios)
@@ -73,9 +103,30 @@ def _run(args: argparse.Namespace) -> int:
         return 2
     out = args.out or DEFAULT_OUT
     settings = Settings()
+    memory = None
+    arm_name = args.arm
+    if args.memory != "off":
+        try:
+            embedder = _embedder(args.memory, settings)
+            seed = load_seed(_seed_path(args.memory, args.memory_seed), embedder)
+        except (OSError, ValueError) as e:
+            print(f"sherlog-eval: {e}", file=sys.stderr)
+            return 2
+        memory = leave_one_out(seed, embedder)
+        settings = settings.model_copy(update={"memory_enabled": True})
+        # Named apart, so a memory run's results can never be compared as if they were the plain arm's.
+        arm_name = f"{args.arm}+memory-{args.memory}"
     try:
         summary = asyncio.run(
-            run_arm(args.arm, scenarios, args.runs, out, settings=settings, arm=_arm(args, settings))
+            run_arm(
+                arm_name,
+                scenarios,
+                args.runs,
+                out,
+                settings=settings,
+                arm=_arm(args, settings),
+                memory=memory,
+            )
         )
     except STALE_LLM_CASSETTE as e:
         print(f"sherlog-eval: re-record required: {e}", file=sys.stderr)
@@ -102,6 +153,24 @@ def _compare(args: argparse.Namespace) -> int:
     return 0
 
 
+def _seed_memory(args: argparse.Namespace) -> int:
+    try:
+        scenarios = select_scenarios(args.scenario_dir, "all")
+        embedder = _embedder(args.embedder, Settings())
+    except (ValueError, ValidationError) as e:
+        print(f"sherlog-eval: {e}", file=sys.stderr)
+        return 2
+    entries = asyncio.run(seed_entries(scenarios, embedder))
+    path = _seed_path(args.embedder, args.out)
+    write_seed(path, entries)
+    print(f"wrote {len(entries)} memories ({len(scenarios) - len(entries)} scenarios give none) to {path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    return _run(args) if args.command == "run" else _compare(args)
+    if args.command == "run":
+        return _run(args)
+    if args.command == "seed-memory":
+        return _seed_memory(args)
+    return _compare(args)

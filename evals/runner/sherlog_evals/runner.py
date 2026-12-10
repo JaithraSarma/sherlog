@@ -20,10 +20,11 @@ from sherlog.errors import CassetteDrift, CassetteMiss, CassetteProviderMismatch
 from sherlog.llm.budget import InvestigationBudget
 from sherlog.llm.cassette import CassetteMode, LLMCassette
 from sherlog.llm.client import LLMClient, Sampling
+from sherlog.memory.store import MemoryStore
 from sherlog.sweep import first_sweep
 from sherlog.tools.gateway import ToolGateway
 from sherlog.tools.recorder import Cassette, MemoryRecorder
-from sherlog.tools.registry import build_registry
+from sherlog.tools.registry import ToolContext, build_registry
 from sherlog.verdict import FindingsLedger, Verdict
 from sherlog_evals.report import CallRecord, RunRecord, Summary, render_markdown, summarise, timing
 from sherlog_evals.scenario import Scenario
@@ -151,8 +152,11 @@ async def run_scenario(
     arm: Arm | None = None,
     timer: Timer = time.perf_counter,
     allowed_hosts: Collection[str] = EVAL_ALLOWED_HOSTS,
+    memory: Callable[[Scenario], MemoryStore] | None = None,
 ) -> RunRecord:
-    """One run of `arm` (default: the registered arm called `arm_name`) on `scenario`."""
+    """One run of `arm` (default: the registered arm called `arm_name`) on `scenario`. With `memory`, the
+    incident memory tool searches the store it builds for this scenario (`settings.memory_enabled` registers
+    the tool)."""
     if arm is None:
         if arm_name not in ARMS:
             raise ValueError(f"no arm named {arm_name!r}")
@@ -163,8 +167,12 @@ async def run_scenario(
     cassette = Cassette(scenario.fixtures)
     recorder = MemoryRecorder()
     sid = session_id(scenario.id, run_index)
+    # Without memory there is no context, exactly as before memory existed: every tool replays its fixture.
+    ctx = (
+        None if memory is None else ToolContext(settings=settings, memory=memory(scenario), clock=lambda: now)
+    )
     gateway = ToolGateway(
-        tools, list(tools), recorder, sid, mode="replay", cassette=cassette, clock=lambda: now
+        tools, list(tools), recorder, sid, mode="replay", cassette=cassette, ctx=ctx, clock=lambda: now
     )
     ledger = FindingsLedger(clock=lambda: now)
 
@@ -226,11 +234,19 @@ async def run_arm(
     arm: Arm | None = None,
     timer: Timer = time.perf_counter,
     allowed_hosts: Collection[str] = EVAL_ALLOWED_HOSTS,
+    memory: Callable[[Scenario], MemoryStore] | None = None,
 ) -> Summary:
     """`runs` runs per scenario, one after another (every arm shares one provider's rate limits)."""
     records = [
         await run_scenario(
-            scenario, i, arm_name, settings=settings, arm=arm, timer=timer, allowed_hosts=allowed_hosts
+            scenario,
+            i,
+            arm_name,
+            settings=settings,
+            arm=arm,
+            timer=timer,
+            allowed_hosts=allowed_hosts,
+            memory=memory,
         )
         for scenario in scenarios
         for i in range(runs)
