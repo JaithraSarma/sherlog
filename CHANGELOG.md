@@ -36,6 +36,9 @@ First version. Not launched: see [docs/launch.md](docs/launch.md) for what is st
 - **Deployment.** Distroless image, Helm chart (restricted Pod Security, NetworkPolicies, secrets as files),
   k3s bootstrap and Terraform for an OCI Always Free VM, CI, image signing and SBOM workflows, nightly
   encrypted database backups. All of it has been checked statically only.
+- **Configuration** from `SHERLOG_*` variables or files (`*_FILE`) for every secret. `SHERLOG_GITHUB_REPOS`
+  entries must be `owner/name` (`.` and `..` refused), so a malformed entry fails at startup; workflow runs
+  count as deploys only for workflows named in `SHERLOG_GITHUB_DEPLOY_WORKFLOWS`.
 - **Observability.** Prometheus metrics, OTLP traces when configured, JSON logs through the redacting filter.
 
 ### Known limitations
