@@ -405,6 +405,11 @@ async def test_investigations_list_and_detail_with_tool_steps(pg_pool):
         too_many = await c.get("/v1/investigations", params={"limit": 101}, headers=READ_AUTH)
     assert listed.status_code == 200
     assert [i["id"] for i in listed.json()["investigations"]] == [str(inv)]
+    # Additive fields: present (null here) alongside the original ones.
+    row = listed.json()["investigations"][0]
+    assert {"alertname", "confidence", "last_error", "primary_category", "dedup_key"} <= row.keys()
+    assert row["alertname"] == "KubePodCrashLooping"
+    assert row["confidence"] is None and row["last_error"] is None
     body = detail.json()
     assert body["state"] == "ready" and body["alerts"][0]["labels"]["namespace"] == "shop"
     assert body["tool_steps"][0]["tool"] == "kube_events" and body["tool_steps"][0]["response"] == {

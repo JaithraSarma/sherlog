@@ -7,9 +7,12 @@ from typing import Any, Literal
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
+from sherlog.context.sanitize import untrusted_field
 from sherlog.store.db import Pool, connection
 
 State = Literal["ready", "running", "done", "dead"]
+# The list's free-text fields are short: a label value and a one-line reason, not a log.
+LIST_TEXT_MAX_CHARS = 160
 
 
 class InvestigationSummary(BaseModel):
@@ -21,6 +24,16 @@ class InvestigationSummary(BaseModel):
     primary_category: str | None
     created_at: datetime
     finished_at: datetime | None
+    # Added after v0.1's first API cut; defaults keep older callers and clients working.
+    alertname: str | None = None
+    confidence: float | None = None
+    # Why the last attempt failed: stored redacted, then whitelisted and capped for display like any other
+    # attacker-influenced string (an exception message can quote tool or alert text).
+    last_error: str | None = None
+
+
+def _list_text(value: str | None) -> str | None:
+    return None if value is None else untrusted_field(value, LIST_TEXT_MAX_CHARS)
 
 
 class Investigation(BaseModel):
@@ -57,17 +70,29 @@ class ToolStep(BaseModel):
 
 
 async def list_investigations(pool: Pool, limit: int) -> list[InvestigationSummary]:
-    """The newest `limit` investigations."""
+    """The newest `limit` investigations, with the first alert's name, the verdict's confidence and the last
+    error for a list view."""
     async with connection(pool) as conn:
         cur = await conn.execute(
             """
             SELECT id, dedup_key, state, attempts, refires,
-                   verdict ->> 'primary_category' AS primary_category, created_at, finished_at
+                   verdict ->> 'primary_category' AS primary_category, created_at, finished_at,
+                   alerts -> 0 -> 'labels' ->> 'alertname' AS alertname,
+                   -- A confidence that is not a JSON number reads as none rather than failing the cast.
+                   CASE WHEN jsonb_typeof(verdict -> 'confidence') = 'number'
+                        THEN (verdict -> 'confidence')::float8 END AS confidence,
+                   last_error
               FROM investigations ORDER BY created_at DESC LIMIT %s
             """,
             (limit,),
         )
-        return [InvestigationSummary.model_validate(row) for row in await cur.fetchall()]
+        rows = await cur.fetchall()
+    return [
+        InvestigationSummary.model_validate(
+            row | {"alertname": _list_text(row["alertname"]), "last_error": _list_text(row["last_error"])}
+        )
+        for row in rows
+    ]
 
 
 async def get_investigation(pool: Pool, investigation_id: uuid.UUID) -> Investigation | None:
