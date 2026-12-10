@@ -12,7 +12,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints, m
 
 from sherlog.context.digest import digest_rows
 from sherlog.context.logmine import Signal
-from sherlog.errors import FrameworkError
+from sherlog.errors import DatabaseUnavailable, FrameworkError, ToolError
 from sherlog.memory.store import MAX_ALERTNAMES, MAX_TEMPLATES, ResourceKind, signature
 from sherlog.vocab import Category
 
@@ -69,7 +69,8 @@ class IncidentMemorySearchArgs(BaseModel):
 
 async def handle(args: IncidentMemorySearchArgs, ctx: "ToolContext") -> dict[str, Any]:
     """The nearest past incidents (at most 3, cosine distance ≤ 0.40) after filtering on category and, when
-    given, culprit kind."""
+    given, culprit kind. Memory is a hint, so an embedder or store failure is a tool error the model sees,
+    never a failed investigation; only losing the database itself stays fatal, as it is for every write."""
     if ctx.memory is None:
         raise FrameworkError("incident_memory_search needs a memory store and none is configured")
     kinds = set(args.kinds) | ({args.culprit_kind} if args.culprit_kind else set())
@@ -81,7 +82,12 @@ async def handle(args: IncidentMemorySearchArgs, ctx: "ToolContext") -> dict[str
         template_ids=args.template_ids,
         alertnames=args.alertnames,
     )
-    hits = await ctx.memory.search(category, args.culprit_kind, text)
+    try:
+        hits = await ctx.memory.search(category, args.culprit_kind, text)
+    except DatabaseUnavailable:
+        raise
+    except FrameworkError as e:
+        raise ToolError(f"memory unavailable: {e}") from None
     return {
         "category": category.value,
         "culprit_kind": args.culprit_kind,

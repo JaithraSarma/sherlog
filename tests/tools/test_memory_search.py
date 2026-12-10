@@ -6,7 +6,7 @@ from jsonschema import Draft202012Validator
 
 from sherlog.config import Settings
 from sherlog.context.digest import DIGEST_MAX_CHARS
-from sherlog.errors import FrameworkError
+from sherlog.errors import DatabaseUnavailable, FrameworkError
 from sherlog.memory.embed import HashEmbedder
 from sherlog.memory.store import InMemoryStore, Memory, signature
 from sherlog.store.queue import Job
@@ -156,3 +156,30 @@ async def test_worker_gateways_carry_the_memory_store():
     job = Job(id=uuid.uuid4(), lease_id=uuid.uuid4(), attempts=1, max_attempts=3, alerts=[], checkpoint=None)
     gw = live_gateway_factory(settings(), kube=None, memory=memory)(job, MemoryRecorder(), 1)  # type: ignore[arg-type]
     assert gw.ctx is not None and gw.ctx.memory is memory and NAME in gw.allowlist
+
+
+class FailingEmbedder:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    async def embed(self, texts):
+        raise self.error
+
+
+async def test_an_embedder_outage_is_a_tool_error_not_a_failed_investigation():
+    # F3: Workers AI down, out of neurons or refusing the token used to fail the attempt on every retry.
+    memory = InMemoryStore(FailingEmbedder(FrameworkError("workers ai: HTTP 401")), [])
+    memory.entries = [(remembered("a", Category.APP_CRASH, None), [1.0])]
+    gw, recorder = await gateway(memory)
+    result = await gw.call(NAME, {"category": "app-crash"})
+    assert result.is_error and result.error == "memory unavailable: workers ai: HTTP 401"
+    [record] = recorder.records
+    assert record.is_error
+
+
+async def test_losing_the_database_during_a_memory_search_stays_fatal():
+    memory = InMemoryStore(FailingEmbedder(DatabaseUnavailable("database unavailable")), [])
+    memory.entries = [(remembered("a", Category.APP_CRASH, None), [1.0])]
+    gw, _ = await gateway(memory)
+    with pytest.raises(DatabaseUnavailable):
+        await gw.call(NAME, {"category": "app-crash"})
