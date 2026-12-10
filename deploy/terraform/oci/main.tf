@@ -13,6 +13,14 @@ data "oci_core_images" "ubuntu" {
   shape                    = "VM.Standard.A1.Flex"
   sort_by                  = "TIMECREATED"
   sort_order               = "DESC"
+
+  # The full aarch64 image only: "Canonical Ubuntu" 24.04 also matches the Minimal builds, which lack
+  # packages cloud-init and k3s expect, and images[0] would take whichever is newest.
+  filter {
+    name   = "display_name"
+    values = ["^Canonical-Ubuntu-24\\.04-aarch64-"]
+    regex  = true
+  }
 }
 
 resource "oci_core_vcn" "sherlog" {
