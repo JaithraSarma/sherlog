@@ -11,11 +11,13 @@ app.kubernetes.io/name: sherlog
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
+{{/* Required, so a missing image fails the render instead of the pods (InvalidImageName) much later. */}}
 {{- define "sherlog.image" -}}
+{{- $repository := required "image.repository is required (e.g. ghcr.io/<owner>/sherlog)" .Values.image.repository -}}
 {{- if .Values.image.digest -}}
-{{ .Values.image.repository }}@{{ .Values.image.digest }}
+{{ $repository }}@{{ .Values.image.digest }}
 {{- else -}}
-{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
+{{ $repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
 {{- end -}}
 {{- end -}}
 
@@ -38,12 +40,38 @@ capabilities:
 {{- end -}}
 
 {{/*
-Env for every container: the plain settings, the provider list, and SHERLOG_<KEY>_FILE for each mounted
-secret named after a setting. Secret-looking names in `config` fail the render, so a token can't land in a
-pod spec (where `kubectl describe` shows it) by mistake.
+The secret files one component may mount, checked against what its code reads (src/sherlog): the api checks
+webhook, Slack-signature and read-API credentials; the worker calls the LLM providers, Slack, GitHub and
+Cloudflare; the migrate and maintain jobs only open the database. A key listed for the wrong component fails
+the render, so the internet-facing api never holds an LLM key and the worker, which reads attacker-influenced
+cluster data, never holds the api's bearer tokens.
+Called with (dict "ctx" $ "component" "api"|"worker"|"jobs").
+*/}}
+{{- define "sherlog.secretFiles" -}}
+{{- $allowed := dict
+  "api" (list "database_url" "alertmanager_token" "api_read_token" "slack_signing_secret" "user_hash_salt")
+  "worker" (list "database_url" "slack_bot_token" "github_token" "cf_api_token")
+  "jobs" (list "database_url") -}}
+{{- $files := index .ctx.Values.secret.files .component | default list -}}
+{{- /* An empty `items` would mount every key of the Secret, the opposite of the intent. */ -}}
+{{- if not (has "database_url" $files) }}
+{{- fail (printf "secret.files.%s must include database_url" .component) }}
+{{- end }}
+{{- range $files }}
+{{- if not (or (has . (index $allowed $.component)) (and (eq $.component "worker") (hasSuffix "_api_key" .))) }}
+{{- fail (printf "secret.files.%s: %s is not read by the %s component" $.component . $.component) }}
+{{- end }}
+{{- end }}
+{{- toJson $files -}}
+{{- end -}}
+
+{{/*
+Env for one component: the plain settings, the provider list (worker only), and SHERLOG_<KEY>_FILE for each
+mounted secret named after a setting. Secret-looking names in `config` fail the render, so a token can't land
+in a pod spec (where `kubectl describe` shows it) by mistake.
 */}}
 {{- define "sherlog.env" -}}
-{{- range $name, $value := .Values.config }}
+{{- range $name, $value := .ctx.Values.config }}
 {{- if regexMatch "(?i)(TOKEN|SECRET|SALT|API_KEY|DATABASE_URL|PASSWORD)" $name }}
 {{- fail (printf "config.%s looks like a secret: put it in the Secret and list its key in secret.files" $name) }}
 {{- end }}
@@ -52,9 +80,11 @@ pod spec (where `kubectl describe` shows it) by mistake.
   value: {{ toString $value | quote }}
 {{- end }}
 {{- end }}
+{{- if eq .component "worker" }}
 - name: SHERLOG_LLM_PROVIDERS
-  value: {{ toJson .Values.llmProviders | quote }}
-{{- range .Values.secret.files }}
+  value: {{ toJson .ctx.Values.llmProviders | quote }}
+{{- end }}
+{{- range (include "sherlog.secretFiles" . | fromJsonArray) }}
 {{- if not (hasSuffix "_api_key" .) }}
 - name: {{ printf "SHERLOG_%s_FILE" (upper .) }}
   value: {{ printf "/var/run/secrets/sherlog/%s" . | quote }}
@@ -70,6 +100,7 @@ pod spec (where `kubectl describe` shows it) by mistake.
   readOnly: true
 {{- end -}}
 
+{{/* Called with (dict "ctx" $ "component" ...), like sherlog.env. */}}
 {{- define "sherlog.volumes" -}}
 # The only writable path: the root filesystem is read-only.
 - name: tmp
@@ -77,11 +108,11 @@ pod spec (where `kubectl describe` shows it) by mistake.
     sizeLimit: 64Mi
 - name: secrets
   secret:
-    secretName: {{ .Values.secret.name }}
+    secretName: {{ .ctx.Values.secret.name }}
     # Owner root, group fsGroup (65532): the group bit is what lets the non-root process read them.
     defaultMode: 0440
     items:
-      {{- range .Values.secret.files }}
+      {{- range (include "sherlog.secretFiles" . | fromJsonArray) }}
       - key: {{ . }}
         path: {{ . }}
       {{- end }}

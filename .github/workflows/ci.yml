@@ -111,8 +111,10 @@ jobs:
         with:
           version: v4.3.2
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: helm lint deploy/helm/sherlog
-      - run: helm lint deploy/helm/sherlog --set namespace.create=true --set ingress.enabled=true
+      - run: helm lint deploy/helm/sherlog --set image.repository=ghcr.io/example/sherlog
+      - run: >-
+          helm lint deploy/helm/sherlog --set image.repository=ghcr.io/example/sherlog
+          --set namespace.create=true --set ingress.enabled=true
       # Renders the chart and asserts read-only RBAC, pod hardening and default-deny networking.
       - run: uv run pytest tests/deploy
 

@@ -3,7 +3,8 @@
 # files (`secret`). The chart never holds a secret value.
 
 image:
-  repository: ghcr.io/OWNER/sherlog
+  # Required: ghcr.io/<owner>/sherlog, lowercase (the render fails without it).
+  repository: ""
   # Defaults to the chart's appVersion. Set `digest` (sha256:...) to pin exactly what cosign signed.
   tag: ""
   digest: ""
@@ -29,7 +30,7 @@ config:
   SHERLOG_GITHUB_DEPLOY_WORKFLOWS: ""
 
 # LLM providers in the shape of SHERLOG_LLM_PROVIDERS (ProviderConfig in config.py), tried in order at
-# investigation start. Keys come from `api_key_file`; list the matching key in `secret.files`. No Ollama here:
+# investigation start. Keys come from `api_key_file`; list the key in `secret.files.worker`. No Ollama here:
 # a local model does not fit beside the monitoring stack on the VM.
 llmProviders:
   - name: groq
@@ -42,15 +43,17 @@ llmProviders:
 secret:
   # A Secret the operator creates (kubectl create secret generic sherlog --from-file=...); never in values.
   name: sherlog
-  # Keys of that Secret, each mounted as a file under /var/run/secrets/sherlog/. A key named after a setting
-  # (database_url, alertmanager_token, slack_signing_secret, slack_bot_token, user_hash_salt, api_read_token,
-  # github_token, cf_api_token) also sets SHERLOG_<KEY>_FILE; `*_api_key` keys are read through
+  # Keys of that Secret mounted per component as files under /var/run/secrets/sherlog/, each only where the
+  # code reads it (a key listed for the wrong component fails the render; see sherlog.secretFiles). A key named
+  # after a setting also sets SHERLOG_<KEY>_FILE; `*_api_key` keys are read through
   # `llmProviders[].api_key_file`. A listed key missing from the Secret stops the pod from starting.
   files:
-    - database_url
-    - alertmanager_token
-    - api_read_token
-    - groq_api_key
+    # Optional additions: slack_signing_secret, user_hash_salt (Slack interactions).
+    api: [database_url, alertmanager_token, api_read_token]
+    # Optional additions: slack_bot_token, github_token, cf_api_token, other providers' <name>_api_key.
+    worker: [database_url, groq_api_key]
+    # migrate and maintain only open the database.
+    jobs: [database_url]
 
 api:
   replicas: 1
@@ -80,6 +83,12 @@ maintain:
   resources:
     requests: {cpu: 50m, memory: 128Mi}
     limits: {memory: 256Mi}
+
+# A PodMonitor for the api's and the worker's /metrics. On by default: deploy/k3s-bootstrap installs
+# kube-prometheus-stack, whose Prometheus selects every PodMonitor. Turn off where that CRD does not exist.
+podMonitor:
+  enabled: true
+  interval: 30s
 
 ingress:
   enabled: false

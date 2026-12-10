@@ -31,7 +31,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: [migrate]
           env:
-            {{- include "sherlog.env" . | trim | nindent 12 }}
+            {{- include "sherlog.env" (dict "ctx" . "component" "jobs") | trim | nindent 12 }}
           resources:
             {{- toYaml .Values.migrate.resources | nindent 12 }}
           securityContext:
@@ -39,7 +39,7 @@ spec:
           volumeMounts:
             {{- include "sherlog.volumeMounts" . | nindent 12 }}
       volumes:
-        {{- include "sherlog.volumes" . | nindent 8 }}
+        {{- include "sherlog.volumes" (dict "ctx" . "component" "jobs") | nindent 8 }}
 ---
 apiVersion: batch/v1
 kind: CronJob
@@ -74,7 +74,7 @@ spec:
               imagePullPolicy: {{ .Values.image.pullPolicy }}
               args: [maintain]
               env:
-                {{- include "sherlog.env" . | trim | nindent 16 }}
+                {{- include "sherlog.env" (dict "ctx" . "component" "jobs") | trim | nindent 16 }}
               resources:
                 {{- toYaml .Values.maintain.resources | nindent 16 }}
               securityContext:
@@ -82,4 +82,4 @@ spec:
               volumeMounts:
                 {{- include "sherlog.volumeMounts" . | nindent 16 }}
           volumes:
-            {{- include "sherlog.volumes" . | nindent 12 }}
+            {{- include "sherlog.volumes" (dict "ctx" . "component" "jobs") | nindent 12 }}

@@ -1,5 +1,5 @@
 {{- if .Values.ingress.enabled }}
-# Exposes the api for Alertmanager (if it runs elsewhere), Slack interactions and the web viewer's read API.
+# Exposes the api's /v1/ routes for Alertmanager (if it runs elsewhere), Slack interactions and the web viewer's read API.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -17,7 +17,8 @@ spec:
     - host: {{ .Values.ingress.host | quote }}
       http:
         paths:
-          - path: /
+          # The API only: /metrics, /healthz and /readyz stay inside the cluster.
+          - path: /v1/
             pathType: Prefix
             backend:
               service:

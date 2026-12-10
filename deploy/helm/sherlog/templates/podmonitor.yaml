@@ -1,0 +1,23 @@
+{{- if .Values.podMonitor.enabled }}
+# Prometheus scrapes the api (its HTTP port) and the worker (its own metrics port) directly, pod by pod; the
+# NetworkPolicies admit these scrapes from networkPolicy.metricsNamespaces only.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "sherlog.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "sherlog.selector" . | nindent 6 }}
+    matchExpressions:
+      - {key: app.kubernetes.io/component, operator: In, values: [api, worker]}
+  podMetricsEndpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.podMonitor.interval }}
+    - port: metrics
+      path: /metrics
+      interval: {{ .Values.podMonitor.interval }}
+{{- end }}
