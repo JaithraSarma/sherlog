@@ -24,3 +24,11 @@ probe) rather than the cause (the dependency), and two follow-up calls asked for
 Recorded at b23c159, results at 7e78ca8. Replaced the n=2 cassettes of the four original scenarios
 (the Task 10 pre-fixes changed refusal-turn prompts). upstream-redis-down was not recorded (Groq quota); its
 Task 9 cassette was deleted as stale, so it reads "not recorded" until it is recorded again.
+
+## Sherlog arm with incident memory, hash embedder, n=1, four scenarios (Task 12)
+
+Not a replacement: `evals/results/sherlog-memory-hash/` sits beside the memory-off results, recorded into
+`evals/cassettes-memory/hash/` with `--memory hash` (memories seeded leave-one-out from scenario ground truth,
+ADR 0013). In all four runs the agent never called `incident_memory_search`, so these runs say nothing about
+whether retrieval helps; outcomes matched the memory-off runs (same category, culprit and overall per
+scenario). The `cf` arm was not recorded: Workers AI answered HTTP 401 with the configured credentials.

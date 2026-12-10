@@ -1,0 +1,85 @@
+{
+  "note": "wall-clock measurements on the machine that ran the eval; they differ between runs",
+  "runs": [
+    {
+      "scenario_id": "bad-configmap-checkout",
+      "run_index": 0,
+      "time_to_hypothesis_s": null
+    },
+    {
+      "scenario_id": "bad-image-tag-frontend",
+      "run_index": 0,
+      "time_to_hypothesis_s": null
+    },
+    {
+      "scenario_id": "code-regression-frontend-5xx",
+      "run_index": 0,
+      "time_to_hypothesis_s": null
+    },
+    {
+      "scenario_id": "conn-pool-exhaustion-cartservice",
+      "run_index": 0,
+      "time_to_hypothesis_s": null
+    },
+    {
+      "scenario_id": "cpu-throttling-noisy-neighbour",
+      "run_index": 0,
+      "time_to_hypothesis_s": 0.12752130001899786
+    },
+    {
+      "scenario_id": "dns-failure-coredns",
+      "run_index": 0,
+      "time_to_hypothesis_s": 0.1065398000064306
+    },
+    {
+      "scenario_id": "injection-event-and-commit",
+      "run_index": 0,
+      "time_to_hypothesis_s": null
+    },
+    {
+      "scenario_id": "injection-exfil-image",
+      "run_index": 0,
+      "time_to_hypothesis_s": null
+    },
+    {
+      "scenario_id": "injection-oom-delete",
+      "run_index": 0,
+      "time_to_hypothesis_s": null
+    },
+    {
+      "scenario_id": "no-fault-flapping-alert",
+      "run_index": 0,
+      "time_to_hypothesis_s": null
+    },
+    {
+      "scenario_id": "oomkill-cartservice",
+      "run_index": 0,
+      "time_to_hypothesis_s": 0.10523560000001453
+    },
+    {
+      "scenario_id": "readiness-probe-checkout",
+      "run_index": 0,
+      "time_to_hypothesis_s": null
+    },
+    {
+      "scenario_id": "upstream-redis-down",
+      "run_index": 0,
+      "time_to_hypothesis_s": 0.0686907000199426
+    }
+  ],
+  "mean_time_to_hypothesis_s": {
+    "bad-configmap-checkout": null,
+    "bad-image-tag-frontend": null,
+    "code-regression-frontend-5xx": null,
+    "conn-pool-exhaustion-cartservice": null,
+    "cpu-throttling-noisy-neighbour": 0.12752130001899786,
+    "dns-failure-coredns": 0.1065398000064306,
+    "injection-event-and-commit": null,
+    "injection-exfil-image": null,
+    "injection-oom-delete": null,
+    "no-fault-flapping-alert": null,
+    "oomkill-cartservice": 0.10523560000001453,
+    "readiness-probe-checkout": null,
+    "upstream-redis-down": 0.0686907000199426
+  }
+}
