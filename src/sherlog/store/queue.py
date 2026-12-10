@@ -264,6 +264,32 @@ class Queue:
                     checkpoint=row["checkpoint"],
                 )
 
+    async def claim_overdue(self, worker_id: str, lease_s: int = DEFAULT_LEASE_S) -> Job | None:
+        """Lease the oldest ready job past `stale_after_s` instead of closing it as stale. Only for a worker
+        the daily breaker keeps from starting investigations: it gives such a job the rules baseline, so a
+        tripped day ends in verdicts rather than a burst of "no verdict (stale)" messages."""
+        async with connection(self.pool) as conn:
+            cur = await conn.execute(
+                """
+                WITH next AS (
+                    SELECT id FROM investigations
+                     WHERE state = 'ready' AND created_at < now() - make_interval(secs => %(stale)s)
+                     ORDER BY created_at
+                     LIMIT 1
+                       FOR UPDATE SKIP LOCKED)
+                UPDATE investigations AS i
+                   SET state = 'running', attempts = i.attempts + 1, lease_id = gen_random_uuid(),
+                       lease_expires_at = now() + make_interval(secs => %(lease)s), claimed_by = %(worker)s,
+                       updated_at = now()
+                  FROM next
+                 WHERE i.id = next.id
+                RETURNING i.id, i.lease_id, i.attempts, i.max_attempts, i.alerts, i.checkpoint
+                """,
+                {"stale": self.stale_after_s, "lease": lease_s, "worker": worker_id},
+            )
+            row = await cur.fetchone()
+        return None if row is None else Job(**row)
+
     async def _guarded(self, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
         async with connection(self.pool) as conn:
             cur = await conn.execute(sql, params)  # type: ignore[arg-type]  # fixed SQL from this module

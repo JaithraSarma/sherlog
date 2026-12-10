@@ -105,6 +105,16 @@ def test_message_without_a_verdict_says_why():
     assert not [b for b in blocks if b["type"] == "actions"]
 
 
+def test_a_degraded_verdict_says_it_was_produced_without_the_model():
+    subject = investigation(stopped_by="degraded:llm_unavailable")
+    joined = "\n".join(texts(format_verdict(subject, ui_base_url=None)))
+    assert "_Produced by the rules baseline without the model (llm_unavailable)._" in joined
+    assert summary_text(subject) == (
+        "Sherlog: memory-limit for KubePodCrashLooping in shop/cart (without the model)"
+    )
+    assert "without the model" not in "\n".join(texts(format_verdict(investigation(), ui_base_url=None)))
+
+
 def test_coalesced_alerts_are_counted():
     joined = "\n".join(texts(format_verdict(investigation(alerts=[alert_json()] * 3), ui_base_url=None)))
     assert "+2 more alerts" in joined

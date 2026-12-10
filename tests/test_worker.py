@@ -11,7 +11,7 @@ from prometheus_client import REGISTRY
 from pydantic import SecretStr
 
 from sherlog.config import Settings
-from sherlog.errors import DatabaseUnavailable, FrameworkError
+from sherlog.errors import DatabaseUnavailable, FrameworkError, LLMUnavailable
 from sherlog.integrations.alertmanager import Alert, dedup_key, stored_alert
 from sherlog.integrations.slack import POST_MESSAGE_URL, SlackClient
 from sherlog.observability import InstrumentedRecorder
@@ -577,7 +577,7 @@ async def test_an_unparseable_stored_alert_fails_the_job_as_a_bug(pg_pool):
 
 
 async def test_a_failing_wall_clock_fallback_fails_the_job_as_a_bug(pg_pool, monkeypatch):
-    def broken_fallback(records):
+    def broken_fallback(records, checkpoint):
         raise RuntimeError("fallback blew up")
 
     async def slow(ctx: RunContext) -> Outcome:
@@ -602,3 +602,123 @@ async def test_an_outcome_that_cannot_be_stored_fails_the_job_as_a_bug(pg_pool):
     await enqueue(w)
     assert await w.run_once()
     assert "AttributeError" in (await row(pg_pool))["last_error"]
+
+
+# --- degraded mode (I-3) and resuming the wall clock (M-7) ---
+
+
+async def last_attempt(w: Worker) -> None:
+    """Make the next claim the job's last attempt."""
+    await enqueue(w)
+    await execute(w.queue.pool, "UPDATE investigations SET attempts = max_attempts - 1")
+
+
+@respx.mock
+async def test_the_last_attempt_failing_on_a_framework_error_ends_with_a_baseline_verdict(pg_pool):
+    route = respx.post(POST_MESSAGE_URL).respond(json={"ok": True, "ts": "1700000000.000100"})
+
+    async def provider_down(ctx: RunContext) -> Outcome:
+        await ctx.gateway.call("kube_events", {"namespace": "shop", "workload": "cart"})
+        raise LLMUnavailable("groq big: rate limited after 3 attempts")
+
+    w = worker(pg_pool, run=provider_down, slack=slack())
+    await last_attempt(w)
+    before = outcomes("degraded")
+    assert await w.run_once()
+    done = await row(pg_pool)
+    assert (done["state"], done["stopped_by"]) == ("done", "degraded:llm_unavailable")
+    assert done["verdict"]["source"] == "baseline_fallback"
+    assert done["verdict"]["primary_category"] == "memory-limit"
+    # Over the failed attempt's own evidence: no second sweep.
+    assert done["tool_calls"] == 1
+    assert outcomes("degraded") == before + 1
+    message = json.loads(route.calls.last.request.content)
+    assert "without the model" in message["text"] and "llm_unavailable" in json.dumps(message["blocks"])
+
+
+async def test_a_degraded_verdict_without_evidence_runs_a_sweep_of_its_own(pg_pool):
+    async def provider_down(ctx: RunContext) -> Outcome:
+        raise LLMUnavailable("no healthy LLM provider")
+
+    w = worker(pg_pool, run=provider_down)
+    await last_attempt(w)
+    assert await w.run_once()
+    done = await row(pg_pool)
+    assert (done["state"], done["stopped_by"], done["tool_calls"]) == ("done", "degraded:llm_unavailable", 4)
+    assert done["verdict"]["primary_category"] == "memory-limit"
+
+
+@pytest.mark.parametrize("error", [DatabaseUnavailable("database unavailable"), KeyError("bug")])
+async def test_a_lost_database_or_a_bug_on_the_last_attempt_is_not_degraded(pg_pool, error):
+    async def broken(ctx: RunContext) -> Outcome:
+        raise error
+
+    w = worker(pg_pool, run=broken)
+    await last_attempt(w)
+    assert await w.run_once()
+    assert (await row(pg_pool))["state"] == "dead"
+
+
+async def test_an_earlier_attempt_failing_is_still_retried_not_degraded(pg_pool):
+    async def provider_down(ctx: RunContext) -> Outcome:
+        raise LLMUnavailable("groq: down")
+
+    w = worker(pg_pool, run=provider_down)
+    await enqueue(w)
+    assert await w.run_once()
+    assert (await row(pg_pool))["state"] == "ready"
+
+
+async def test_a_tripped_breaker_gives_an_overdue_job_the_baseline_instead_of_closing_it_stale(pg_pool):
+    async def tripped() -> bool:
+        return False
+
+    async def never(ctx: RunContext) -> Outcome:
+        raise AssertionError("the model's run must not start while the breaker holds")
+
+    w = worker(pg_pool, run=never, may_start=tripped)
+    await enqueue(w)
+    await execute(pg_pool, "UPDATE investigations SET created_at = now() - interval '2 hours'")
+    assert await w.step()
+    done = await row(pg_pool)
+    assert (done["state"], done["stopped_by"], done["attempts"]) == ("done", "degraded:breaker", 1)
+    assert done["verdict"]["source"] == "baseline_fallback"
+    assert not await w.step()
+
+
+async def test_a_resumed_job_gets_only_what_is_left_of_the_wall_clock(pg_pool):
+    from sherlog.agent.investigator import CHECKPOINT_VERSION
+    from sherlog.tools.gateway import ToolResult
+
+    earlier = ToolResult(
+        step=1,
+        tool="kube_events",
+        args={"namespace": "shop", "workload": "cart"},
+        data=OOM_EVENTS,
+        digest="",
+        is_error=False,
+        error=None,
+        truncated=False,
+        duration_ms=3,
+        ref="tool_call://kube_events/1",
+    )
+    checkpoint = {
+        "version": CHECKPOINT_VERSION,
+        "elapsed_s": 899.9,
+        "results": [earlier.model_dump(mode="json")],
+    }
+
+    async def slow(ctx: RunContext) -> Outcome:
+        await anyio.sleep(30)
+        raise AssertionError("not reached")
+
+    w = worker(pg_pool, run=slow, max_wall_clock_s=900)
+    await enqueue(w)
+    await execute(pg_pool, "UPDATE investigations SET checkpoint = %s", (json.dumps(checkpoint),))
+    started = time.monotonic()
+    assert await w.run_once()
+    assert time.monotonic() - started < 10
+    done = await row(pg_pool)
+    assert done["stopped_by"] == "wall_clock"
+    # The baseline reads the earlier attempt's checkpointed evidence.
+    assert done["verdict"]["primary_category"] == "memory-limit" and done["tool_calls"] == 1

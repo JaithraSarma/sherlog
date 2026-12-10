@@ -4,7 +4,13 @@ outbox.
 `run_investigation` is the seam: the LLM investigator (`llm_investigation`), or with `llm_enabled` off the
 first sweep plus the rules baseline. Nothing here holds a database transaction while investigating:
 claim, heartbeat, checkpoint and completion are each one short statement. The loop survives the database
-going away (it backs off and retries) and bugs in one investigation (the job is failed, the loop goes on).
+going away (it backs off and retries) and bugs in one investigation (the attempt is failed and retried up to
+the job's attempts, the loop goes on).
+
+Degraded mode: when the last attempt fails on a framework error (provider down, 429s past the cap, a tool's
+backend down), or the daily breaker has held a job until it would go stale, the job still gets a verdict: the
+rules baseline over the evidence gathered so far (or a fresh first sweep), with `stopped_by` naming why
+(`degraded:<reason>`) and the Slack message saying it was produced without the model.
 """
 
 import asyncio
@@ -14,7 +20,7 @@ import re
 import signal
 import socket
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -23,7 +29,7 @@ import httpx
 from opentelemetry.trace import Span
 from prometheus_client import start_http_server
 
-from sherlog.agent.investigator import Investigator
+from sherlog.agent.investigator import Investigator, checkpoint_results, resumable
 from sherlog.baseline import diagnose
 from sherlog.config import Settings
 from sherlog.errors import DatabaseUnavailable, FrameworkError
@@ -113,18 +119,24 @@ async def baseline_investigation(ctx: RunContext) -> Outcome:
 
 
 def llm_investigation(client: LLMClient) -> RunInvestigation:
-    """The investigator over the job's first alert, on a provider pinned for this attempt, resuming from the
-    job's checkpoint when an earlier attempt left one."""
+    """The investigator over the job's first alert, resuming from the job's checkpoint when an earlier attempt
+    left one. A fresh investigation pins the first healthy provider; a resumed one the provider its
+    checkpoint names, or none (constraint 9)."""
 
     async def run(ctx: RunContext) -> Outcome:
         budget = InvestigationBudget(client.settings)
-        session = await client.for_investigation(str(ctx.job.id), budget=budget)
+        checkpoint = resumable(ctx.job.checkpoint)
+        session = await client.for_investigation(
+            str(ctx.job.id),
+            budget=budget,
+            resume_provider=None if checkpoint is None else checkpoint["provider"],
+        )
         gateway = ctx.gateway
         if gateway.ctx is not None:
             # The loki tool's triage model runs on the same pinned session: one investigation, one provider.
             gateway.ctx = replace(gateway.ctx, triage_llm=session)
         investigator = Investigator(session, gateway, budget, ctx.save_checkpoint)
-        result = await investigator.run(ctx.alerts[0], checkpoint=ctx.job.checkpoint)
+        result = await investigator.run(ctx.alerts[0], checkpoint=checkpoint)
         return Outcome(
             verdict=result.verdict,
             ledger=result.ledger,
@@ -183,16 +195,52 @@ def _as_result(rec: ToolCallRecord) -> ToolResult:
     )
 
 
-def wall_clock_fallback(records: list[ToolCallRecord]) -> Outcome:
-    """The rules baseline over whatever the cut-off run gathered. A timeout is not retried: another 900 s run
-    would most likely end the same way."""
-    ledger = FindingsLedger()
+def _evidence(checkpoint: dict[str, Any] | None, records: Sequence[ToolCallRecord]) -> list[ToolResult]:
+    """Every result gathered so far: earlier attempts' (the checkpoint) and this attempt's records."""
+    earlier = checkpoint_results(checkpoint)
+    steps = {r.step for r in earlier}
+    later = [_as_result(r) for r in records if r.step not in steps]
     # Refused calls are recorded under whatever name was asked for, which may not form a valid evidence ref.
-    results = [_as_result(r) for r in records if _TOOL_NAME.fullmatch(r.tool)]
+    return [r for r in earlier + later if _TOOL_NAME.fullmatch(r.tool)]
+
+
+def _baseline_outcome(results: list[ToolResult], stopped_by: str, tool_calls: int) -> Outcome:
+    ledger = FindingsLedger()
     verdict = None
     if results:
         verdict = diagnose(results, ledger).model_copy(update={"source": "baseline_fallback"})
-    return Outcome(verdict=verdict, ledger=ledger, stopped_by="wall_clock", tool_calls=len(records))
+    return Outcome(verdict=verdict, ledger=ledger, stopped_by=stopped_by, tool_calls=tool_calls)
+
+
+def wall_clock_fallback(
+    records: Sequence[ToolCallRecord], checkpoint: dict[str, Any] | None = None
+) -> Outcome:
+    """The rules baseline over whatever the cut-off run (and the attempts before it) gathered. A timeout is
+    not retried: another run would most likely end the same way."""
+    calls = len(checkpoint_results(checkpoint)) + len(records)
+    return _baseline_outcome(_evidence(checkpoint, records), "wall_clock", calls)
+
+
+def degraded_investigation(reason: str, records: Sequence[ToolCallRecord] = ()) -> RunInvestigation:
+    """The rules baseline without the model, for a job the model cannot serve (`reason`): over the evidence
+    earlier attempts checkpointed and `records` (the failed attempt's calls), else over a first sweep of
+    its own. The sweep needs no model; a tool backend that is down fails it like any attempt."""
+
+    async def run(ctx: RunContext) -> Outcome:
+        results = _evidence(ctx.job.checkpoint, records)
+        if not results:
+            with span("sweep"):
+                results = await first_sweep(ctx.gateway, ctx.alerts[0])
+        with span("diagnose"):
+            return _baseline_outcome(results, f"degraded:{reason}", len(results))
+
+    return run
+
+
+def _reason(error: Exception) -> str:
+    """`LLMUnavailable` -> `llm_unavailable`: the error's class, for `degraded:<reason>`."""
+    name = type(error).__name__
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", name).lower()
 
 
 def _completion(result: Outcome | None) -> Completion:
@@ -270,11 +318,12 @@ class Worker:
             tg.cancel_scope.cancel()
 
     async def step(self) -> bool:
-        """One loop iteration: refresh queue gauges, send one owed Slack message, then run one job unless the
-        daily breaker says no new investigation may start. True when anything was done."""
+        """One loop iteration: refresh queue gauges, send one owed Slack message, then run one job. While the
+        daily breaker says no new investigation may start, only a job that would otherwise go stale runs, on
+        the rules baseline. True when anything was done."""
         await self._refresh_stats()
         notified = await self.notify_once()
-        ran = await self.may_start() and await self.run_once()
+        ran = await self.run_once() if await self.may_start() else await self.run_overdue_once()
         return notified or ran
 
     async def run_once(self) -> bool:
@@ -282,11 +331,27 @@ class Worker:
         job = await self.queue.claim(self.worker_id, self.lease_s)
         if job is None:
             return False
+        return await self._see_through(job, self.run)
+
+    async def run_overdue_once(self) -> bool:
+        """With the breaker tripped: give one job past its stale limit the rules baseline (`degraded:breaker`)
+        instead of closing it as stale; False when there is none."""
+        job = await self.queue.claim_overdue(self.worker_id, self.lease_s)
+        if job is None:
+            return False
+        log.warning(
+            "daily breaker held job %s past its stale limit; rules baseline without the model", job.id
+        )
+        return await self._see_through(job, degraded_investigation("breaker"), degraded=True)
+
+    async def _see_through(self, job: Job, run: RunInvestigation, *, degraded: bool = False) -> bool:
+        # A checkpoint this version cannot resume is dropped once, here, for every consumer below.
+        job = replace(job, checkpoint=resumable(job.checkpoint))
         claimed_at = time.monotonic()
         attributes = {"sherlog.investigation_id": str(job.id), "sherlog.attempt": job.attempts}
         try:
             with investigation_context(str(job.id)), span("investigation", attributes, root=True) as root:
-                outcome = await self._attempt(job, claimed_at, root)
+                outcome = await self._attempt(job, claimed_at, root, run, degraded=degraded)
                 INVESTIGATIONS.labels(outcome=outcome).inc()
                 INVESTIGATION_DURATION.observe(time.monotonic() - claimed_at)
                 log.info("investigation attempt %d ended: %s", job.attempts, outcome)
@@ -296,7 +361,7 @@ class Worker:
             with anyio.move_on_after(RELEASE_TIMEOUT_S, shield=True):
                 await self._release(job)
             raise
-        if outcome in ("done", "wall_clock"):
+        if outcome in ("done", "wall_clock", "degraded"):
             await self.notify_once()
         return True
 
@@ -308,13 +373,39 @@ class Worker:
             return
         log.warning("job %s %s", job.id, "released" if released else "already finished or reclaimed")
 
-    async def _attempt(self, job: Job, claimed_at: float, root: Span) -> str:
+    async def _attempt(
+        self, job: Job, claimed_at: float, root: Span, run: RunInvestigation, *, degraded: bool
+    ) -> str:
         attempt_recorder = _AttemptRecorder(self.recorder)
         gateway = self.make_gateway(job, attempt_recorder, await next_step(self.queue.pool, str(job.id)))
-        result, error, lease_lost, timed_out = await self._run_leased(job, gateway, claimed_at)
+        result, error, lease_lost, timed_out = await self._run_leased(job, gateway, claimed_at, run)
         if lease_lost:
             log.warning("lease lost; another worker owns the job now")
             return "lease_lost"
+        if (
+            isinstance(error, FrameworkError)
+            and not isinstance(error, DatabaseUnavailable)
+            and job.attempts >= job.max_attempts
+            and not degraded
+        ):
+            # The last attempt: a verdict without the model beats no verdict at all.
+            log.warning("last attempt failed (%s); rules baseline without the model", error)
+            fallback = degraded_investigation(_reason(error), attempt_recorder.records)
+            fallback_gateway = self.make_gateway(
+                job, attempt_recorder, await next_step(self.queue.pool, str(job.id))
+            )
+            # The lease was renewed at most lease_s/3 ago.
+            renewed_at = time.monotonic() - self.lease_s / 3
+            result, fallback_error, lease_lost, timed_out = await self._run_leased(
+                job, fallback_gateway, renewed_at, fallback
+            )
+            if lease_lost:
+                log.warning("lease lost; another worker owns the job now")
+                return "lease_lost"
+            if fallback_error is None and not timed_out:
+                error, degraded = None, True
+            else:
+                log.warning("the rules baseline failed too: %s", fallback_error or "wall clock")
         completion: Completion | None = None
         if error is None:
             try:
@@ -323,7 +414,7 @@ class Worker:
                         "investigation exceeded the %g s wall clock; baseline over what was gathered",
                         self.max_wall_clock_s,
                     )
-                    result = wall_clock_fallback(attempt_recorder.records)
+                    result = wall_clock_fallback(attempt_recorder.records, job.checkpoint)
                 completion = _completion(result)
             except Exception as e:
                 # Same as a bug inside the run: fail this job, keep the worker.
@@ -342,13 +433,14 @@ class Worker:
         if not completed:
             log.warning("lease lost before completion; result discarded")
             return "lease_lost"
-        return "wall_clock" if timed_out else "done"
+        return "wall_clock" if timed_out else "degraded" if degraded else "done"
 
     async def _run_leased(
-        self, job: Job, gateway: ToolGateway, claimed_at: float
+        self, job: Job, gateway: ToolGateway, claimed_at: float, run: RunInvestigation
     ) -> tuple[Outcome | None, Exception | None, bool, bool]:
         """Run the investigation while a sibling task renews the lease every lease_s/3. A lost lease cancels
-        the run at once: someone else owns the job, and anything this run wrote would be stale."""
+        the run at once: someone else owns the job, and anything this run wrote would be stale. The wall
+        clock is what is left of `max_wall_clock_s` after the time earlier attempts checkpointed."""
         result: Outcome | None = None
         error: Exception | None = None
         lease_lost = False
@@ -373,12 +465,13 @@ class Worker:
                 return await self.queue.checkpoint(job.id, job.lease_id, data)
 
             tg.start_soon(keep_lease)
-            with anyio.move_on_after(self.max_wall_clock_s) as wall_clock:
+            spent = job.checkpoint.get("elapsed_s", 0.0) if job.checkpoint else 0.0
+            with anyio.move_on_after(max(0.0, self.max_wall_clock_s - spent)) as wall_clock:
                 try:
                     # Parsed here so a malformed stored alert fails this job like any other bug in it.
                     alerts = [Alert.model_validate(a) for a in job.alerts]
                     ctx = RunContext(job=job, alerts=alerts, gateway=gateway, save_checkpoint=save_checkpoint)
-                    result = await self.run(ctx)
+                    result = await run(ctx)
                 except Exception as e:
                     # Returned for the caller to fail the job with; raised here, the task group would wrap it.
                     error = e

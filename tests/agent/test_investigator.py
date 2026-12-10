@@ -11,7 +11,7 @@ import pytest
 import respx
 from fake_llm import ScriptedLLM, call, client, reply, settings, structured, user_message
 
-from sherlog.agent.investigator import Investigator
+from sherlog.agent.investigator import CHECKPOINT_VERSION, Investigator
 from sherlog.agent.prompts import MEMORY_PROTOCOL, SYSTEM_PROMPT, VERDICT_FORMAT, system_prompt, tool_payload
 from sherlog.errors import FrameworkError, LLMUnavailable, MixedProviderRun
 from sherlog.llm.budget import InvestigationBudget
@@ -767,8 +767,65 @@ async def test_resume_refuses_a_gateway_that_would_reuse_steps():
         await (await investigator(ScriptedLLM([]), gateway=replay_gateway(OOM, start_step=2))).run(
             OOM.alert, checkpoint=saved[-1]
         )
-    with pytest.raises(ValueError, match="unsupported checkpoint version"):
-        await (await investigator(ScriptedLLM([]))).run(OOM.alert, checkpoint={"version": 1})
+
+
+async def test_a_checkpoint_of_another_version_is_discarded_and_the_run_starts_afresh(caplog):
+    # Mn1: refusing it used to fail every remaining attempt the same way (a deploy mid-investigation).
+    recorder = MemoryRecorder()
+    llm = ScriptedLLM([reply(finding()), CONCLUDED, structured(verdict())])
+    inv = await investigator(llm, gateway=replay_gateway(OOM, recorder))
+    with caplog.at_level(logging.WARNING):
+        result = await inv.run(OOM.alert, checkpoint={"version": 1, "results": "unreadable"})
+    assert [r.ref for r in result.results] == SWEEP_REFS
+    assert result.stopped_by == "concluded"
+    assert "discarding a version 1 checkpoint" in caplog.text
+
+
+async def first_attempt_checkpoint(**overrides) -> dict:
+    saved: list[dict] = []
+
+    async def sink(state: dict) -> bool:
+        saved.append(json.loads(json.dumps(state)))
+        return len(saved) < 2
+
+    with pytest.raises(FrameworkError, match="lease is gone"):
+        await (await investigator(ScriptedLLM([]), sink=sink, **overrides)).run(OOM.alert)
+    return saved[-1]
+
+
+async def test_the_checkpoint_carries_the_pinned_provider_models_and_elapsed_time():
+    checkpoint = await first_attempt_checkpoint()
+    assert checkpoint["version"] == CHECKPOINT_VERSION
+    assert (checkpoint["provider"], checkpoint["models"]) == ("groq", {"reasoning": "big", "triage": "small"})
+    assert checkpoint["elapsed_s"] >= 0
+
+
+async def test_a_resumed_attempt_continues_the_wall_clock_cap():
+    # M-7: the cap used to restart on every attempt, so one investigation could run 3 x 900 s.
+    checkpoint = await first_attempt_checkpoint() | {"elapsed_s": 900.0}
+    budget_left: list[float] = []
+    inv = await investigator(ScriptedLLM([]), gateway=replay_gateway(OOM, start_step=3, attempt=2))
+    real_restore = inv._restore
+
+    def restore(state: dict) -> None:
+        real_restore(state)
+        budget_left.append(inv.budget.remaining()["wall_clock"])
+
+    inv._restore = restore  # type: ignore[method-assign]
+    result = await inv.run(OOM.alert, checkpoint=checkpoint)
+    assert budget_left == [0.0]
+    # Nothing is left: the rest of the sweep is skipped, no model is called and the baseline decides.
+    assert result.stopped_by == "budget_wall_clock"
+    assert result.verdict.source == "baseline_fallback"
+    assert [r.ref for r in result.results] == SWEEP_REFS[:2]
+
+
+async def test_a_resume_on_other_models_is_refused():
+    checkpoint = await first_attempt_checkpoint()
+    other = checkpoint | {"models": {"reasoning": "bigger", "triage": "small"}}
+    gateway = replay_gateway(OOM, start_step=3, attempt=2)
+    with pytest.raises(MixedProviderRun, match="checkpoint pinned groq bigger small"):
+        await (await investigator(ScriptedLLM([]), gateway=gateway)).run(OOM.alert, checkpoint=other)
 
 
 @pytest.mark.parametrize("scenario_id", sorted(SCENARIOS))

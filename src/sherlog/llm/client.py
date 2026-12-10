@@ -18,7 +18,13 @@ from openai import AsyncOpenAI
 
 from sherlog.config import ProviderConfig, Settings
 from sherlog.context.sanitize import untrusted_field
-from sherlog.errors import CassetteProviderMismatch, LLMUnavailable, MixedProviderRun, PromptTooLarge
+from sherlog.errors import (
+    CassetteProviderMismatch,
+    FrameworkError,
+    LLMUnavailable,
+    MixedProviderRun,
+    PromptTooLarge,
+)
 from sherlog.llm.budget import BudgetKind, DailyBudget, InvestigationBudget
 from sherlog.llm.cassette import LLMCassette, RequestKind, prompt_sha256
 from sherlog.llm.limiter import MAX_BLOCK_S, RateLimiter, parse_reset
@@ -287,12 +293,28 @@ class LLMClient:
         eval_provider: str | None = None,
         cassette: LLMCassette | None = None,
         sampling: Sampling | None = None,
+        resume_provider: str | None = None,
     ) -> LLMSession:
         """A session pinned to the first healthy provider in the chain, used for the whole investigation.
 
         Eval runs name their provider instead: no health probe and no fallback, so a run can never mix
-        providers (a failure becomes a framework error, not a silent switch).
+        providers (a failure becomes a framework error, not a silent switch). A resumed investigation names
+        the provider its checkpoint was pinned to (`resume_provider`): that one or none, so an attempt that
+        died on a 429 never carries on with another provider's model.
         """
+        if resume_provider is not None:
+            pinned = next((p for p in self.settings.llm_providers if p.name == resume_provider), None)
+            if pinned is None:
+                raise FrameworkError(
+                    f"the checkpoint is pinned to LLM provider {resume_provider}, no longer configured"
+                )
+            problem = await self._health_problem(pinned)
+            if problem is not None:
+                raise LLMUnavailable(f"{resume_provider} (pinned by the checkpoint): {problem}")
+            logger.info("investigation %s resumes on LLM provider %s", investigation_id, resume_provider)
+            return LLMSession(
+                self, pinned, investigation_id, budget=budget, cassette=cassette, sampling=sampling
+            )
         if eval_provider is not None:
             matches = [p for p in self.settings.llm_providers if p.name == eval_provider]
             if not matches:

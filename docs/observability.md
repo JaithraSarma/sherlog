@@ -10,7 +10,7 @@ off).
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `investigations_total` | counter | `outcome` | Attempts by how they ended: `done`, `wall_clock`, `retry`, `dead`, `bug`, `lease_lost` |
+| `investigations_total` | counter | `outcome` | Attempts by how they ended: `done`, `wall_clock`, `degraded` (rules baseline without the model), `retry`, `dead`, `bug`, `lease_lost` |
 | `investigation_duration_seconds` | histogram | | Wall-clock time of one attempt |
 | `llm_tokens_used_total` | counter | `model` | Prompt plus completion tokens |
 | `llm_cached_tokens_total` | counter | `model` | Prompt tokens the provider served from its cache (not charged to the daily breaker) |

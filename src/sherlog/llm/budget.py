@@ -108,6 +108,17 @@ class InvestigationBudget:
             raise ValueError("cannot spend a negative amount")
         self._used[kind] += amount
 
+    def elapsed(self) -> float:
+        """Wall-clock seconds this investigation has run, earlier attempts' included (`resume_elapsed`)."""
+        return self._clock() - self._started
+
+    def resume_elapsed(self, seconds: float) -> None:
+        """Count `seconds` an earlier attempt already ran against the wall-clock cap, so a resumed
+        investigation continues the cap instead of starting it again."""
+        if seconds < 0:
+            raise ValueError("cannot resume a negative elapsed time")
+        self._started -= seconds
+
     def used(self) -> dict[BudgetKind, int]:
         """What has been spent of each counted limit (tool calls, LLM calls, tokens)."""
         return dict(self._used)

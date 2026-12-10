@@ -13,6 +13,7 @@ from sherlog.errors import (
     BudgetExceeded,
     CassetteDrift,
     CassetteProviderMismatch,
+    FrameworkError,
     LLMUnavailable,
     MixedProviderRun,
     PromptTooLarge,
@@ -372,6 +373,18 @@ async def test_no_healthy_provider_is_a_framework_error():
     client, _, _, _ = make(GROQ, LOCAL, server=Down())
     with pytest.raises(LLMUnavailable, match=r"no healthy LLM provider: groq: HTTP 401; local: unreachable"):
         await client.for_investigation("inv-1")
+
+
+async def test_a_resumed_investigation_pins_its_checkpoint_provider_or_none():
+    # I-4: a resume used to re-run the chain, so an attempt that died on Groq 429s carried on with another
+    # provider's model.
+    client, _, daily, _ = make(GROQ, LOCAL)
+    assert (await client.for_investigation("inv-1", resume_provider="local")).provider.name == "local"
+    await daily.record(model="small", provider="groq", prompt_tokens=200_000, completion_tokens=0)
+    with pytest.raises(LLMUnavailable, match=r"groq \(pinned by the checkpoint\): daily breaker tripped"):
+        await client.for_investigation("inv-1", resume_provider="groq")
+    with pytest.raises(FrameworkError, match="pinned to LLM provider gone, no longer configured"):
+        await client.for_investigation("inv-1", resume_provider="gone")
 
 
 async def test_eval_mode_pins_the_named_provider_without_fallback():

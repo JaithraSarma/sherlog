@@ -90,6 +90,12 @@ def _alert_line(alerts: list[dict[str, Any]]) -> str:
     return line + (f" (+{more} more alert{'s' if more > 1 else ''})" if more else "")
 
 
+def _without_model(subject: "MessageSubject") -> str | None:
+    """Why the verdict was produced without the model (`degraded:<reason>`), or None. Unescaped."""
+    stopped = subject.stopped_by or ""
+    return stopped.removeprefix("degraded:") if stopped.startswith("degraded:") else None
+
+
 def _section(text: str) -> dict[str, Any]:
     return {"type": "section", "text": {"type": "mrkdwn", "text": cap_escaped(text, SECTION_MAX)}}
 
@@ -122,6 +128,11 @@ def format_verdict(subject: MessageSubject, ui_base_url: str | None) -> list[dic
         details.append(f"*Recommendation:* {_safe(verdict['recommendation'], hosts)}")
         details.append(f"*Wrong if:* {_safe(verdict['falsifier'], hosts)}")
         blocks.append(_section("\n".join(details)))
+    degraded = _without_model(subject)
+    if degraded is not None and subject.state != "dead":
+        blocks.append(
+            _section(f"_Produced by the rules baseline without the model ({_safe(degraded, hosts)})._")
+        )
     if ui_base_url:
         # Built from operator config and a UUID, so it is the one link the message may carry.
         url = f"{ui_base_url.rstrip('/')}/i/{subject.id}"
@@ -156,7 +167,8 @@ def summary_text(subject: MessageSubject) -> str:
         head = "no verdict for"
     else:
         head = f"{str(subject.verdict['primary_category'])[:_FIELD_MAX]} for"
-    text = safe_for_slack(f"Sherlog: {head} {_alert_line(subject.alerts)[:_FIELD_MAX]}", set())
+    tail = " (without the model)" if subject.state != "dead" and _without_model(subject) is not None else ""
+    text = safe_for_slack(f"Sherlog: {head} {_alert_line(subject.alerts)[:_FIELD_MAX]}{tail}", set())
     return cap_escaped(text, TEXT_MAX)
 
 

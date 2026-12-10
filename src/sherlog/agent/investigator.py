@@ -11,7 +11,7 @@ repeats an executed one is not run again). Its reply is structured output (no to
 may add up to `MAX_NEW_FINDINGS` findings, each checked like record_finding; an invalid reply is fed back for
 one retry, then the rules baseline over the same results decides (`baseline_fallback`). FrameworkErrors
 propagate: the worker retries the attempt, and the next attempt resumes from the checkpoint saved after
-every tool call.
+every tool call, on the provider and models the checkpoint names and with the wall-clock time already spent.
 """
 
 import json
@@ -41,7 +41,7 @@ from sherlog.agent.prompts import (
 from sherlog.baseline import diagnose
 from sherlog.clock import Clock, utc_now
 from sherlog.context.redact import redact
-from sherlog.errors import BudgetExceeded, FrameworkError
+from sherlog.errors import BudgetExceeded, FrameworkError, MixedProviderRun
 from sherlog.integrations.alertmanager import Alert, alert_digest, workload_of
 from sherlog.llm.budget import BudgetKind, InvestigationBudget
 from sherlog.llm.client import LLMSession, estimate_tokens
@@ -54,7 +54,7 @@ from sherlog.verdict import EVIDENCE_REF, FindingsLedger, Verdict
 
 log = logging.getLogger(__name__)
 
-CHECKPOINT_VERSION = 4
+CHECKPOINT_VERSION = 5
 CheckpointSink = Callable[[dict[str, Any]], Awaitable[bool]]
 # Notes shown back to the model per turn: bounded in number and in total size so a reply full of bad calls
 # cannot crowd the evidence out of the next prompt. One note fits a provider refusal that lists the enum.
@@ -110,6 +110,28 @@ def _json_object(arguments: str | dict[str, Any]) -> dict[str, Any] | None:
     except json.JSONDecodeError:
         return None
     return value if isinstance(value, dict) else None
+
+
+def resumable(checkpoint: dict[str, Any] | None) -> dict[str, Any] | None:
+    """`checkpoint` if this version of the investigator can resume it, else None. A checkpoint written by
+    another version (a deploy landed mid-investigation) is discarded and the investigation starts afresh:
+    refusing it would fail every remaining attempt the same way."""
+    if checkpoint is None:
+        return None
+    if checkpoint.get("version") != CHECKPOINT_VERSION:
+        log.warning(
+            "discarding a version %r checkpoint (this is version %d); starting afresh",
+            checkpoint.get("version"),
+            CHECKPOINT_VERSION,
+        )
+        return None
+    return checkpoint
+
+
+def checkpoint_results(checkpoint: dict[str, Any] | None) -> list[ToolResult]:
+    """The tool results a resumable checkpoint holds (redacted, as the gateway returned them), else none."""
+    state = resumable(checkpoint)
+    return [] if state is None else [ToolResult.model_validate(r) for r in state["results"]]
 
 
 def _problems(error: ValidationError) -> list[str]:
@@ -170,6 +192,7 @@ class Investigator:
     async def run(self, alert: Alert, checkpoint: dict[str, Any] | None = None) -> InvestigationResult:
         """Investigate `alert`, or carry on from a previous attempt's `checkpoint`."""
         self.alert = alert
+        checkpoint = resumable(checkpoint)
         if checkpoint is not None:
             self._restore(checkpoint)
         else:
@@ -536,13 +559,27 @@ class Investigator:
             "budget": self.budget.used(),
             "cached_tokens": self._cached_before + self.session.cached_tokens,
             "next_step": self.gateway.next_step,
+            # A resumed attempt pins these again (constraint 9) and continues the wall-clock cap.
+            "provider": self.session.provider.name,
+            "models": {
+                "reasoning": self.session.model_for("reasoning"),
+                "triage": self.session.model_for("triage"),
+            },
+            "elapsed_s": self.budget.elapsed(),
         }
         if not await self.checkpoint_sink(state):
             raise FrameworkError("checkpoint refused: the job's lease is gone")
 
     def _restore(self, state: dict[str, Any]) -> None:
-        if state.get("version") != CHECKPOINT_VERSION:
-            raise ValueError(f"unsupported checkpoint version {state.get('version')!r}")
+        pinned = (
+            self.session.provider.name,
+            self.session.model_for("reasoning"),
+            self.session.model_for("triage"),
+        )
+        saved = (state["provider"], state["models"]["reasoning"], state["models"]["triage"])
+        if pinned != saved:
+            # The worker resumes on the checkpoint's provider; a changed model there would still mix models.
+            raise MixedProviderRun(f"checkpoint pinned {' '.join(saved)}, this attempt {' '.join(pinned)}")
         self.results = [ToolResult.model_validate(r) for r in state["results"]]
         last = max((r.step for r in self.results), default=0)
         if self.gateway.next_step <= max(last, state["next_step"] - 1):
@@ -561,6 +598,7 @@ class Investigator:
         for kind, amount in state["budget"].items():
             self.budget.spend(kind, amount)
         self._cached_before = state["cached_tokens"]
+        self.budget.resume_elapsed(state["elapsed_s"])
         for result in self.results:
             self._index(result)
             key = self._call_key(result.tool, result.args)
