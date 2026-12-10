@@ -1,0 +1,99 @@
+# Adding the `eval:rerecord` label to a PR re-records every LLM cassette against Groq, replays them into
+# evals/results/sherlog/, and pushes both to the PR branch for review.
+#
+# `pull_request`, never `pull_request_target`, and only for branches of this repository that a person opened
+# (not dependabot: labelling a dependency bump must not run the bumped code with the Groq key). The two
+# credentials never meet: `record` runs the PR's code with the Groq key and no write token; `push` holds the
+# write token, runs no PR code, and commits only the cassette and result paths it was handed.
+name: rerecord
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  record:
+    if: >-
+      github.event.label.name == 'eval:rerecord'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login != 'dependabot[bot]'
+      && github.actor != 'dependabot[bot]'
+    # Job-level, so only runs that pass the label check join the group: adding any other label to the PR
+    # starts a run whose jobs are skipped and cannot displace a pending re-record.
+    concurrency:
+      group: rerecord-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      UV_FROZEN: "1"
+    steps:
+      - name: require the Groq key
+        env:
+          SHERLOG_GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: |
+          if [ -z "$SHERLOG_GROQ_API_KEY" ]; then echo "::error::GROQ_API_KEY secret is not set"; exit 1; fi
+      # The exact commit that was labelled, not whatever the branch points at by the time this runs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # The key exists only in this step (and the check above): the replay below calls no model.
+      - env:
+          SHERLOG_GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: >-
+          uv run sherlog-eval run --arm sherlog --scenarios all --runs 1 --record --provider groq
+          --out "$RUNNER_TEMP/recorded"
+      # The committed results are always a replay of the committed cassettes, so CI's gate reproduces them.
+      - run: uv run sherlog-eval run --arm sherlog --scenarios all --runs 1 --out evals/results/sherlog
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rerecorded
+          path: |
+            evals/cassettes
+            evals/results/sherlog
+          retention-days: 3
+
+  push:
+    needs: record
+    runs-on: ubuntu-24.04
+    permissions:
+      # Pushing the new cassettes and results to the PR branch.
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      # Replaces exactly the two paths; nothing else from the record job can reach the commit.
+      - run: rm -rf evals/cassettes evals/results/sherlog
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rerecorded
+          path: evals
+      # The artifact was produced next to PR code: a symlink in it could make `git add` commit content from
+      # outside the two paths, so anything but directories and regular files fails the job.
+      - name: reject symlinks and special files
+        run: |
+          odd="$(find evals/cassettes evals/results/sherlog ! -type f ! -type d)"
+          if [ -n "$odd" ]; then printf '::error::not a regular file:\n%s\n' "$odd"; exit 1; fi
+      - name: push to the PR branch
+        env:
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git add -A -- evals/cassettes evals/results/sherlog
+          if git diff --cached --quiet; then echo "nothing changed"; exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --no-verify -m "chore: re-record LLM cassettes (eval:rerecord)"
+          # The token reaches git through the environment, not argv or .git/config. A non-fast-forward
+          # refusal means the branch moved after labelling: re-label to record the new head.
+          # Pushes made with GITHUB_TOKEN do not start new workflow runs: re-run CI on the PR after reviewing.
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" \
+            git push "https://github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${BRANCH}"

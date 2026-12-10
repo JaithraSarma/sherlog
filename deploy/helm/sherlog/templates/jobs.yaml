@@ -1,0 +1,85 @@
+# Migrations run before the api and worker start on every install and upgrade. As a hook it runs before the
+# chart's own resources exist, so it uses the namespace's `default` ServiceAccount (with no token) and inline
+# env rather than anything the chart creates.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-migrate
+  labels:
+    {{- include "sherlog.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migrate
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        {{- include "sherlog.selector" . | nindent 8 }}
+        app.kubernetes.io/component: migrate
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "sherlog.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: migrate
+          image: {{ include "sherlog.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [migrate]
+          env:
+            {{- include "sherlog.env" (dict "ctx" . "component" "jobs") | trim | nindent 12 }}
+          resources:
+            {{- toYaml .Values.migrate.resources | nindent 12 }}
+          securityContext:
+            {{- include "sherlog.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            {{- include "sherlog.volumeMounts" . | nindent 12 }}
+      volumes:
+        {{- include "sherlog.volumes" (dict "ctx" . "component" "jobs") | nindent 8 }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ .Release.Name }}-maintain
+  labels:
+    {{- include "sherlog.labels" . | nindent 4 }}
+    app.kubernetes.io/component: maintain
+spec:
+  schedule: {{ .Values.maintain.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            {{- include "sherlog.selector" . | nindent 12 }}
+            app.kubernetes.io/component: maintain
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ .Release.Name }}
+          automountServiceAccountToken: false
+          securityContext:
+            {{- include "sherlog.podSecurityContext" . | nindent 12 }}
+          containers:
+            - name: maintain
+              image: {{ include "sherlog.image" . }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              args: [maintain]
+              env:
+                {{- include "sherlog.env" (dict "ctx" . "component" "jobs") | trim | nindent 16 }}
+              resources:
+                {{- toYaml .Values.maintain.resources | nindent 16 }}
+              securityContext:
+                {{- include "sherlog.containerSecurityContext" . | nindent 16 }}
+              volumeMounts:
+                {{- include "sherlog.volumeMounts" . | nindent 16 }}
+          volumes:
+            {{- include "sherlog.volumes" (dict "ctx" . "component" "jobs") | nindent 12 }}

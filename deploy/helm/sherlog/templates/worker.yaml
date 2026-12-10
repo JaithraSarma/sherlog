@@ -1,0 +1,71 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-worker
+  labels:
+    {{- include "sherlog.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  replicas: {{ .Values.worker.replicas }}
+  # Recreate: two workers never overlap on the shared per-model quota, even during a rollout.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "sherlog.selector" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+  template:
+    metadata:
+      labels:
+        {{- include "sherlog.selector" . | nindent 8 }}
+        app.kubernetes.io/component: worker
+    spec:
+      serviceAccountName: {{ .Release.Name }}
+      # No automounted, non-expiring-by-default token: the projected one below lives an hour and is rotated by
+      # the kubelet. It is mounted at the in-cluster config path the kubernetes client reads.
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "sherlog.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: worker
+          image: {{ include "sherlog.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [worker]
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.worker.metricsPort }}
+          env:
+            {{- include "sherlog.env" (dict "ctx" . "component" "worker") | trim | nindent 12 }}
+            - name: SHERLOG_WORKER_METRICS_PORT
+              value: {{ .Values.worker.metricsPort | quote }}
+          livenessProbe:
+            tcpSocket: {port: metrics}
+            periodSeconds: 30
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}
+          securityContext:
+            {{- include "sherlog.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            {{- include "sherlog.volumeMounts" . | nindent 12 }}
+            - name: kube-api-access
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+      volumes:
+        {{- include "sherlog.volumes" (dict "ctx" . "component" "worker") | nindent 8 }}
+        - name: kube-api-access
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace

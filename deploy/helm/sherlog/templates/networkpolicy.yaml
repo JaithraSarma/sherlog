@@ -1,0 +1,113 @@
+{{- $np := .Values.networkPolicy -}}
+# Default deny, both directions, for every pod in the namespace; the policies below open only what each
+# component needs. NetworkPolicy has no FQDN rules, so "the LLM provider / Slack / GitHub / Cloudflare" can only
+# be expressed as "443 to anything outside the cluster". Narrowing that to hostnames needs an FQDN-aware CNI
+# (Cilium) or an egress proxy, which k3s's default flannel + kube-router does not provide.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-default-deny
+  labels:
+    {{- include "sherlog.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# Every Sherlog pod: DNS, Postgres (external, e.g. Supabase) and HTTPS off-cluster (LLM providers, Slack,
+# GitHub, Cloudflare).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-egress-common
+  labels:
+    {{- include "sherlog.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "sherlog.selector" . | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              {{- toYaml $np.clusterCIDRs | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 443}
+        {{- range $np.postgresPorts }}
+        - {protocol: TCP, port: {{ . }}}
+        {{- end }}
+---
+# The worker alone reads the cluster: Prometheus, Loki and the kube-apiserver.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-worker
+  labels:
+    {{- include "sherlog.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "sherlog.selector" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.monitoringNamespace }}
+      ports:
+        {{- range $np.monitoringPorts }}
+        - {protocol: TCP, port: {{ . }}}
+        {{- end }}
+    - to:
+        {{- range $np.apiServerCIDRs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        {{- range $np.apiServerPorts }}
+        - {protocol: TCP, port: {{ . }}}
+        {{- end }}
+  ingress:
+    - from:
+        {{- range $np.metricsNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: {{ .Values.worker.metricsPort }}}
+---
+# The api: webhooks from Alertmanager, traffic from the ingress controller, and /metrics scrapes.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-api
+  labels:
+    {{- include "sherlog.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "sherlog.selector" . | nindent 6 }}
+      app.kubernetes.io/component: api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- range (concat $np.apiIngressNamespaces $np.metricsNamespaces | uniq) }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: {{ .Values.api.port }}}

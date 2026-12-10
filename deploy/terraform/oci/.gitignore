@@ -1,0 +1,7 @@
+# State holds resource attributes (IPs, OCIDs) and tfvars hold the operator's; neither is published.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+crash.log

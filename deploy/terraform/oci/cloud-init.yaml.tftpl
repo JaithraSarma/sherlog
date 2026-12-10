@@ -1,0 +1,14 @@
+#cloud-config
+# Checks out the pinned Sherlog ref and runs the k3s bootstrap. Secrets are not passed here: instance
+# metadata is readable by anything on the VM and stored by OCI; the operator adds them with kubectl later.
+package_update: true
+packages: [git, curl]
+runcmd:
+  # Oracle's Ubuntu images ship iptables rules that reject all inbound traffic but SSH, which breaks the
+  # Ingress and pod networking; the VCN security list (main.tf) is the perimeter instead.
+  - sed -i '/-j REJECT --reject-with icmp-host-prohibited/d' /etc/iptables/rules.v4
+  - iptables-restore < /etc/iptables/rules.v4
+  - git init -q /opt/sherlog
+  - git -C /opt/sherlog fetch -q --depth 1 '${repo_url}' '${repo_ref}'
+  - git -C /opt/sherlog checkout -q FETCH_HEAD
+  - /opt/sherlog/deploy/k3s-bootstrap/bootstrap.sh

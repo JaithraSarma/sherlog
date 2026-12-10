@@ -1,0 +1,13 @@
+{{- if .Values.namespace.create }}
+# Pod Security Standards `restricted`, enforced: every pod here must run non-root, drop all capabilities,
+# use the RuntimeDefault seccomp profile and forbid privilege escalation.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Release.Namespace }}
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+{{- end }}

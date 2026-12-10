@@ -1,0 +1,27 @@
+# Weekly, grouped, so updates arrive as a few reviewable PRs rather than a stream. Actions and the Dockerfile's
+# base images are pinned by SHA/digest; dependabot bumps the pin and its version comment together.
+#
+# Pins dependabot cannot see, so they are bumped by hand (check them when updating anything nearby):
+# - image digests inside workflow `run:` lines and service containers: trivy (image.yml), gitleaks and the
+#   pgvector service (ci.yml), postgres:18 (backup.yml); pip-audit's version (ci.yml)
+# - deploy/k3s-bootstrap/bootstrap.sh: K3S_VERSION with its install.sh sha256, and the kube-prometheus-stack,
+#   loki and alloy chart versions (shared with scripts/dev-up.sh)
+# The web viewer's npm entry arrives with web/ itself.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule: {interval: weekly}
+    groups:
+      python: {patterns: ["*"]}
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}
+    groups:
+      actions: {patterns: ["*"]}
+  - package-ecosystem: docker
+    directory: /
+    schedule: {interval: weekly}
+  - package-ecosystem: terraform
+    directory: /deploy/terraform/oci
+    schedule: {interval: weekly}

@@ -1,0 +1,12 @@
+# Allowlist: the build context is only what the Dockerfile copies, so .env, SHERLOG*.md, .superpowers/,
+# tests, cassettes, results and anything added later stay out of the image (and out of the build cache).
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!src/
+!evals/runner/
+!evals/scenarios/
+**/__pycache__
+**/*.py[cod]

@@ -1,0 +1,114 @@
+# Sherlog on one small cluster (sized for the 2-OCPU / 12 GB Always Free VM that also runs Prometheus, Loki and
+# a demo app). Every setting reaches the pods from here: plain settings as env vars (`config`), secrets as
+# files (`secret`). The chart never holds a secret value.
+
+image:
+  # Required: ghcr.io/<owner>/sherlog, lowercase (the render fails without it).
+  repository: ""
+  # Defaults to the chart's appVersion. Set `digest` (sha256:...) to pin exactly what cosign signed.
+  tag: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+
+# Rendered only when true. Helm's own --create-namespace cannot add the Pod Security labels, and a chart-owned
+# namespace would not exist yet when the pre-install migrate hook runs, so deploy/k3s-bootstrap applies this
+# template on its own before `helm install`:
+#   helm template sherlog deploy/helm/sherlog -n sherlog --set namespace.create=true \
+#     --show-only templates/namespace.yaml | kubectl apply -f -
+namespace:
+  create: false
+
+# Plain (non-secret) settings, rendered as env vars on every pod. Names are the SHERLOG_* variables in
+# .env.example; values are strings (JSON for lists and objects). Unset = the built-in default in config.py.
+# Secret-looking names are refused at render time: those go in `secret.files`.
+config:
+  SHERLOG_PROMETHEUS_URL: "http://kps-kube-prometheus-stack-prometheus.monitoring.svc:9090"
+  SHERLOG_LOKI_URL: "http://loki.monitoring.svc:3100"
+  SHERLOG_SLACK_CHANNEL: ""
+  SHERLOG_UI_BASE_URL: ""
+  SHERLOG_GITHUB_REPOS: ""
+  SHERLOG_GITHUB_DEPLOY_WORKFLOWS: ""
+
+# LLM providers in the shape of SHERLOG_LLM_PROVIDERS (ProviderConfig in config.py), tried in order at
+# investigation start. Keys come from `api_key_file`; list the key in `secret.files.worker`. No Ollama here:
+# a local model does not fit beside the monitoring stack on the VM.
+llmProviders:
+  - name: groq
+    base_url: https://api.groq.com/openai/v1
+    api_key_file: /var/run/secrets/sherlog/groq_api_key
+    reasoning_model: openai/gpt-oss-120b
+    triage_model: openai/gpt-oss-20b
+    supports_reasoning_effort: true
+
+secret:
+  # A Secret the operator creates (kubectl create secret generic sherlog --from-file=...); never in values.
+  name: sherlog
+  # Keys of that Secret mounted per component as files under /var/run/secrets/sherlog/, each only where the
+  # code reads it (a key listed for the wrong component fails the render; see sherlog.secretFiles). A key named
+  # after a setting also sets SHERLOG_<KEY>_FILE; `*_api_key` keys are read through
+  # `llmProviders[].api_key_file`. A listed key missing from the Secret stops the pod from starting.
+  files:
+    # Optional additions: slack_signing_secret, user_hash_salt (Slack interactions).
+    api: [database_url, alertmanager_token, api_read_token]
+    # Optional additions: slack_bot_token, github_token, cf_api_token, other providers' <name>_api_key.
+    worker: [database_url, groq_api_key]
+    # migrate and maintain only open the database.
+    jobs: [database_url]
+
+api:
+  replicas: 1
+  port: 8080
+  resources:
+    requests: {cpu: 50m, memory: 192Mi}
+    # No CPU limits anywhere: on two shared cores, CFS throttling hurts latency more than a noisy neighbour.
+    limits: {memory: 512Mi}
+
+worker:
+  # Keep at 1: every worker shares the same per-model TPM, so more only queue on the limiter.
+  replicas: 1
+  metricsPort: 9464
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    # Drain3 mines up to 5,000 log lines per window in memory.
+    limits: {memory: 768Mi}
+
+migrate:
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 256Mi}
+
+maintain:
+  # Daily retention sweep, off the hour to stay clear of other cron traffic.
+  schedule: "17 3 * * *"
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 256Mi}
+
+# A PodMonitor for the api's and the worker's /metrics. On by default: deploy/k3s-bootstrap installs
+# kube-prometheus-stack, whose Prometheus selects every PodMonitor. Turn off where that CRD does not exist.
+podMonitor:
+  enabled: true
+  interval: 30s
+
+ingress:
+  enabled: false
+  className: traefik
+  host: sherlog.example.com
+  # Name of a TLS Secret for host (e.g. from cert-manager); empty serves plain HTTP.
+  tlsSecretName: ""
+
+networkPolicy:
+  # Namespaces allowed to reach the api (Alertmanager, the ingress controller) and to scrape /metrics.
+  apiIngressNamespaces: [monitoring, kube-system]
+  metricsNamespaces: [monitoring]
+  # Namespace of Prometheus and Loki, and the ports the worker reaches them on.
+  monitoringNamespace: monitoring
+  monitoringPorts: [9090, 3100]
+  # Where the kube-apiserver answers. On k3s that is the node's own address on 6443, so this is the VPC subnet
+  # of deploy/terraform/oci.
+  apiServerCIDRs: [10.0.0.0/16]
+  apiServerPorts: [6443, 443]
+  # In-cluster ranges (k3s defaults: pods, services) excluded from the "anything external" egress rules.
+  clusterCIDRs: [10.42.0.0/16, 10.43.0.0/16]
+  # Postgres is external (Supabase): direct 5432 and the pooler on 6543.
+  postgresPorts: [5432, 6543]

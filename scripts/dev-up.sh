@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Brings up the local cluster live benchmark recordings run against (evals/live/record.py):
 # kind (1 control plane, 2 workers), slim kube-prometheus-stack, Loki single binary + Alloy, Online Boutique
-# v0.10.2 in namespace boutique, Chaos Mesh, and the Sherlog chart when deploy/helm/sherlog exists.
+# v0.10.2 in namespace boutique, Chaos Mesh, and the Sherlog chart when SHERLOG_IMAGE is set.
 #
 #   scripts/dev-up.sh            create or reuse the cluster and install everything
 #   scripts/dev-up.sh --down     delete the cluster
@@ -78,11 +78,22 @@ kubectl create namespace boutique --dry-run=client -o yaml | kubectl apply -f - 
 kubectl apply --namespace boutique -f "${BOUTIQUE_MANIFESTS}" >/dev/null
 kubectl wait --namespace boutique --for=condition=Available deployment --all --timeout=10m
 
-if [[ -d "${ROOT}/deploy/helm/sherlog" ]]; then
-  log "Sherlog chart"
-  helm upgrade --install sherlog "${ROOT}/deploy/helm/sherlog" --namespace sherlog --create-namespace --wait
+# The chart needs an image the cluster can pull and the `sherlog` Secret (database_url, alertmanager_token,
+# api_read_token, groq_api_key), so it is installed only when asked:
+#   docker build -t sherlog:dev . && kind load docker-image sherlog:dev --name sherlog
+#   SHERLOG_IMAGE=sherlog:dev scripts/dev-up.sh
+if [[ -n "${SHERLOG_IMAGE:-}" ]]; then
+  log "Sherlog chart (${SHERLOG_IMAGE})"
+  helm template sherlog "${ROOT}/deploy/helm/sherlog" --namespace sherlog --set namespace.create=true \
+    --show-only templates/namespace.yaml | kubectl apply -f - >/dev/null
+  kubectl -n sherlog get secret sherlog >/dev/null || { echo "dev-up: create secret sherlog in namespace sherlog first" >&2; exit 1; }
+  # kind's ranges: pods 10.244/16, services 10.96/12, and the API server on the docker network.
+  helm upgrade --install sherlog "${ROOT}/deploy/helm/sherlog" --namespace sherlog --wait \
+    --set image.repository="${SHERLOG_IMAGE%:*}" --set image.tag="${SHERLOG_IMAGE##*:}" \
+    --set 'networkPolicy.clusterCIDRs={10.244.0.0/16,10.96.0.0/12}' \
+    --set 'networkPolicy.apiServerCIDRs={172.16.0.0/12}'
 else
-  log "deploy/helm/sherlog not present yet: Sherlog itself is not installed (record.py runs it in-process)"
+  log "SHERLOG_IMAGE unset: Sherlog itself is not installed (record.py runs it in-process)"
 fi
 
 cat <<EOF

@@ -1,0 +1,80 @@
+# kube-prometheus-stack on the 2-OCPU / 12 GB VM, beside Loki, a demo app and Sherlog. Prometheus head memory
+# is ~3 kB per series; 50-150k series on this cluster is 150-450 MB, so a 1.5 GiB limit leaves headroom for
+# queries and compaction. No Grafana: it is the biggest optional consumer and Sherlog does not need it.
+grafana:
+  enabled: false
+# k3s runs etcd, the scheduler, the controller-manager and kube-proxy inside its one binary; there are no
+# separate endpoints to scrape.
+kubeEtcd:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeProxy:
+  enabled: false
+
+prometheus:
+  prometheusSpec:
+    scrapeInterval: 30s
+    evaluationInterval: 30s
+    retention: 7d
+    retentionSize: 4GB
+    resources:
+      requests: {cpu: 200m, memory: 768Mi}
+      limits: {memory: 1536Mi}
+    # Scrape every ServiceMonitor/PodMonitor, not only the chart's own.
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+
+kubelet:
+  serviceMonitor:
+    # cAdvisor's per-container filesystem, network, task and spec series are most of a small cluster's
+    # cardinality and nothing in the prom_query catalogue reads them. Kept: CPU usage and CFS throttling,
+    # working-set memory (and the usage/RSS it is derived from).
+    cAdvisorMetricRelabelings:
+      - sourceLabels: [__name__]
+        action: drop
+        regex: container_(fs_.*|network_.*|tasks_state|blkio_.*|spec_.*|file_descriptors|sockets|threads.*|processes|ulimits_soft|last_seen|start_time_seconds|memory_failures_total|memory_failcnt|memory_mapped_file|memory_swap|memory_cache|memory_kernel_usage|memory_max_usage_bytes|cpu_load_.*|cpu_system_seconds_total|cpu_user_seconds_total|oom_events_total)
+
+alertmanager:
+  alertmanagerSpec:
+    resources:
+      requests: {cpu: 20m, memory: 64Mi}
+      limits: {memory: 128Mi}
+    # Mounted at /etc/alertmanager/secrets/sherlog-alertmanager/; created by bootstrap.sh.
+    secrets: [sherlog-alertmanager]
+  config:
+    route:
+      receiver: sherlog
+      # One webhook per workload and alert: Sherlog coalesces further on its side.
+      group_by: [alertname, namespace]
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+      routes:
+        - receiver: "null"
+          matchers: ['alertname=~"Watchdog|InfoInhibitor"']
+    receivers:
+      - name: "null"
+      - name: sherlog
+        webhook_configs:
+          - url: http://sherlog-api.sherlog.svc/v1/alertmanager
+            send_resolved: false
+            http_config:
+              authorization:
+                type: Bearer
+                credentials_file: /etc/alertmanager/secrets/sherlog-alertmanager/token
+
+prometheusOperator:
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+kube-state-metrics:
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {memory: 256Mi}
+prometheus-node-exporter:
+  resources:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {memory: 64Mi}
