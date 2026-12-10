@@ -190,6 +190,9 @@ class Settings(BaseSettings):
     api_read_token: SecretStr | None = None
     api_read_token_file: Path | None = None
     cors_origins: list[str] = []
+    # Addresses (or CIDRs) whose X-Forwarded-For the API believes: the ingress controller's pods. Loopback
+    # only by default, so without a proxy in front no client can choose the address it is rate limited as.
+    forwarded_allow_ips: str = "127.0.0.1,::1"
 
     # Every Kubernetes API call is bounded: a hung apiserver must fail the call, not stall the investigation.
     k8s_connect_timeout_s: float = Field(default=5, gt=0)

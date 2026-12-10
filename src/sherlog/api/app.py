@@ -2,6 +2,12 @@
 
 Every error body is a fixed generic string: no validation details (they echo input), no stack traces. The API
 makes no Slack calls; the worker drains the outbox.
+
+Rate limits: a request that proves a credential (a bearer token, a valid Slack signature) counts against that
+credential's own bucket and the global one; only requests that do not (probes, metrics, failed auth) count
+against their client address. Behind an ingress every client shares the controller's address, so this keeps
+anonymous traffic from locking out Alertmanager, Slack buttons and the viewer (`forwarded_allow_ips` lets the
+address be the real client's where the proxy is trusted).
 """
 
 import hashlib
@@ -26,7 +32,6 @@ from limits import parse as parse_limit
 from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 from pydantic import SecretStr, ValidationError
 from slowapi import Limiter
-from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -56,9 +61,10 @@ from sherlog.store.queue import EnqueueOutcome, Queue
 log = logging.getLogger(__name__)
 
 MAX_BODY_BYTES = 1 << 20
-# Alertmanager sends one request per alert group per group_interval, so a single sender stays far below this.
+# Per Alertmanager token: one request per alert group per group_interval stays far below this.
 WEBHOOK_LIMIT = "60/minute"
-# Per client IP on every other route; probes every few seconds from one kubelet stay well inside it.
+# Per credential (the read token, Slack's signing secret) on the other authenticated routes, and per client
+# address for everything unauthenticated; probes every few seconds from one kubelet stay well inside it.
 CLIENT_LIMIT = "120/minute"
 # Counts only authenticated requests, so unauthenticated traffic (from any number of IPs) cannot use up the
 # budget Alertmanager and the UI depend on; it bounds what a leaked token can push into the database.
@@ -88,17 +94,6 @@ _ERRORS = {
 def _error(status: int, message: str | None = None, headers: dict[str, str] | None = None) -> JSONResponse:
     body = {"error": message or _ERRORS.get(status, "error")}
     return JSONResponse(body, status_code=status, headers={**SECURITY_HEADERS, **(headers or {})})
-
-
-def _require(secret: SecretStr | None) -> str:
-    if secret is None:
-        raise HTTPException(503, "not configured")
-    return secret.get_secret_value()
-
-
-def _require_bearer(request: Request, secret: SecretStr | None) -> None:
-    if not verify_bearer(request.headers.get("authorization"), _require(secret)):
-        raise HTTPException(401, "unauthorized", headers={"WWW-Authenticate": "Bearer"})
 
 
 async def _read_capped(request: Request) -> bytes:
@@ -152,13 +147,34 @@ def create_app(
     app.state.pool = pool
     limiter = _limiter()
     app.state.limiter = limiter
-    per_client = limiter.limit(client_limit)
+    client_item = parse_limit(client_limit)
+    webhook_item = parse_limit(webhook_limit)
     global_item = parse_limit(global_limit)
 
-    def authenticated() -> None:
-        """Count one authenticated request against the global limit."""
+    def anonymous(request: Request) -> None:
+        """Count one request that proved no credential against its client address."""
+        if not limiter.limiter.hit(client_item, "anonymous", get_remote_address(request)):
+            raise HTTPException(429, "rate limited")
+
+    def authenticated(credential: str, limit: Any = client_item) -> None:
+        """Count one authenticated request against its credential's bucket and the global limit."""
+        if not limiter.limiter.hit(limit, "credential", credential):
+            raise HTTPException(429, "rate limited")
         if not limiter.limiter.hit(global_item, "sherlog-global"):
             raise HTTPException(429, "rate limited")
+
+    def configured(request: Request, secret: SecretStr | None) -> str:
+        """The secret's value; an unset one is 503 (never "open"), counted like any unauthenticated call."""
+        if secret is None:
+            anonymous(request)
+            raise HTTPException(503, "not configured")
+        return secret.get_secret_value()
+
+    def require_bearer(request: Request, secret: SecretStr | None, credential: str, limit: Any) -> None:
+        if not verify_bearer(request.headers.get("authorization"), configured(request, secret)):
+            anonymous(request)
+            raise HTTPException(401, "unauthorized", headers={"WWW-Authenticate": "Bearer"})
+        authenticated(credential, limit)
 
     if settings.cors_origins:
         app.add_middleware(
@@ -184,21 +200,15 @@ def create_app(
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         return _error(422)
 
-    @app.exception_handler(RateLimitExceeded)
-    async def rate_limited(request: Request, exc: RateLimitExceeded) -> JSONResponse:
-        return _error(429)
-
     @app.exception_handler(Exception)
     async def internal_error(request: Request, exc: Exception) -> JSONResponse:
         # The server logs the traceback (through the redacting handler); the client learns nothing.
         return _error(500, "internal error")
 
     @app.post("/v1/alertmanager", status_code=202)
-    @limiter.limit(webhook_limit)
     async def alertmanager(request: Request) -> WebhookResponse:
         """Enqueue (or coalesce) one investigation per firing alert."""
-        _require_bearer(request, settings.alertmanager_token)
-        authenticated()
+        require_bearer(request, settings.alertmanager_token, "alertmanager", webhook_item)
         try:
             payload = AlertmanagerWebhook.model_validate_json(await _read_capped(request))
         except ValidationError:
@@ -224,11 +234,10 @@ def create_app(
         return WebhookResponse(investigations=results)
 
     @app.post("/v1/slack/interactions")
-    @per_client
     async def slack_interactions(request: Request) -> Response:
         """Record a Correct/Wrong vote from the verdict message's feedback buttons."""
-        secret = _require(settings.slack_signing_secret)
-        salt = _require(settings.user_hash_salt)
+        secret = configured(request, settings.slack_signing_secret)
+        salt = configured(request, settings.user_hash_salt)
         body = await _read_capped(request)
         signed = verify_slack_signature(
             body,
@@ -238,8 +247,9 @@ def create_app(
             now=clock(),
         )
         if not signed:
+            anonymous(request)
             raise HTTPException(401, "unauthorized")
-        authenticated()
+        authenticated("slack")
         try:
             [raw] = parse_qs(body.decode("utf-8", errors="replace"))["payload"]
             interaction = SlackInteraction.model_validate(json.loads(raw))
@@ -261,19 +271,15 @@ def create_app(
         return Response(status_code=200)
 
     @app.get("/v1/investigations")
-    @per_client
     async def investigations(request: Request, limit: int = Query(20, ge=1, le=100)) -> InvestigationList:
         """The newest investigations."""
-        _require_bearer(request, settings.api_read_token)
-        authenticated()
+        require_bearer(request, settings.api_read_token, "read", client_item)
         return InvestigationList(investigations=await list_investigations(request.app.state.pool, limit))
 
     @app.get("/v1/investigations/{investigation_id}")
-    @per_client
     async def investigation(request: Request, investigation_id: uuid.UUID) -> InvestigationDetail:
         """One investigation with its alerts, verdict, ledger and every recorded tool call."""
-        _require_bearer(request, settings.api_read_token)
-        authenticated()
+        require_bearer(request, settings.api_read_token, "read", client_item)
         found = await get_investigation(request.app.state.pool, investigation_id)
         if found is None:
             raise HTTPException(404, "not found")
@@ -281,13 +287,13 @@ def create_app(
         return InvestigationDetail(**found.model_dump(), tool_steps=steps)
 
     @app.get("/healthz")
-    @per_client
     async def healthz(request: Request) -> dict[str, str]:
+        anonymous(request)
         return {"status": "ok"}
 
     @app.get("/readyz")
-    @per_client
     async def readyz(request: Request) -> Any:
+        anonymous(request)
         try:
             await ping(request.app.state.pool, wait_s=_READY_TIMEOUT_S)
         except DatabaseUnavailable:
@@ -296,8 +302,8 @@ def create_app(
         return {"status": "ok"}
 
     @app.get("/metrics")
-    @per_client
     async def metrics(request: Request) -> Response:
+        anonymous(request)
         return Response(generate_latest(REGISTRY), media_type=CONTENT_TYPE_LATEST)
 
     return app
@@ -315,4 +321,8 @@ def main(settings: Settings, host: str, port: int) -> None:
         log_config=None,
         loop="sherlog.store.db:event_loop",
         server_header=False,
+        # X-Forwarded-For is believed only from these addresses (the ingress controller's pods), so the
+        # unauthenticated per-client limit sees real clients there and a spoofed header nowhere else.
+        proxy_headers=True,
+        forwarded_allow_ips=settings.forwarded_allow_ips,
     )

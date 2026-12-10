@@ -504,3 +504,53 @@ async def test_no_interactive_docs_are_served(pg_pool):
     async with client(create_app(settings(), pool=pg_pool)) as c:
         for path in ("/docs", "/redoc", "/openapi.json"):
             assert (await c.get(path)).status_code == 404
+
+
+# --- per-credential limits (F2) ---
+
+
+async def test_an_anonymous_flood_does_not_lock_out_authenticated_clients(pg_pool):
+    # Behind the ingress every client has the controller's address, so the per-client bucket used to be one
+    # bucket that unauthenticated requests could drain before auth ran.
+    app = create_app(settings(), pool=pg_pool, client_limit="120/minute")
+    inv = await new_investigation(pg_pool)
+    async with client(app) as c:
+        anonymous = [(await c.get("/v1/investigations")).status_code for _ in range(121)]
+        assert anonymous[:120] == [401] * 120 and anonymous[120] == 429
+        assert (await c.get("/v1/investigations", headers=READ_AUTH)).status_code == 200
+        body, headers = slack_request(block_action(FEEDBACK_CORRECT, str(inv)))
+        assert (await c.post("/v1/slack/interactions", content=body, headers=headers)).status_code == 200
+        webhook_response = await c.post("/v1/alertmanager", json=webhook(am_alert()), headers=AM_AUTH)
+        assert webhook_response.status_code == 202
+        # Anonymous callers stay limited, whichever route they try.
+        assert (await c.get("/healthz")).status_code == 429
+        assert (await c.post("/v1/alertmanager", json=webhook(am_alert()))).status_code == 429
+
+
+async def test_each_credential_has_its_own_bucket(pg_pool):
+    app = create_app(settings(), pool=pg_pool, client_limit="2/minute")
+    inv = await new_investigation(pg_pool)
+    async with client(app) as c:
+        reads = [(await c.get("/v1/investigations", headers=READ_AUTH)).status_code for _ in range(3)]
+        body, headers = slack_request(block_action(FEEDBACK_CORRECT, str(inv)))
+        vote = await c.post("/v1/slack/interactions", content=body, headers=headers)
+    assert reads == [200, 200, 429] and vote.status_code == 200
+
+
+async def test_an_unconfigured_route_is_counted_as_anonymous(pg_pool):
+    app = create_app(settings(alertmanager_token=None), pool=pg_pool, client_limit="2/minute")
+    async with client(app) as c:
+        codes = [(await c.post("/v1/alertmanager", json=webhook(am_alert()))).status_code for _ in range(3)]
+    assert codes == [503, 503, 429]
+
+
+def test_uvicorn_believes_forwarded_addresses_only_from_the_configured_proxies(monkeypatch):
+    from sherlog.api import app as api_app
+
+    seen: dict = {}
+    monkeypatch.setattr(api_app.uvicorn, "run", lambda app, **kw: seen.update(kw))
+    monkeypatch.setattr(api_app, "configure_tracing", lambda *a: None)
+    api_app.main(settings(), "127.0.0.1", 8080)
+    assert seen["proxy_headers"] is True and seen["forwarded_allow_ips"] == "127.0.0.1,::1"
+    api_app.main(settings(forwarded_allow_ips="10.42.0.0/16"), "127.0.0.1", 8080)
+    assert seen["forwarded_allow_ips"] == "10.42.0.0/16"

@@ -242,6 +242,23 @@ def _env(spec: dict[str, Any]) -> dict[str, str]:
     return {env["name"]: env["value"] for env in spec["containers"][0]["env"]}
 
 
+def test_forwarded_addresses_are_believed_only_from_the_configured_proxies(
+    docs: list[dict[str, Any]],
+) -> None:
+    assert "SHERLOG_FORWARDED_ALLOW_IPS" not in _env(_pod_specs(docs)["sherlog-api"])
+    rendered = _helm("--set", "api.forwardedAllowIps=10.42.0.0/16")
+    assert rendered.returncode == 0, rendered.stderr
+    specs = _pod_specs([doc for doc in yaml.safe_load_all(rendered.stdout) if doc])
+    assert _env(specs["sherlog-api"])["SHERLOG_FORWARDED_ALLOW_IPS"] == "10.42.0.0/16"
+    assert "SHERLOG_FORWARDED_ALLOW_IPS" not in _env(specs["sherlog-worker"])
+
+
+def test_maintain_is_not_retried(docs: list[dict[str, Any]]) -> None:
+    # A memory-upkeep failure exits 1 after retention ran; retrying would only repeat both.
+    [cron] = _of_kind(docs, "CronJob")
+    assert cron["spec"]["jobTemplate"]["spec"]["backoffLimit"] == 0
+
+
 def test_memory_off_keeps_maintain_off_the_cluster(docs: list[dict[str, Any]]) -> None:
     specs = _pod_specs(docs)
     assert all("SHERLOG_MEMORY_ENABLED" not in _env(spec) for spec in specs.values())

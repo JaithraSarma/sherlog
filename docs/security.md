@@ -26,7 +26,7 @@ cluster or on GitHub.
 
 | Risk | Mitigation | Where | Open |
 |---|---|---|---|
-| A01 Broken access control | Webhook: bearer token, compared in constant time. Read API: a separate read token. Slack interactions: HMAC signature with a 300 s window. The viewer keeps the read token on its server and never ships it to the browser (a CI canary check enforces this). One tenant per deployment. | `src/sherlog/api/auth.py:17` (`verify_bearer`), `:29` (`verify_slack_signature`), `src/sherlog/api/app.py:99` (`_require_bearer`), `web/src/lib/api.ts`, `web/scripts/check-bundle.mjs`, ADR 0003, 0004, 0009 | The viewer has no login: it must sit behind the operator's own access control. Anyone with the read token reads every investigation. |
+| A01 Broken access control | Webhook: bearer token, compared in constant time. Read API: a separate read token. Slack interactions: HMAC signature with a 300 s window. The viewer keeps the read token on its server and never ships it to the browser (a CI canary check enforces this). One tenant per deployment. | `src/sherlog/api/auth.py:17` (`verify_bearer`), `:29` (`verify_slack_signature`), `src/sherlog/api/app.py` (`require_bearer`), `web/src/lib/api.ts`, `web/scripts/check-bundle.mjs`, ADR 0003, 0004, 0009 | The viewer has no login: it must sit behind the operator's own access control. Anyone with the read token reads every investigation. |
 | A02 Cryptographic failures | TLS to every provider; HSTS on the API and the viewer; secrets as mounted files; k3s started with `--secrets-encryption`; backups encrypted with age before they leave the runner. Slack user ids stored only as an HMAC. | `src/sherlog/api/app.py:71`, `web/next.config.ts`, `deploy/k3s-bootstrap/bootstrap.sh`, `.github/workflows/backup.yml`, `src/sherlog/api/app.py:117` (`user_hash`) | TLS between Alertmanager and the API is the operator's to set up (ADR 0003). |
 | A03 Injection | SQL: psycopg parameters everywhere, no string-built SQL with input. PromQL and LogQL: built from validated DNS-1123 names and fixed templates. GitHub API paths: `owner/name` validated, `.` and `..` refused. No shell in the image, no `exec`. | `src/sherlog/store/`, `src/sherlog/tools/prom.py`, `src/sherlog/k8s_names.py`, `src/sherlog/config.py` (`github_repos`) | |
 | A04 Insecure design | Read-only by construction; the lethal-trifecta design (SECURITY.md); ADRs for every security decision. | `docs/adr/` | |
@@ -39,6 +39,17 @@ cluster or on GitHub.
 
 ## Request limits
 
-The API caps request bodies at 1 MiB, allows 60 webhook requests a minute, 120 a minute per client on other
-routes, and 600 authenticated requests a minute in total (`src/sherlog/api/app.py:58-65`). Behind an ingress
-the per-client limit needs the proxy's forwarded address to be trusted, which v0.1 does not configure.
+The API caps request bodies at 1 MiB. A request that proves a credential counts against that credential's
+own bucket: 60 a minute for the Alertmanager token, 120 a minute each for the read token and for Slack's
+signing secret, plus 600 authenticated requests a minute in total. Only requests that prove nothing (probes,
+`/metrics`, a missing or wrong token or signature, a route whose secret is unset) count against their client
+address, 120 a minute (`src/sherlog/api/app.py`, `CLIENT_LIMIT`, `WEBHOOK_LIMIT`, `GLOBAL_LIMIT`). So an
+anonymous flood exhausts only the anonymous bucket of the address it comes from and cannot lock out
+Alertmanager, Slack's buttons or the viewer.
+
+The client address is the TCP peer unless the peer is listed in `SHERLOG_FORWARDED_ALLOW_IPS` (Helm:
+`api.forwardedAllowIps`), in which case uvicorn takes it from `X-Forwarded-For`. The default is loopback only.
+Behind an ingress, leave it unset and every internet client shares the controller's address for the
+anonymous limit (an anonymous flood then rate-limits other anonymous callers, nothing else); set it to the
+controller's pod range (k3s: `10.42.0.0/16`) to limit each client on its own. Never list a range a client can
+send from directly: it could then choose the address it is limited as.

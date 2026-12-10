@@ -55,7 +55,9 @@ spec:
   failedJobsHistoryLimit: 3
   jobTemplate:
     spec:
-      backoffLimit: 2
+      # No retries: retention has already run when memory upkeep fails (cli exits 1 for it), and the failed
+      # Job is the signal; a retry would only run retention and a broken upkeep again.
+      backoffLimit: 0
       activeDeadlineSeconds: 900
       template:
         metadata:

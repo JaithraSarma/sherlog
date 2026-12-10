@@ -67,6 +67,10 @@ memory:
 api:
   replicas: 1
   port: 8080
+  # Addresses or CIDRs whose X-Forwarded-For the api believes (SHERLOG_FORWARDED_ALLOW_IPS). Empty keeps the
+  # built-in loopback-only default. With ingress.enabled, set the ingress controller's pod range (k3s:
+  # 10.42.0.0/16), or every internet client shares the controller's address for the unauthenticated limit.
+  forwardedAllowIps: ""
   resources:
     requests: {cpu: 50m, memory: 192Mi}
     # No CPU limits anywhere: on two shared cores, CFS throttling hurts latency more than a noisy neighbour.
