@@ -15,6 +15,10 @@ export interface InvestigationSummary {
   primary_category: string | null;
   created_at: string;
   finished_at: string | null;
+  // Added to the API after the first cut; null when an older API omits them.
+  alertname: string | null;
+  confidence: number | null;
+  last_error: string | null;
 }
 
 export interface ToolStep {

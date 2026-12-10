@@ -340,12 +340,24 @@ tbody tr:last-child td {
   text-decoration: none;
 }
 
-.cell-target {
-  max-width: 360px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.cell-alert {
+  min-width: 200px;
+  max-width: 420px;
+  overflow-wrap: anywhere;
 }
+
+.cell-workload {
+  overflow-wrap: anywhere;
+}
+
+/* A failed or retrying row says why in text, so keyboard and touch users see it without hovering. */
+.row-reason {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+
 
 .nowrap {
   white-space: nowrap;
@@ -805,6 +817,9 @@ section {
 
   .show-narrow {
     display: block;
+    margin-top: 2px;
+    font-size: 12px;
+    line-height: 16px;
   }
 
   th,
@@ -812,7 +827,7 @@ section {
     padding: 8px;
   }
 
-  .cell-target {
-    max-width: 180px;
+  .cell-alert {
+    min-width: 0;
   }
 }

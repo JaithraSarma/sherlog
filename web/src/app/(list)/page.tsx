@@ -4,41 +4,58 @@ import Link from "next/link";
 import { Notice } from "@/components/Notice";
 import { StateLabel } from "@/components/StateLabel";
 import { listInvestigations } from "@/lib/api";
-import { elapsedMs, formatAge, formatDateTime, formatDuration, parseDedupKey } from "@/lib/format";
+import { elapsedMs, formatAge, formatConfidence, formatDateTime, formatDuration, parseDedupKey } from "@/lib/format";
 import type { InvestigationSummary } from "@/lib/types";
 
 export const metadata: Metadata = { title: "Investigations" };
 
 const DASH = "—";
 
-function stateTitle(row: InvestigationSummary): string | undefined {
-  if (row.state === "dead") {
-    return `Failed after ${row.attempts} attempt${row.attempts === 1 ? "" : "s"}. Open it for the last error.`;
-  }
-  if (row.state === "ready" && row.attempts > 0) return `Waiting to retry after attempt ${row.attempts}.`;
-  return undefined;
+function retryNote(row: InvestigationSummary): string | null {
+  if (row.state === "ready" && row.attempts > 0) return `Retrying after attempt ${row.attempts}`;
+  return null;
 }
 
 function Row({ row, now }: { row: InvestigationSummary; now: Date }) {
   const { namespace, target } = parseDedupKey(row.dedup_key);
+  // With no workload label the dedup key names the alert itself; don't repeat it as a workload.
+  const workload = target !== null && target !== row.alertname ? target : null;
   const took = elapsedMs(row.created_at, row.finished_at);
-  const title = stateTitle(row);
+  const note = retryNote(row);
   return (
     <tr>
       <td className="hide-narrow">
-        <StateLabel state={row.state} {...(title === undefined ? {} : { title })} />
+        <StateLabel state={row.state} />
       </td>
-      <td className="cell-target" title={target ?? undefined}>
+      <td className="cell-alert">
         <Link className="row-link" href={`/i/${row.id}`}>
-          {target ?? "Unnamed alert"}
+          {row.alertname ?? "Unnamed alert"}
         </Link>
-        {/* At phone width the state moves under the name so the row fits without scrolling. */}
+        {/* At phone width the state and workload move under the name so the row fits without scrolling. */}
         <div className="show-narrow">
           <StateLabel state={row.state} />
+          {workload !== null && <span className="muted"> on {workload}</span>}
         </div>
+        {row.state === "dead" && (
+          <div className="row-reason">
+            Failed after {row.attempts} attempt{row.attempts === 1 ? "" : "s"}
+            {row.last_error !== null && (
+              <>
+                : {row.last_error}
+              </>
+            )}
+          </div>
+        )}
+        {note !== null && <div className="row-reason">{note}</div>}
       </td>
-      <td className="hide-narrow">{namespace ?? <span className="muted">{DASH}</span>}</td>
+      <td className="hide-narrow cell-workload">
+        {workload ?? <span className="muted">{DASH}</span>}
+        {namespace !== null && <div className="muted">{namespace}</div>}
+      </td>
       <td className="nowrap">{row.primary_category ?? <span className="muted">{DASH}</span>}</td>
+      <td className="num hide-narrow">
+        {row.confidence === null ? <span className="muted">{DASH}</span> : formatConfidence(row.confidence)}
+      </td>
       <td className="num nowrap hide-narrow">
         {took === null ? <span className="muted">{DASH}</span> : formatDuration(took)}
       </td>
@@ -73,11 +90,14 @@ export default async function InvestigationsPage() {
                 <th scope="col" className="hide-narrow">
                   State
                 </th>
-                <th scope="col">Workload or alert</th>
+                <th scope="col">Alert</th>
                 <th scope="col" className="hide-narrow">
-                  Namespace
+                  Workload
                 </th>
                 <th scope="col">Category</th>
+                <th scope="col" className="num hide-narrow">
+                  Confidence
+                </th>
                 <th scope="col" className="num hide-narrow">
                   Took
                 </th>

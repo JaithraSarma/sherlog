@@ -188,6 +188,52 @@ describe("parse at the API boundary", () => {
       ],
     });
     expect(rows[0]?.state).toBe("dead");
+    // An API from before alertname, confidence and last_error were added still parses.
+    expect(rows[0]).toMatchObject({ alertname: null, confidence: null, last_error: null });
+  });
+
+  it("reads the list's alert name, confidence and last error", () => {
+    const [row] = parseSummaryList({
+      investigations: [
+        {
+          id: "x",
+          dedup_key: "a|b",
+          state: "dead",
+          attempts: 3,
+          refires: 0,
+          primary_category: "memory-limit",
+          created_at: "2026-12-10T03:12:05Z",
+          finished_at: null,
+          alertname: "KubePodCrashLooping",
+          confidence: 0.82,
+          last_error: "FrameworkError: provider down",
+        },
+      ],
+    });
+    expect(row).toMatchObject({
+      alertname: "KubePodCrashLooping",
+      confidence: 0.82,
+      last_error: "FrameworkError: provider down",
+    });
+  });
+
+  it("rejects a confidence that is not a number", () => {
+    expect(() =>
+      parseSummaryList({
+        investigations: [
+          {
+            id: "x",
+            dedup_key: "a|b",
+            state: "done",
+            attempts: 1,
+            refires: 0,
+            created_at: "t",
+            finished_at: null,
+            confidence: "high",
+          },
+        ],
+      }),
+    ).toThrow("investigations[0].confidence: expected a number or null");
   });
 
   it("rejects an unknown state", () => {

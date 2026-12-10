@@ -52,6 +52,13 @@ function int(o: JsonObject, key: string, where: string): number {
   return v;
 }
 
+function numberOrNull(o: JsonObject, key: string, where: string): number | null {
+  const v = o[key];
+  if (v === null || v === undefined) return null;
+  if (typeof v !== "number" || !Number.isFinite(v)) throw new ShapeError(`${where}.${key}`, "a number or null");
+  return v;
+}
+
 function bool(o: JsonObject, key: string, where: string): boolean {
   const v = o[key];
   if (typeof v !== "boolean") throw new ShapeError(`${where}.${key}`, "a boolean");
@@ -91,6 +98,9 @@ export function parseSummaryList(body: unknown): InvestigationSummary[] {
       primary_category: strOrNull(o, "primary_category", where),
       created_at: str(o, "created_at", where),
       finished_at: strOrNull(o, "finished_at", where),
+      alertname: strOrNull(o, "alertname", where),
+      confidence: numberOrNull(o, "confidence", where),
+      last_error: strOrNull(o, "last_error", where),
     };
   });
 }
