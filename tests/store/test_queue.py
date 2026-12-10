@@ -625,6 +625,16 @@ def test_pg_safe_strips_what_postgres_cannot_store_from_every_string():
     assert pg_safe("del\x7f") == "del"
 
 
+def test_pg_safe_redacts_a_secret_a_control_char_had_split():
+    from sherlog.store.db import pg_safe
+
+    github = "ghp_" + "A" * 18 + "\x00" + "B" * 18
+    aws = "AKIA\x00IOSFODNN7EXAMPLE"
+    stored = pg_safe({"summary": f"token {github}", "note": [f"key {aws}"]})
+    assert "ghp_" + "A" * 18 + "B" * 18 not in str(stored)
+    assert "AKIAIOSFODNN7EXAMPLE" not in str(stored)
+
+
 @pg
 async def test_an_alert_with_a_nul_and_control_chars_is_queued_without_them(pg_pool):
     q = make_queue(pg_pool)
@@ -644,7 +654,7 @@ async def test_checkpoint_complete_and_fail_store_text_with_a_nul(pg_pool):
     assert await q.checkpoint(job.id, job.lease_id, {"queue": [action], "ledger": {"findings": [finding]}})
     [row] = await rows(pg_pool)
     assert row["checkpoint"]["ledger"]["findings"][0]["claim"] == "pod OOMKilled"
-    assert row["checkpoint"]["queue"][0]["arguments"] == '{"namespace": "shop"}'
+    assert row["checkpoint"]["queue"][0]["arguments"] == '{"namespace":"shop"}'  # redacted as JSON once valid
     assert await q.fail(job.id, job.lease_id, "ValueError: bad\u0000 reply") == "ready"
     [row] = await rows(pg_pool)
     assert row["last_error"] == "ValueError: bad reply"

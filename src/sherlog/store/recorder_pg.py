@@ -12,7 +12,8 @@ class PgRecorder:
 
     async def record(self, rec: ToolCallRecord) -> None:
         """Insert one call. A repeated (investigation, attempt, step) is a gateway bug and raises. Tool names
-        and args may be the model's raw text, so they are made storable (`pg_safe`) like the response."""
+        and args may be the model's raw text, so they are made storable and redacted (`pg_safe`) like the
+        response."""
         async with connection(self.pool) as conn:
             await conn.execute(
                 """

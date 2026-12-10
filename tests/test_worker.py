@@ -686,6 +686,24 @@ async def test_a_tripped_breaker_gives_an_overdue_job_the_baseline_instead_of_cl
     assert not await w.step()
 
 
+async def test_a_tripped_breaker_leaves_an_overdue_job_in_backoff_alone(pg_pool):
+    async def tripped() -> bool:
+        return False
+
+    async def never(ctx: RunContext) -> Outcome:
+        raise AssertionError("the model's run must not start while the breaker holds")
+
+    w = worker(pg_pool, run=never, may_start=tripped)
+    await enqueue(w)
+    await execute(
+        pg_pool,
+        "UPDATE investigations SET created_at = now() - interval '2 hours', "
+        "run_after = now() + interval '1 minute'",
+    )
+    assert not await w.step()
+    assert (await row(pg_pool))["state"] == "ready"
+
+
 async def test_a_resumed_job_gets_only_what_is_left_of_the_wall_clock(pg_pool):
     from sherlog.agent.investigator import CHECKPOINT_VERSION
     from sherlog.tools.gateway import ToolResult

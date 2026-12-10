@@ -29,17 +29,24 @@ _NOT_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]")
 
 
 def pg_safe[T](value: T) -> T:
-    """`value` with every string in it (dict keys too) stripped of what Postgres cannot store as text.
+    """`value` with every string in it (dict keys too) stripped of what Postgres cannot store as text, then
+    redacted.
 
     Applied at every write of free text or JSON: one attacker- or model-written NUL must not turn an alert
-    or an investigation's result into a write that fails the same way on every retry.
+    or an investigation's result into a write that fails the same way on every retry. Redaction runs after
+    the strip because a control character inside a credential hides it from the patterns, and stripping it
+    would rebuild the credential.
     """
+    return redact(_strip(value))  # type: ignore[no-any-return]
+
+
+def _strip[T](value: T) -> T:
     if isinstance(value, str):
         return _NOT_TEXT.sub("", value)  # type: ignore[return-value]  # str in, str out
     if isinstance(value, dict):
-        return {pg_safe(k): pg_safe(v) for k, v in value.items()}  # type: ignore[return-value]
+        return {_strip(k): _strip(v) for k, v in value.items()}  # type: ignore[return-value]
     if isinstance(value, list | tuple):
-        return type(value)(pg_safe(v) for v in value)  # type: ignore[return-value]
+        return type(value)(_strip(v) for v in value)  # type: ignore[return-value]
     return value
 
 

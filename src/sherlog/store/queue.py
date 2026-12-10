@@ -5,9 +5,8 @@ Every claim, heartbeat and completion is its own short transaction (autocommit o
 because a transaction held across an investigation would pin the vacuum horizon for minutes (§23). Every write
 after the claim is guarded by `lease_id`, so a worker whose lease was reclaimed can no longer touch the job.
 
-Callers pass alerts already redacted (`integrations.alertmanager.stored_alert`); the other free text this
-module persists (errors, checkpoints, results) is redacted here, at the write. Everything written is passed
-through `pg_safe` here too, so a NUL in an alert or a model's reply cannot make a write fail.
+Every alert, error, checkpoint and result this module persists goes through `pg_safe` at the write: stripped
+of what Postgres cannot store (a NUL in an alert or a model's reply cannot make a write fail), then redacted.
 """
 
 import uuid
@@ -18,7 +17,6 @@ from typing import Any, Literal
 
 from psycopg.types.json import Jsonb
 
-from sherlog.context.redact import redact
 from sherlog.store.db import Pool, connection, pg_safe
 
 DEFAULT_LEASE_S = 120
@@ -274,6 +272,7 @@ class Queue:
                 WITH next AS (
                     SELECT id FROM investigations
                      WHERE state = 'ready' AND created_at < now() - make_interval(secs => %(stale)s)
+                       AND run_after <= now()
                      ORDER BY created_at
                      LIMIT 1
                        FOR UPDATE SKIP LOCKED)
@@ -316,7 +315,7 @@ class Queue:
              WHERE id = %(id)s AND lease_id = %(lease_id)s AND state = 'running'
             RETURNING id
             """,
-            {"id": job_id, "lease_id": lease_id, "data": Jsonb(pg_safe(redact(data)))},
+            {"id": job_id, "lease_id": lease_id, "data": Jsonb(pg_safe(data))},
         )
         return row is not None
 
@@ -334,8 +333,8 @@ class Queue:
             {
                 "id": job_id,
                 "lease_id": lease_id,
-                "verdict": None if result.verdict is None else Jsonb(pg_safe(redact(result.verdict))),
-                "ledger": Jsonb(pg_safe(redact(result.ledger))),
+                "verdict": None if result.verdict is None else Jsonb(pg_safe(result.verdict)),
+                "ledger": Jsonb(pg_safe(result.ledger)),
                 "stopped_by": pg_safe(result.stopped_by),
                 "provider": pg_safe(result.provider),
                 "tokens": result.tokens,
@@ -363,7 +362,7 @@ class Queue:
             {
                 "id": job_id,
                 "lease_id": lease_id,
-                "error": pg_safe(redact(error)),
+                "error": pg_safe(error),
                 "base": self.base_backoff_s,
                 "cap": self.max_backoff_s,
             },
@@ -441,7 +440,7 @@ class Queue:
                     "id": n.id,
                     "ts": ts,
                     "seen": n.refires,
-                    "error": None if error is None else pg_safe(redact(error)),
+                    "error": None if error is None else pg_safe(error),
                 },
             )
 
