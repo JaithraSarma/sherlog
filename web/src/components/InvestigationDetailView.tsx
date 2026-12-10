@@ -3,7 +3,7 @@
 // API is rendered as React text, and no value from the API becomes an href.
 
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 
 import {
   elapsedMs,
@@ -22,6 +22,7 @@ import { buildView, type EvidenceView, type FindingView, type InvestigationView,
 
 import { CitingItem, EvidenceThread, StepEvent, StepLink } from "./Evidence";
 import { ChevronLeft } from "./icons";
+import { LinkPending } from "./LinkPending";
 import { StateLabel } from "./StateLabel";
 
 const DASH = "—";
@@ -46,6 +47,22 @@ function Mono({ children, title }: { children: ReactNode; title?: string }) {
 
 /** A UTC clock time, with its date above it when that differs from `day` (the investigation's start date):
  * alerts and changes often predate the run, and a bare clock would read as the same day. */
+/** `kind/name` with a line-break opportunity after each "/", so a narrow column breaks there rather than
+ * mid-name. */
+function breakAfterSlash(text: string): ReactNode {
+  const parts = text.split("/");
+  return parts.map((part, i) => (
+    <Fragment key={i}>
+      {part}
+      {i < parts.length - 1 && (
+        <>
+          /<wbr />
+        </>
+      )}
+    </Fragment>
+  ));
+}
+
 function Time({ iso, day }: { iso: string; day: string }) {
   const date = formatDate(iso);
   return (
@@ -71,6 +88,7 @@ function Header({ detail, view }: { detail: InvestigationDetail; view: Investiga
       <Link className="back" href="/">
         <ChevronLeft />
         Investigations
+        <LinkPending />
       </Link>
       <h1 className="detail-title">{titleOf(detail, view)}</h1>
       <dl className="facts">
@@ -114,10 +132,13 @@ function Header({ detail, view }: { detail: InvestigationDetail; view: Investiga
             </dd>
           </div>
         )}
-        <div>
-          <dt>Tokens</dt>
-          <dd>{detail.tokens.toLocaleString("en-US")}</dd>
-        </div>
+        {/* A rules-baseline run calls no model, so "Tokens 0" would be noise in the header. */}
+        {(detail.tokens > 0 || detail.provider !== null) && (
+          <div>
+            <dt>Tokens</dt>
+            <dd>{detail.tokens.toLocaleString("en-US")}</dd>
+          </div>
+        )}
         <div>
           <dt>Id</dt>
           <dd>
@@ -208,7 +229,13 @@ function VerdictPanel({ detail, view }: { detail: InvestigationDetail; view: Inv
               </div>
               <div>
                 <dt>Culprit</dt>
-                <dd>{v.value.culprit === null ? <span className="muted">none named</span> : <Mono>{v.value.culprit}</Mono>}</dd>
+                <dd>
+                  {v.value.culprit === null ? (
+                    <span className="muted">none named</span>
+                  ) : (
+                    <span className="mono path">{breakAfterSlash(v.value.culprit)}</span>
+                  )}
+                </dd>
               </div>
               <div>
                 <dt>Confidence</dt>
@@ -361,7 +388,8 @@ function AlertEvent({ detail, view }: { detail: InvestigationDetail; view: Inves
 function ChangesTable({ changes, day }: { changes: RankedChange[]; day: string }) {
   if (changes.length === 0) return <p className="cited-by">No changes in the lookback window.</p>;
   return (
-    <div className="changes">
+    // Focusable so a keyboard user can scroll it; at phone width each row stacks instead (data-label).
+    <div className="changes" tabIndex={0} role="region" aria-label="Ranked changes">
       <table>
         <caption>Rank score orders changes for reading; it is not a probability.</caption>
         <thead>
@@ -378,23 +406,30 @@ function ChangesTable({ changes, day }: { changes: RankedChange[]; day: string }
         <tbody>
           {changes.map((c, i) => (
             <tr key={i}>
-              <td className="num mono">{c.score === null ? DASH : c.score.toFixed(2)}</td>
-              <td className="resource">
-                <Mono>{c.resource}</Mono>
-                <div className="muted">
-                  {c.kind}
-                  {c.summary && `: ${c.summary}`}
+              <td className="num mono" data-label="Rank score">
+                {c.score === null ? DASH : c.score.toFixed(2)}
+              </td>
+              {/* Each cell holds one wrapper so the stacked phone layout keeps it in the value column. */}
+              <td className="resource" data-label="Change">
+                <div>
+                  <span className="mono path">{breakAfterSlash(c.resource)}</span>
+                  <div className="muted">
+                    {c.kind}
+                    {c.summary && `: ${c.summary}`}
+                  </div>
                 </div>
               </td>
-              <td className="nowrap">
+              <td className="nowrap" data-label="At">
                 <Time iso={c.at} day={day} />
               </td>
-              <td>
+              <td data-label="Signature">
                 <Mono>{c.signature}</Mono>
               </td>
-              <td>
-                {c.eligible ? "Yes" : "No"}
-                {c.eligibility && <div className="muted">{c.eligibility}</div>}
+              <td data-label="Eligible for blame">
+                <div>
+                  {c.eligible ? "Yes" : "No"}
+                  {c.eligibility && <div className="muted">{c.eligibility}</div>}
+                </div>
               </td>
             </tr>
           ))}
@@ -439,7 +474,12 @@ function Step({ s, day }: { s: StepView; day: string }) {
           {s.changes !== null && <ChangesTable changes={s.changes} day={day} />}
         </>
       }
-      response={<pre className="mono response">{formatJson(step.response)}</pre>}
+      response={
+        // Focusable so a keyboard user can scroll a long response.
+        <pre className="mono response" tabIndex={0} aria-label={`Response of ${step.tool} #${step.step}`}>
+          {formatJson(step.response)}
+        </pre>
+      }
     />
   );
 }

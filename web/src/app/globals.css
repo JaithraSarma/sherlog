@@ -784,8 +784,24 @@ section {
 }
 
 .changes .resource {
-  overflow-wrap: anywhere;
   min-width: 160px;
+}
+
+/* kind/name values: they break at the <wbr> after "/" first; a single over-long name may still break
+   anywhere rather than overflow. */
+.path {
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.verdict-facts dd .path {
+  display: inline-block;
+  max-width: 100%;
+}
+
+.changes:focus-visible,
+.response:focus-visible {
+  outline-offset: 0;
 }
 
 .error-text {
@@ -830,4 +846,47 @@ section {
   .cell-alert {
     min-width: 0;
   }
+
+  /* The ranked changes stack one labelled field per line instead of scrolling sideways. */
+  .changes table,
+  .changes tbody,
+  .changes tr,
+  .changes td,
+  .changes caption {
+    display: block;
+  }
+
+  .changes thead {
+    display: none;
+  }
+
+  .changes tr {
+    padding: 4px 0;
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .changes td {
+    display: grid;
+    grid-template-columns: 96px 1fr;
+    gap: 8px;
+    border-bottom: 0;
+    text-align: left;
+    white-space: normal;
+  }
+
+  .changes td::before {
+    content: attr(data-label);
+    color: var(--muted);
+    font-family: var(--sans);
+  }
+
+  .changes .resource {
+    min-width: 0;
+  }
+}
+
+.link-pending {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
 }

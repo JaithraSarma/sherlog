@@ -40,7 +40,13 @@ export function EvidenceThread({ stepKeys, children }: { stepKeys: string[]; chi
   // A link to /i/<id>#step-<tool>-<n> (shared in Slack, or the back button) lands on that step expanded.
   useEffect(() => {
     function fromHash() {
-      const hash = decodeURIComponent(window.location.hash.slice(1));
+      let hash: string;
+      try {
+        hash = decodeURIComponent(window.location.hash.slice(1));
+      } catch {
+        // A mangled fragment (a link cut short in Slack, "#step-%zz") just means no step to open.
+        return;
+      }
       const key = stepKeys.find((k) => stepAnchor(k) === hash);
       if (key !== undefined) follow(key);
     }

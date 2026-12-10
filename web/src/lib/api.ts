@@ -5,6 +5,7 @@ import "server-only";
 // checks the built client chunks as well.
 
 import { ShapeError, parseDetail, parseSummaryList } from "./parse";
+import type { ApiProblem } from "./problem";
 import type { InvestigationDetail, InvestigationSummary } from "./types";
 
 const TIMEOUT_MS = 10_000;
@@ -12,11 +13,7 @@ const LIST_LIMIT = 50;
 // sherlog.api requires a UUID path parameter; anything else is a 404 here without a round trip.
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** A failure the page explains to the reader. `detail` never contains the token. */
-export interface ApiProblem {
-  title: string;
-  detail: string;
-}
+export type { ApiProblem };
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; problem: ApiProblem };
 

@@ -138,6 +138,9 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - if: hashFiles('web/package.json') != ''
         run: npm ci
+      # The npm side of the dependency scan (pip-audit covers Python).
+      - if: hashFiles('web/package.json') != ''
+        run: npm audit --audit-level=high
       # eslint, then tsc --noEmit.
       - if: hashFiles('web/package.json') != ''
         run: npm run lint

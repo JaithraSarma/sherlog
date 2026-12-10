@@ -56,8 +56,6 @@ export interface InvestigationDetail {
 }
 
 // sherlog.verdict.Verdict
-export type VerdictSource = "agent" | "baseline" | "baseline_fallback";
-
 export interface Verdict {
   primary_category: string;
   confidence: number | null;

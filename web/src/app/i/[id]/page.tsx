@@ -3,8 +3,8 @@ import { notFound } from "next/navigation";
 import { cache } from "react";
 
 import { InvestigationDetailView, titleOf } from "@/components/InvestigationDetailView";
-import { Notice } from "@/components/Notice";
 import { getInvestigation } from "@/lib/api";
+import { ApiProblemError } from "@/lib/problem";
 import { buildView } from "@/lib/view";
 
 // One API call per request, shared by generateMetadata and the page.
@@ -22,15 +22,8 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function InvestigationPage({ params }: Props) {
   const result = await load((await params).id);
-  if (!result.ok) {
-    return (
-      <div className="reading">
-        <Notice title={result.problem.title} problem>
-          <p>{result.problem.detail}</p>
-        </Notice>
-      </div>
-    );
-  }
+  // An HTTP error status, not a 200 page with an error inside; error.tsx shows the same copy.
+  if (!result.ok) throw new ApiProblemError(result.problem);
   if (result.data === null) notFound();
   return <InvestigationDetailView detail={result.data} />;
 }

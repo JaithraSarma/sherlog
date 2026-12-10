@@ -1,9 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { LinkPending } from "@/components/LinkPending";
 import { Notice } from "@/components/Notice";
 import { StateLabel } from "@/components/StateLabel";
 import { listInvestigations } from "@/lib/api";
+import { ApiProblemError } from "@/lib/problem";
 import { elapsedMs, formatAge, formatConfidence, formatDateTime, formatDuration, parseDedupKey } from "@/lib/format";
 import type { InvestigationSummary } from "@/lib/types";
 
@@ -30,6 +32,7 @@ function Row({ row, now }: { row: InvestigationSummary; now: Date }) {
       <td className="cell-alert">
         <Link className="row-link" href={`/i/${row.id}`}>
           {row.alertname ?? "Unnamed alert"}
+          <LinkPending />
         </Link>
         {/* At phone width the state and workload move under the name so the row fits without scrolling. */}
         <div className="show-narrow">
@@ -70,14 +73,12 @@ function Row({ row, now }: { row: InvestigationSummary; now: Date }) {
 
 export default async function InvestigationsPage() {
   const result = await listInvestigations();
+  // An HTTP error status, not a 200 page with an error inside; error.tsx shows the same copy.
+  if (!result.ok) throw new ApiProblemError(result.problem);
   return (
     <>
       <h1 className="page-title">Investigations</h1>
-      {!result.ok ? (
-        <Notice title={result.problem.title} problem>
-          <p>{result.problem.detail}</p>
-        </Notice>
-      ) : result.data.length === 0 ? (
+      {result.data.length === 0 ? (
         <Notice title="No investigations yet">
           <p>Alerts from Alertmanager appear here once Sherlog receives them.</p>
         </Notice>

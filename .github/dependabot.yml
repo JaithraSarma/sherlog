@@ -6,6 +6,8 @@
 #   pgvector service (ci.yml), postgres:18 (backup.yml); pip-audit's version (ci.yml)
 # - deploy/k3s-bootstrap/bootstrap.sh: K3S_VERSION with its install.sh sha256, and the kube-prometheus-stack,
 #   loki and alloy chart versions (shared with scripts/dev-up.sh)
+# - web/package.json `overrides.postcss` (next bundles an older postcss): re-check it when next is updated and
+#   drop it once next ships postcss >= 8.5.23
 version: 2
 updates:
   - package-ecosystem: uv

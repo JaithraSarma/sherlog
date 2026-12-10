@@ -58,6 +58,10 @@ download. CI runs all of these.
 The API must be reachable from Vercel over HTTPS. Its rate limits count the viewer as one client: each page
 view is one API call.
 
+When the API is unreachable, refuses the token or answers with something unreadable, the page shows why and
+responds with HTTP 500, so uptime checks and the Vercel logs see the failure. A Next.js App Router page can only
+set 404, 403 or 401 itself, so it cannot send 502 or 503. An unknown investigation id is a 404.
+
 ## Security
 
 - Content Security Policy with a per-request nonce (`src/middleware.ts`): no `unsafe-eval` or `unsafe-inline`

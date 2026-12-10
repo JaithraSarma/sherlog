@@ -31,6 +31,7 @@
     "typescript": "5.9.3",
     "vitest": "4.1.12"
   },
+  "//overrides": "postcss is pinned past next 15.5.29's bundled 8.4.31 (GHSA-qx2v-qp2m-jg93 and others). Dependabot does not bump overrides: re-check it when next is updated, and drop it once next ships postcss >= 8.5.23.",
   "overrides": {
     "postcss": "8.5.34"
   }
