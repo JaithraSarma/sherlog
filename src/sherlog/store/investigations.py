@@ -78,7 +78,8 @@ async def list_investigations(pool: Pool, limit: int) -> list[InvestigationSumma
             SELECT id, dedup_key, state, attempts, refires,
                    verdict ->> 'primary_category' AS primary_category, created_at, finished_at,
                    alerts -> 0 -> 'labels' ->> 'alertname' AS alertname,
-                   -- A confidence that is not a JSON number reads as none rather than failing the cast.
+                   -- Only a JSON number is cast, so a string or missing confidence reads as none. The verdict
+                   -- schema bounds it to [0, 1]; a number beyond float8's range would still fail the cast.
                    CASE WHEN jsonb_typeof(verdict -> 'confidence') = 'number'
                         THEN (verdict -> 'confidence')::float8 END AS confidence,
                    last_error
