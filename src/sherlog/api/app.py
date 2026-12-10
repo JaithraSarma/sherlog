@@ -137,7 +137,9 @@ def create_app(
         if app.state.pool is not None:
             yield
             return
-        app.state.pool = await open_pool(database_url(settings))
+        # Not waiting: with the database down the API still starts, /readyz says 503 until the pool connects,
+        # and Alertmanager gets a 503 to retry rather than a refused connection from a crash-looping pod.
+        app.state.pool = await open_pool(database_url(settings), wait=False)
         try:
             yield
         finally:
@@ -199,6 +201,11 @@ def create_app(
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         return _error(422)
+
+    @app.exception_handler(DatabaseUnavailable)
+    async def database_unavailable(request: Request, exc: DatabaseUnavailable) -> JSONResponse:
+        # Transient, and the caller's to retry (Alertmanager does); not a fault in the request.
+        return _error(503, "database unavailable")
 
     @app.exception_handler(Exception)
     async def internal_error(request: Request, exc: Exception) -> JSONResponse:

@@ -58,13 +58,17 @@ def database_url(settings: Settings) -> str:
     return settings.database_url.get_secret_value()
 
 
-async def open_pool(dsn: str, *, min_size: int = 1, max_size: int = 4, options: str | None = None) -> Pool:
+async def open_pool(
+    dsn: str, *, min_size: int = 1, max_size: int = 4, options: str | None = None, wait: bool = True
+) -> Pool:
     """An open pool of autocommit connections returning rows as dicts.
 
     `prepare_threshold=None` disables server-side prepared statements, which a transaction-mode pooler
     (Supabase's) cannot keep across the backends it multiplexes. Autocommit makes every multi-statement unit
     an explicit `conn.transaction()`, so no transaction is ever left open by accident. `options` is passed to
-    the server as startup options (tests use it to set a per-test `search_path`).
+    the server as startup options (tests use it to set a per-test `search_path`). With `wait` false the pool
+    opens at once and connects in the background, retrying with backoff (and again on demand), so a process
+    can start while the database is down; until it connects, `connection()` raises `DatabaseUnavailable`.
     """
     kwargs: dict[str, Any] = {"prepare_threshold": None, "autocommit": True, "row_factory": dict_row}
     if options is not None:
@@ -72,7 +76,7 @@ async def open_pool(dsn: str, *, min_size: int = 1, max_size: int = 4, options: 
     pool: Pool = AsyncConnectionPool(
         dsn, min_size=min_size, max_size=max_size, kwargs=kwargs, open=False, connection_class=AsyncConnection
     )
-    await pool.open(wait=True, timeout=30)
+    await pool.open(wait=wait, timeout=30)
     return pool
 
 

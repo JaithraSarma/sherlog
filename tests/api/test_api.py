@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import hmac
 import json
@@ -554,3 +555,36 @@ def test_uvicorn_believes_forwarded_addresses_only_from_the_configured_proxies(m
     assert seen["proxy_headers"] is True and seen["forwarded_allow_ips"] == "127.0.0.1,::1"
     api_app.main(settings(forwarded_allow_ips="10.42.0.0/16"), "127.0.0.1", 8080)
     assert seen["forwarded_allow_ips"] == "10.42.0.0/16"
+
+
+# --- starting without the database (Mn3) ---
+
+
+async def test_the_api_starts_with_the_database_down_and_reports_not_ready():
+    # Mn3: the pool used to wait for a connection at startup, so the pod crash-looped instead of going
+    # not-ready, and Alertmanager saw refused connections rather than a 503 to retry.
+    app = create_app(settings(database_url="postgresql://sherlog:x@127.0.0.1:1/none?connect_timeout=1"))
+    async with app.router.lifespan_context(app), client(app) as c:
+        ready = await c.get("/readyz")
+    assert ready.status_code == 503 and ready.json() == {"error": "database unavailable"}
+
+
+async def test_losing_the_database_is_a_503_to_retry_not_a_500(pg_url):
+    from sherlog.store.db import open_pool
+
+    pool = await open_pool(pg_url)
+    await pool.close()
+    async with client(create_app(settings(), pool=pool)) as c:
+        posted = await c.post("/v1/alertmanager", json=webhook(am_alert()), headers=AM_AUTH)
+    assert posted.status_code == 503 and posted.json() == {"error": "database unavailable"}
+
+
+async def test_the_api_becomes_ready_once_the_pool_connects(pg_url):
+    app = create_app(settings(database_url=pg_url))
+    async with app.router.lifespan_context(app), client(app) as c:
+        for _ in range(50):
+            if (await c.get("/readyz")).status_code == 200:
+                break
+            await asyncio.sleep(0.2)
+        else:
+            raise AssertionError("never ready")
