@@ -26,7 +26,7 @@ output is not enough either. So the design removes paths rather than trying to f
   template records built in code (counts, rates, first and last seen, a keyword-classified signal enum, and a
   summary built by code from those facts). The record has no template-text field (ADR 0008). A separate triage
   model, which does read the redacted templates, labels each with a severity enum and an anomaly boolean, and
-  writes a short summary; that summary is stored for the viewer (after a filter that drops links, markup,
+  writes a short summary; that summary is stored with the tool-call record (after a filter that drops links, markup,
   dotted hosts and imperative or role words) but is never put in a prompt. What a steered triage model can
   still do is mislabel the two enums, which can misdirect what the reasoning model looks at next; it cannot
   pass it words, a link or a command.

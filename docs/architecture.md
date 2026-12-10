@@ -59,7 +59,7 @@ second worker would only wait on the limiter.
    through tool calls (gateway tools plus `record_finding` and `retract_finding`); each finding must cite a
    tool call that was actually made. State is checkpointed after every tool call, so a retried attempt resumes
    instead of starting again, on the same provider and models and with the wall-clock time already spent (the
-   900 s cap covers the whole investigation, not each attempt).
+   900 s cap is not reset per attempt; time after an attempt's last checkpoint is not carried over).
 5. **Verdict.** When the model concludes, runs low on budget, or stops making progress, a verdict phase asks
    for structured output under a strict schema: a category from `sherlog.vocab.Category`, a culprit,
    confidence, summary, recommendation and falsifier, citing findings. It is checked against the ledger and
@@ -95,7 +95,7 @@ counts, new and vanished templates, rate change, an error flag and a signal enum
 `conn-refused`, `oom` and so on). A separate triage call to the smaller model labels up to 12 templates with
 a severity enum, an anomaly flag and a short summary; anything malformed is replaced by a code-built label. The
 reasoning model sees the facts, the two labels and a summary built by code; the triage model's own summary is
-stored for the viewer only. A spent budget or an unavailable provider at the triage call means code labels
+stored with the tool-call record only (the web viewer does not show it). A spent budget or an unavailable provider at the triage call means code labels
 everything.
 
 ## LLM access

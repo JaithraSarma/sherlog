@@ -137,3 +137,15 @@ These gaps in the text rules are known and accepted for now:
   `FrameworkError`, so the attempt fails and the job reaches its degraded baseline only after three attempts.
   Returning "loki unavailable" as an `is_error` result would let the agent carry on without logs, at the cost
   of changing ADR 0010's scoring (an outage would score as data absent).
+- **Claim breaker-held jobs sooner** (re-review m-1). A job held by the daily breaker waits its full stale
+  limit (an hour) before the rules baseline runs, and the sweep's log window ends at now, so it reads logs from
+  an hour after the alert. Running the baseline as soon as the breaker trips would give it fresher evidence.
+- **Degraded-mode edges** (re-review Mn-a, Mn-d, Mn-f). The last-attempt fallback still runs after a refused
+  checkpoint (lease gone); it records tool calls for a job it no longer owns but cannot post twice. A fallback
+  that runs out of wall clock ends `dead`. A changed model in config turns every resumed job into a degraded
+  one; discarding the checkpoint instead would give a model verdict.
+- **Rate limits before body reads** (re-review Mn-b, Mn-c). An unsigned Slack request now costs a 1 MiB body
+  read and an HMAC before any limit applies, and the webhook's 60/min is per token, so every Alertmanager
+  replica in an HA pair shares one bucket.
+- **One unreadable investigation fails maintain every day** (re-review Mn-e). With `backoffLimit: 0` the
+  CronJob is red daily, which hides new failures; skipping a known-bad id after N runs would fix it.

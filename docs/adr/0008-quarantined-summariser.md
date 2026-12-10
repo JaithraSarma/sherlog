@@ -12,7 +12,7 @@ templates only inside `wrap_untrusted` sentinels and returns, per template, a se
 a summary; the reply is parsed strictly, and a missing, malformed or truncated label is replaced by a code-built
 one. `QuarantinedTemplate` has no template-text field. Its `summary`, the only text the reasoning loop's digest
 shows, is always built by code from the facts ("new template, conn-refused, error, 40 lines"). The model's own
-summary is stored as `model_summary` for the record and the UI only, after the same filter as before (link or
+summary is stored as `model_summary` for the record only (the web viewer does not show it), after the same filter as before (link or
 markup characters, a dotted host, imperative or role words drop it); it is never put in a prompt. A spent
 investigation budget or an unavailable provider at the triage call means code labels every template; the tool
 call does not fail.

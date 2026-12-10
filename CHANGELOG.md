@@ -26,7 +26,7 @@ First version. Not launched: see [docs/launch.md](docs/launch.md) for what is st
 - **LLM client.** OpenAI-compatible, provider pinned per investigation across retried attempts (the checkpoint
   carries the provider and models; Groq, then OpenRouter, then Ollama at the start), per-model token-bucket
   limiter, retry-after handling, and a daily breaker at 80% of each model's daily quota. The 900 s wall-clock
-  cap covers the whole investigation, resumed attempts included.
+  cap carries across resumed attempts: time saved at each checkpoint counts against it.
 - **Security.** One redaction function applied before anything reaches a model, the database or a log;
   quarantined log triage; whitelisted, length-capped event and commit text; Slack output with links removed
   and unfurling off. See [docs/security.md](docs/security.md).
