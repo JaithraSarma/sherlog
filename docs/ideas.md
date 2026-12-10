@@ -19,6 +19,21 @@ for now. Out-of-scope requests that will never be done are in [SCOPE.md](../SCOP
 - **Memory at scale.** Incident-memory search sorts one category's rows exactly (ADR 0013). If a deployment's
   memories grow large, switch the query to pgvector's iterative HNSW scan with the same filter instead of
   dropping the materialised filter; add a test that a filtered search still returns k rows.
+- **A least-privilege database role for the running app** (review M-1). v0.1 mounts one `database_url` for
+  the api, the worker, `migrate` and `maintain` (ADR 0004). A `migrate_database_url` mounted only into the
+  migrate job, and a migration that creates a DML-only role for the rest, would keep a compromised api or
+  worker from altering the schema.
+- **A least-privilege Kubernetes role for maintain** (ledger R2). With memory on, the maintain CronJob runs
+  under the worker's ServiceAccount and so holds the worker's whole read-only ClusterRole, although its prune
+  step only `get`s Deployments, StatefulSets and DaemonSets by name. A ServiceAccount and Role of its own with
+  just those verbs would narrow it.
+- **Scope the Cloudflare account id** (ledger R3). `SHERLOG_CF_ACCOUNT_ID` is plain `config`, so the chart
+  renders it into every pod's env, the api's included, although only the worker and maintain embed. It is not
+  a secret, but rendering it only for the components that use it (as `SHERLOG_MEMORY_ENABLED` already is)
+  keeps each pod's environment to what its code reads.
+- **A startup smoke test in CI** (review Mn6). `sherlog api` and `sherlog worker` (`serve()`/`main()`) are
+  exercised only by hand. A subprocess test against the pg service container (migrate, start the api, post a
+  webhook, run the worker with the LLM off, read the verdict back) would catch wiring regressions.
 
 ## Known redaction limits
 
@@ -66,6 +81,23 @@ These gaps in the text rules are known and accepted for now:
 
 ## Agent and evals
 
+- **Investigate coalesced alerts** (review M-4). Alerts for the same `namespace|workload` coalesce into one job,
+  and only the first drives the investigation (`ctx.alerts[0]`); the rest are stored for the record. Folding
+  their names and severities into the alert digest would let a second, different alert on the same workload
+  change the investigation.
+- **Alerts without a namespace** (review M-9). Node alerts key as `-|<alertname>`, the sweep has nothing
+  namespace-scoped to read, and the outcome is "no verdict (no_namespace)", so the `node-not-ready` and
+  `node-pressure` categories are unreachable from intake. A node-scoped sweep (node conditions and events)
+  would be the start.
+- **Raw lines of one template by id** (ADR 0008, §20). The blueprint's explicit, separate request for a
+  template's redacted raw lines was never built; no tool takes a template id. If added, it must return the lines
+  to the viewer, not to the reasoning model.
+- **Package cycles through utilities** (review M-6). `llm` imports `tools.recorder.canonical_json`,
+  `store`/`observability` import `tools.recorder`, while `tools` imports `llm`, `store` and `memory` (through
+  `tools/mcp_server.py`, an entrypoint living in `tools/`). No runtime import cycle exists, but `tools` is the
+  hub of everything. Move `canonical_json` and the `Recorder` protocol to a leaf module and
+  `mcp_server.serve`/`default_gateway` beside `worker.py`.
+
 - **Capability runs belong on a local model.** n >= 20 runs per scenario go to Ollama: gpt-oss:20b first
   (same harmony format and tool-calling behaviour as the Groq model), qwen2.5:7b only if RAM forces it, and
   then labelled as a different model in every result. Groq's gpt-oss-120b, at 200k tokens a day, serves
@@ -97,6 +129,11 @@ These gaps in the text rules are known and accepted for now:
 - **Eval recordings have no wall-clock cap.** Eval budgets run on a frozen clock so a recording and its replay
   stop at the same turn; a recording is bounded instead by `llm_timeout_s` x `max_llm_calls` (plus tool time,
   which is nil on fixtures). A live investigation keeps the 900 s cap.
-- **A breaker signal.** When the daily breaker holds new investigations back, the worker logs nothing and no
-  metric says so; the queue gauges only show the backlog growing. A gauge or a log line on the transition
-  would make it visible directly.
+- **A breaker signal.** When the daily breaker holds new investigations back, the worker logs nothing until a
+  held job reaches its stale limit and gets the rules baseline (`degraded:breaker`, logged and counted as
+  `investigations_total{outcome="degraded"}`); before that the queue gauges only show the backlog growing. A
+  gauge or a log line on the transition would make it visible directly.
+- **Observability backends as data, not framework errors** (review I-3b). A Loki or Prometheus outage raises
+  `FrameworkError`, so the attempt fails and the job reaches its degraded baseline only after three attempts.
+  Returning "loki unavailable" as an `is_error` result would let the agent carry on without logs, at the cost
+  of changing ADR 0010's scoring (an outage would score as data absent).
