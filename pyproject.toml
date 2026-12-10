@@ -61,6 +61,7 @@ asyncio_default_fixture_loop_scope = "function"
 addopts = "--strict-markers"
 markers = [
     "pg: needs Postgres (SHERLOG_TEST_DATABASE_URL); skipped when unset",
+    "live: calls a real LLM provider and spends quota; skipped unless SHERLOG_LIVE_TESTS=1 and a key is set",
 ]
 
 [tool.coverage.run]
