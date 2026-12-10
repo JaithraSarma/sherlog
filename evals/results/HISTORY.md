@@ -32,3 +32,10 @@ Not a replacement: `evals/results/sherlog-memory-hash/` sits beside the memory-o
 ADR 0013). In all four runs the agent never called `incident_memory_search`, so these runs say nothing about
 whether retrieval helps; outcomes matched the memory-off runs (same category, culprit and overall per
 scenario). The `cf` arm was not recorded: Workers AI answered HTTP 401 with the configured credentials.
+
+## Sherlog arm with incident memory, hash embedder, after the memory prompt line (Task 12 fix round 1)
+
+The system prompt now describes `incident_memory_search` when memory is on, which changed every memory-arm
+prompt, so the four cassettes above (d475b6e) were re-recorded. Only oomkill-cartservice was: it again never
+called the tool (memory-limit, deployment/cartservice, 1.00). The other three stopped on Groq's daily quota
+(retry-after 692–1022 s, past the 60 s cap); their stale cassettes were removed, so they read "not recorded".
