@@ -224,3 +224,84 @@ def test_migrate_is_a_pre_install_and_pre_upgrade_hook(docs: list[dict[str, Any]
     assert job["metadata"]["annotations"]["helm.sh/hook"] == "pre-install,pre-upgrade"
     (deployment,) = [d for d in _of_kind(docs, "Deployment") if d["metadata"]["name"] == "sherlog-worker"]
     assert deployment["spec"]["replicas"] == 1
+
+
+MEMORY_ON = (
+    "--set",
+    "memory.enabled=true",
+    "--set",
+    "secret.files.worker={database_url,groq_api_key,cf_api_token}",
+    "--set",
+    "secret.files.jobs={database_url,cf_api_token}",
+    "--set",
+    "config.SHERLOG_CF_ACCOUNT_ID=0123456789abcdef0123456789abcdef",
+)
+
+
+def _env(spec: dict[str, Any]) -> dict[str, str]:
+    return {env["name"]: env["value"] for env in spec["containers"][0]["env"]}
+
+
+def test_memory_off_keeps_maintain_off_the_cluster(docs: list[dict[str, Any]]) -> None:
+    specs = _pod_specs(docs)
+    assert all("SHERLOG_MEMORY_ENABLED" not in _env(spec) for spec in specs.values())
+    policies = {doc["metadata"]["name"] for doc in _of_kind(docs, "NetworkPolicy")}
+    assert "sherlog-maintain" not in policies
+
+
+def test_memory_on_gives_maintain_a_short_lived_token_and_only_an_apiserver_route() -> None:
+    rendered = _helm(*MEMORY_ON)
+    assert rendered.returncode == 0, rendered.stderr
+    docs = [doc for doc in yaml.safe_load_all(rendered.stdout) if doc]
+    specs = _pod_specs(docs)
+    for name, spec in specs.items():
+        assert spec["automountServiceAccountToken"] is False, name
+        projected = [v for v in spec["volumes"] if "projected" in v]
+        assert bool(projected) == (name in {"sherlog-worker", "sherlog-maintain"}), name
+        if not projected:
+            continue
+        (token,) = [
+            s["serviceAccountToken"]
+            for s in projected[0]["projected"]["sources"]
+            if "serviceAccountToken" in s
+        ]
+        assert token["expirationSeconds"] == 3600
+        mounts = {m["name"]: m["mountPath"] for m in spec["containers"][0]["volumeMounts"]}
+        assert mounts["kube-api-access"] == "/var/run/secrets/kubernetes.io/serviceaccount"
+    # The same read-only ServiceAccount the worker uses, bound to the one read-only ClusterRole.
+    assert specs["sherlog-maintain"]["serviceAccountName"] == specs["sherlog-worker"]["serviceAccountName"]
+    (binding,) = _of_kind(docs, "ClusterRoleBinding")
+    assert binding["subjects"][0]["name"] == specs["sherlog-maintain"]["serviceAccountName"]
+    # One switch reaches the worker and maintain; the Cloudflare token reaches maintain but never migrate.
+    assert {n for n, s in specs.items() if _env(s).get("SHERLOG_MEMORY_ENABLED") == "true"} == {
+        "sherlog-worker",
+        "sherlog-maintain",
+    }
+    assert _mounted_keys(specs["sherlog-maintain"]) == {"database_url", "cf_api_token"}
+    assert _mounted_keys(specs["sherlog-migrate"]) == {"database_url"}
+    assert "SHERLOG_CF_API_TOKEN_FILE" not in _env(specs["sherlog-migrate"])
+    policies = {doc["metadata"]["name"]: doc["spec"] for doc in _of_kind(docs, "NetworkPolicy")}
+    maintain = policies["sherlog-maintain"]
+    assert maintain["podSelector"]["matchLabels"]["app.kubernetes.io/component"] == "maintain"
+    assert maintain["policyTypes"] == ["Egress"]
+    (rule,) = maintain["egress"]
+    assert [peer["ipBlock"]["cidr"] for peer in rule["to"]] == ["10.0.0.0/16"]
+    assert {p["port"] for p in rule["ports"]} == {6443, 443}
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (("--set", "memory.enabled=true"), "memory.enabled needs cf_api_token in secret.files.worker"),
+        (MEMORY_ON[:4] + MEMORY_ON[6:], "memory.enabled needs cf_api_token in secret.files.jobs"),
+        (MEMORY_ON[:6], "memory.enabled needs config.SHERLOG_CF_ACCOUNT_ID"),
+        (
+            ("--set", "config.SHERLOG_MEMORY_ENABLED=true"),
+            "set memory.enabled, not config.SHERLOG_MEMORY_ENABLED",
+        ),
+    ],
+)
+def test_memory_misconfiguration_fails_the_render(args: tuple[str, ...], message: str) -> None:
+    rendered = _helm(*args)
+    assert rendered.returncode != 0
+    assert message in rendered.stderr

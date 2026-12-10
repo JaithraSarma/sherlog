@@ -31,7 +31,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: [migrate]
           env:
-            {{- include "sherlog.env" (dict "ctx" . "component" "jobs") | trim | nindent 12 }}
+            {{- include "sherlog.env" (dict "ctx" . "component" "migrate") | trim | nindent 12 }}
           resources:
             {{- toYaml .Values.migrate.resources | nindent 12 }}
           securityContext:
@@ -39,7 +39,7 @@ spec:
           volumeMounts:
             {{- include "sherlog.volumeMounts" . | nindent 12 }}
       volumes:
-        {{- include "sherlog.volumes" (dict "ctx" . "component" "jobs") | nindent 8 }}
+        {{- include "sherlog.volumes" (dict "ctx" . "component" "migrate") | nindent 8 }}
 ---
 apiVersion: batch/v1
 kind: CronJob
@@ -65,6 +65,8 @@ spec:
         spec:
           restartPolicy: Never
           serviceAccountName: {{ .Release.Name }}
+          # With incident memory on, maintain reads Deployments, StatefulSets and DaemonSets by name to prune
+          # memories of deleted workloads: the worker's hour-long projected token, never the automounted one.
           automountServiceAccountToken: false
           securityContext:
             {{- include "sherlog.podSecurityContext" . | nindent 12 }}
@@ -81,5 +83,11 @@ spec:
                 {{- include "sherlog.containerSecurityContext" . | nindent 16 }}
               volumeMounts:
                 {{- include "sherlog.volumeMounts" . | nindent 16 }}
+                {{- if .Values.memory.enabled }}
+                {{- include "sherlog.kubeApiMount" . | nindent 16 }}
+                {{- end }}
           volumes:
             {{- include "sherlog.volumes" (dict "ctx" . "component" "jobs") | nindent 12 }}
+            {{- if .Values.memory.enabled }}
+            {{- include "sherlog.kubeApiVolume" . | nindent 12 }}
+            {{- end }}

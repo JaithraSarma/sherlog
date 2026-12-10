@@ -42,25 +42,30 @@ capabilities:
 {{/*
 The secret files one component may mount, checked against what its code reads (src/sherlog): the api checks
 webhook, Slack-signature and read-API credentials; the worker calls the LLM providers, Slack, GitHub and
-Cloudflare; the migrate and maintain jobs only open the database. A key listed for the wrong component fails
-the render, so the internet-facing api never holds an LLM key and the worker, which reads attacker-influenced
-cluster data, never holds the api's bearer tokens.
-Called with (dict "ctx" $ "component" "api"|"worker"|"jobs").
+Cloudflare; the migrate and maintain jobs open the database, and maintain also embeds confirmed verdicts with
+Cloudflare when incident memory is on. A key listed for the wrong component fails the render, so the
+internet-facing api never holds an LLM key and the worker, which reads attacker-influenced cluster data, never
+holds the api's bearer tokens. "migrate" mounts `secret.files.jobs` without the Cloudflare token it never reads.
+Called with (dict "ctx" $ "component" "api"|"worker"|"jobs"|"migrate").
 */}}
 {{- define "sherlog.secretFiles" -}}
 {{- $allowed := dict
   "api" (list "database_url" "alertmanager_token" "api_read_token" "slack_signing_secret" "user_hash_salt")
   "worker" (list "database_url" "slack_bot_token" "github_token" "cf_api_token")
-  "jobs" (list "database_url") -}}
-{{- $files := index .ctx.Values.secret.files .component | default list -}}
+  "jobs" (list "database_url" "cf_api_token") -}}
+{{- $source := ternary "jobs" .component (eq .component "migrate") -}}
+{{- $files := index .ctx.Values.secret.files $source | default list -}}
 {{- /* An empty `items` would mount every key of the Secret, the opposite of the intent. */ -}}
 {{- if not (has "database_url" $files) }}
-{{- fail (printf "secret.files.%s must include database_url" .component) }}
+{{- fail (printf "secret.files.%s must include database_url" $source) }}
 {{- end }}
 {{- range $files }}
-{{- if not (or (has . (index $allowed $.component)) (and (eq $.component "worker") (hasSuffix "_api_key" .))) }}
-{{- fail (printf "secret.files.%s: %s is not read by the %s component" $.component . $.component) }}
+{{- if not (or (has . (index $allowed $source)) (and (eq $source "worker") (hasSuffix "_api_key" .))) }}
+{{- fail (printf "secret.files.%s: %s is not read by the %s component" $source . $source) }}
 {{- end }}
+{{- end }}
+{{- if eq .component "migrate" }}
+{{- $files = without $files "cf_api_token" }}
 {{- end }}
 {{- toJson $files -}}
 {{- end -}}
@@ -79,6 +84,11 @@ in a pod spec (where `kubectl describe` shows it) by mistake.
 - name: {{ $name }}
   value: {{ toString $value | quote }}
 {{- end }}
+{{- end }}
+{{- include "sherlog.checkMemory" .ctx }}
+{{- if and .ctx.Values.memory.enabled (has .component (list "worker" "jobs")) }}
+- name: SHERLOG_MEMORY_ENABLED
+  value: "true"
 {{- end }}
 {{- if eq .component "worker" }}
 - name: SHERLOG_LLM_PROVIDERS
@@ -116,4 +126,54 @@ in a pod spec (where `kubectl describe` shows it) by mistake.
       - key: {{ . }}
         path: {{ . }}
       {{- end }}
+{{- end -}}
+
+{{/*
+Incident memory (ADR 0013) has one switch, `memory.enabled`, so the worker and the maintain job cannot disagree.
+On, both embed with Workers AI, so both need the Cloudflare token and the account id.
+*/}}
+{{- define "sherlog.checkMemory" -}}
+{{- if hasKey .Values.config "SHERLOG_MEMORY_ENABLED" }}
+{{- fail "set memory.enabled, not config.SHERLOG_MEMORY_ENABLED" }}
+{{- end }}
+{{- if .Values.memory.enabled }}
+{{- range (list "worker" "jobs") }}
+{{- if not (has "cf_api_token" (index $.Values.secret.files . | default list)) }}
+{{- fail (printf "memory.enabled needs cf_api_token in secret.files.%s" .) }}
+{{- end }}
+{{- end }}
+{{- if not .Values.config.SHERLOG_CF_ACCOUNT_ID }}
+{{- fail "memory.enabled needs config.SHERLOG_CF_ACCOUNT_ID" }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+A ServiceAccount token that lives an hour and is rotated by the kubelet, mounted at the in-cluster config path
+the kubernetes client reads; for pods that read the cluster (the worker, and maintain with memory on).
+*/}}
+{{- define "sherlog.kubeApiMount" -}}
+- name: kube-api-access
+  mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+  readOnly: true
+{{- end -}}
+
+{{- define "sherlog.kubeApiVolume" -}}
+- name: kube-api-access
+  projected:
+    defaultMode: 0440
+    sources:
+      - serviceAccountToken:
+          path: token
+          expirationSeconds: 3600
+      - configMap:
+          name: kube-root-ca.crt
+          items:
+            - key: ca.crt
+              path: ca.crt
+      - downwardAPI:
+          items:
+            - path: namespace
+              fieldRef:
+                fieldPath: metadata.namespace
 {{- end -}}

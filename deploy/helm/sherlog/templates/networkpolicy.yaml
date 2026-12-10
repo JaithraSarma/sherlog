@@ -88,6 +88,33 @@ spec:
         {{- end }}
       ports:
         - {protocol: TCP, port: {{ .Values.worker.metricsPort }}}
+{{- if .Values.memory.enabled }}
+---
+# With incident memory on, maintain reads workloads by name to prune memories of deleted ones: the
+# kube-apiserver only, nothing else in the cluster.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-maintain
+  labels:
+    {{- include "sherlog.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "sherlog.selector" . | nindent 6 }}
+      app.kubernetes.io/component: maintain
+  policyTypes: [Egress]
+  egress:
+    - to:
+        {{- range $np.apiServerCIDRs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        {{- range $np.apiServerPorts }}
+        - {protocol: TCP, port: {{ . }}}
+        {{- end }}
+{{- end }}
 ---
 # The api: webhooks from Alertmanager, traffic from the ingress controller, and /metrics scrapes.
 apiVersion: networking.k8s.io/v1

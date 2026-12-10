@@ -47,25 +47,7 @@ spec:
             {{- include "sherlog.containerSecurityContext" . | nindent 12 }}
           volumeMounts:
             {{- include "sherlog.volumeMounts" . | nindent 12 }}
-            - name: kube-api-access
-              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
-              readOnly: true
+            {{- include "sherlog.kubeApiMount" . | nindent 12 }}
       volumes:
         {{- include "sherlog.volumes" (dict "ctx" . "component" "worker") | nindent 8 }}
-        - name: kube-api-access
-          projected:
-            defaultMode: 0440
-            sources:
-              - serviceAccountToken:
-                  path: token
-                  expirationSeconds: 3600
-              - configMap:
-                  name: kube-root-ca.crt
-                  items:
-                    - key: ca.crt
-                      path: ca.crt
-              - downwardAPI:
-                  items:
-                    - path: namespace
-                      fieldRef:
-                        fieldPath: metadata.namespace
+        {{- include "sherlog.kubeApiVolume" . | nindent 8 }}

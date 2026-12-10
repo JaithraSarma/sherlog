@@ -52,8 +52,17 @@ secret:
     api: [database_url, alertmanager_token, api_read_token]
     # Optional additions: slack_bot_token, github_token, cf_api_token, other providers' <name>_api_key.
     worker: [database_url, groq_api_key]
-    # migrate and maintain only open the database.
+    # migrate and maintain open the database; add cf_api_token with memory.enabled (maintain embeds with it,
+    # migrate never mounts it).
     jobs: [database_url]
+
+# Incident memory (ADR 0013), an experiment and off by default. On, the worker gets the incident_memory_search
+# tool and the maintain job remembers Slack-confirmed verdicts (Workers AI) and prunes memories of deleted
+# workloads (it then gets a projected ServiceAccount token and a route to the kube-apiserver, and reads only
+# Deployments, StatefulSets and DaemonSets by name). Needs cf_api_token in secret.files.worker and
+# secret.files.jobs and config.SHERLOG_CF_ACCOUNT_ID; the render fails without them.
+memory:
+  enabled: false
 
 api:
   replicas: 1
