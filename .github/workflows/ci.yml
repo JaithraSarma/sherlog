@@ -1,0 +1,160 @@
+# Every push and PR: lint, the security coverage gate, the full suite on Postgres, secret and dependency scans,
+# the Helm chart, the web viewer (once web/ exists) and the eval gate on replay. No job here sees a secret.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_FROZEN: "1"
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+
+  security-gate:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # 100% line+branch on the security primitives (constraint 12).
+      - run: >-
+          uv run pytest tests/security
+          --cov=sherlog.context.redact --cov=sherlog.context.sanitize --cov=sherlog.api.auth
+          --cov=sherlog.tools.gateway --cov-branch --cov-report=term-missing --cov-fail-under=100
+
+  test:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+        env:
+          # A throwaway service container reachable only from this job.
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      CI: "1"
+      SHERLOG_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run pytest --cov=sherlog --cov-report=term --cov-fail-under=80
+
+  gitleaks:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The CLI image rather than gitleaks-action, which needs a license for organisation repos. The container
+      # runs as another user than the checkout's owner, hence safe.directory.
+      - run: >-
+          docker run --rm -v "$PWD:/repo:ro"
+          -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo
+          ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          git --redact --no-banner --config /repo/.gitleaks.toml /repo
+
+  pip-audit:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # Audits exactly what the image installs: the locked runtime dependencies, hashes included.
+      - run: uv export --no-dev --no-emit-project --format requirements-txt -o "$RUNNER_TEMP/requirements.txt"
+      - run: >-
+          uvx --from pip-audit==2.10.1 pip-audit --strict --disable-pip --require-hashes
+          -r "$RUNNER_TEMP/requirements.txt"
+
+  helm:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: helm lint deploy/helm/sherlog
+      - run: helm lint deploy/helm/sherlog --set namespace.create=true --set ingress.enabled=true
+      # Renders the chart and asserts read-only RBAC, pod hardening and default-deny networking.
+      - run: uv run pytest tests/deploy
+
+  web:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The viewer arrives in a later change; until web/package.json exists every step below is skipped.
+      - if: hashFiles('web/package.json') != ''
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - if: hashFiles('web/package.json') != ''
+        run: npm ci
+      - if: hashFiles('web/package.json') != ''
+        run: npm run lint
+      - if: hashFiles('web/package.json') != ''
+        run: npm test
+      - if: hashFiles('web/package.json') != ''
+        run: npm run build
+
+  eval:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # Both arms over every scenario on replay (tool fixtures, LLM cassettes; no network, seconds), gated
+      # against the committed results: a regression or a stale cassette fails the build.
+      - run: uv run sherlog-eval run --arm baseline --scenarios all --runs 1 --out "$RUNNER_TEMP/baseline"
+      - run: uv run sherlog-eval compare evals/results/baseline/summary.json "$RUNNER_TEMP/baseline/summary.json"
+      - run: uv run sherlog-eval run --arm sherlog --scenarios all --runs 1 --out "$RUNNER_TEMP/sherlog"
+      - run: uv run sherlog-eval compare evals/results/sherlog/summary.json "$RUNNER_TEMP/sherlog/summary.json"

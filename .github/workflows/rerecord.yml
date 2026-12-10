@@ -1,0 +1,51 @@
+# Adding the `eval:rerecord` label to a PR re-records every LLM cassette against Groq, replays them into
+# evals/results/sherlog/, and pushes both to the PR branch for review.
+#
+# `pull_request`, never `pull_request_target`: the job runs the PR's own code with a secret and a write
+# token, so it must only ever run for branches of this repository. GitHub withholds secrets from fork PRs
+# under `pull_request` anyway; the head-repo check below makes the refusal explicit instead of a failed run.
+name: rerecord
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions: {}
+
+concurrency:
+  group: rerecord-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  rerecord:
+    if: >-
+      github.event.label.name == 'eval:rerecord'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    permissions:
+      # Pushing the new cassettes and results to the PR branch.
+      contents: write
+    env:
+      UV_FROZEN: "1"
+      SHERLOG_GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+    steps:
+      - name: require the Groq key
+        run: |
+          if [ -z "$SHERLOG_GROQ_API_KEY" ]; then echo "::error::GROQ_API_KEY secret is not set"; exit 1; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run sherlog-eval run --arm sherlog --scenarios all --runs 1 --record --provider groq --out "$RUNNER_TEMP/recorded"
+      # The committed results are always a replay of the committed cassettes, so CI's gate reproduces them.
+      - run: uv run sherlog-eval run --arm sherlog --scenarios all --runs 1 --out evals/results/sherlog
+      - name: push to the PR branch
+        env:
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          git add evals/cassettes evals/results/sherlog
+          if git diff --cached --quiet; then echo "nothing changed"; exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "chore: re-record LLM cassettes (eval:rerecord)"
+          # Pushes made with GITHUB_TOKEN do not start new workflow runs: re-run CI on the PR after reviewing.
+          git push origin "HEAD:${BRANCH}"

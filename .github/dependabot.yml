@@ -1,0 +1,23 @@
+# Weekly, grouped, so updates arrive as a few reviewable PRs rather than a stream. Actions and base images are
+# pinned by SHA/digest; dependabot bumps the pin and its version comment together.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule: {interval: weekly}
+    groups:
+      python: {patterns: ["*"]}
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}
+    groups:
+      actions: {patterns: ["*"]}
+  - package-ecosystem: docker
+    directory: /
+    schedule: {interval: weekly}
+  # The web viewer (web/) lands in a later change; until then this entry finds nothing to update.
+  - package-ecosystem: npm
+    directory: /web
+    schedule: {interval: weekly}
+    groups:
+      web: {patterns: ["*"]}
