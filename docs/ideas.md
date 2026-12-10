@@ -95,3 +95,6 @@ These gaps in the text rules are known and accepted for now:
   in either (a wrong pod regex, a dropped `reason="OOMKilled"`) would still produce plausible fixtures.
   Asserting the expected metric, namespace and pod regex in the query before answering would catch it, as
   would a test that rebuilds the fixtures and compares them with the committed ones.
+- **Memory at scale.** Incident-memory search sorts one category's rows exactly (ADR 0013). If a deployment's
+  memories grow large, switch the query to pgvector's iterative HNSW scan with the same filter instead of
+  dropping the materialised filter; add a test that a filtered search still returns k rows.
