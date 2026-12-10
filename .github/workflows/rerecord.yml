@@ -13,10 +13,6 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: rerecord-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
-
 jobs:
   record:
     if: >-
@@ -24,14 +20,20 @@ jobs:
       && github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.user.login != 'dependabot[bot]'
       && github.actor != 'dependabot[bot]'
+    # Job-level, so only runs that pass the label check join the group: adding any other label to the PR
+    # starts a run whose jobs are skipped and cannot displace a pending re-record.
+    concurrency:
+      group: rerecord-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     env:
       UV_FROZEN: "1"
-      SHERLOG_GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
     steps:
       - name: require the Groq key
+        env:
+          SHERLOG_GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         run: |
           if [ -z "$SHERLOG_GROQ_API_KEY" ]; then echo "::error::GROQ_API_KEY secret is not set"; exit 1; fi
       # The exact commit that was labelled, not whatever the branch points at by the time this runs.
@@ -40,7 +42,10 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: >-
+      # The key exists only in this step (and the check above): the replay below calls no model.
+      - env:
+          SHERLOG_GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: >-
           uv run sherlog-eval run --arm sherlog --scenarios all --runs 1 --record --provider groq
           --out "$RUNNER_TEMP/recorded"
       # The committed results are always a replay of the committed cassettes, so CI's gate reproduces them.
@@ -70,6 +75,12 @@ jobs:
         with:
           name: rerecorded
           path: evals
+      # The artifact was produced next to PR code: a symlink in it could make `git add` commit content from
+      # outside the two paths, so anything but directories and regular files fails the job.
+      - name: reject symlinks and special files
+        run: |
+          odd="$(find evals/cassettes evals/results/sherlog ! -type f ! -type d)"
+          if [ -n "$odd" ]; then printf '::error::not a regular file:\n%s\n' "$odd"; exit 1; fi
       - name: push to the PR branch
         env:
           BRANCH: ${{ github.event.pull_request.head.ref }}
