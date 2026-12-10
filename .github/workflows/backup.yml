@@ -1,5 +1,5 @@
 # Nightly logical backup of the Sherlog database (Supabase Free keeps none worth relying on): pg_dump, encrypted
-# to an age public key, streamed to a Cloudflare R2 bucket. Plaintext never touches the runner's disk. Skips
+# to an age public key, uploaded to a Cloudflare R2 bucket. Plaintext never touches the runner's disk. Skips
 # cleanly until every secret is configured. Restore: download, `age -d -i key.txt`, `pg_restore`.
 name: backup
 
@@ -42,11 +42,15 @@ jobs:
         run: |
           set -euo pipefail
           key="sherlog/$(date -u +%Y-%m-%dT%H%M%SZ).dump.age"
+          out="$RUNNER_TEMP/backup.dump.age"
           # pg_dump 18 reads any server up to 18 (Supabase runs 15-17). The URL reaches it through the
-          # environment, not argv, so it never shows in a process list.
+          # environment, not argv, so it never shows in a process list. Only ciphertext touches the disk.
           docker run --rm -e DATABASE_URL \
             postgres:18-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35 \
             sh -c 'exec pg_dump --format=custom --no-owner --no-privileges --dbname="$DATABASE_URL"' \
-            | age --encrypt --recipient "$AGE_RECIPIENT" \
-            | aws s3 cp - "s3://${R2_BUCKET}/${key}" --endpoint-url "$R2_ENDPOINT" --region auto
+            | age --encrypt --recipient "$AGE_RECIPIENT" --output "$out"
+          # Reached only if pg_dump and age both succeeded (pipefail): a dump that died mid-stream is never
+          # uploaded under a normal name where a restore would pick it as the newest.
+          aws s3 cp "$out" "s3://${R2_BUCKET}/${key}" --endpoint-url "$R2_ENDPOINT" --region auto
+          rm -f "$out"
           echo "uploaded ${key}" >>"$GITHUB_STEP_SUMMARY"
