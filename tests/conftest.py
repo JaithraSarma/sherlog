@@ -40,7 +40,11 @@ async def pg_pool(pg_url):
         await admin.wait()
         async with admin.connection() as conn:
             await conn.execute(f"CREATE SCHEMA {schema}")
-        pool = await open_pool(pg_url, min_size=1, max_size=8, options=f"-c search_path={schema}")
+            # Once per database, in `public`: created from a test schema, the extension would be dropped with
+            # it, and one left behind by an interrupted run would hide the `vector` type from every later one.
+            await conn.execute("CREATE EXTENSION IF NOT EXISTS vector SCHEMA public")
+        # `public` second, only so the `vector` type resolves; every table is created in the test's schema.
+        pool = await open_pool(pg_url, min_size=1, max_size=8, options=f"-c search_path={schema},public")
         try:
             await migrate(pool)
             yield pool
