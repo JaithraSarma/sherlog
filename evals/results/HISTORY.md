@@ -23,7 +23,9 @@ probe) rather than the cause (the dependency), and two follow-up calls asked for
 
 Recorded at b23c159, results at 7e78ca8. Replaced the n=2 cassettes of the four original scenarios
 (the Task 10 pre-fixes changed refusal-turn prompts). upstream-redis-down was not recorded (Groq quota); its
-Task 9 cassette was deleted as stale, so it reads "not recorded" until it is recorded again.
+Task 9 cassette was deleted as stale, so it reads "not recorded" until it is recorded again. It was recorded
+at cdf416b (readiness-probe, no culprit, 0.70) and the thirteen-scenario results replayed at ec9a8f6, which is
+what `evals/results/sherlog/` holds now.
 
 ## Sherlog arm with incident memory, hash embedder, n=1, four scenarios (Task 12)
 

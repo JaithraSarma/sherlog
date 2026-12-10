@@ -4,8 +4,17 @@ See [ADR 0001](adr/0001-model-pinning.md). Update this file, and re-run the eval
 
 | Role | Provider | Model | Pinned since | Eval snapshot |
 |---|---|---|---|---|
-| reasoning | Groq | `openai/gpt-oss-120b` | 2026-12 | none yet |
-| triage | Groq | `openai/gpt-oss-20b` | 2026-12 | none yet |
+| reasoning | Groq | `openai/gpt-oss-120b` | 2026-12 | n=1 spot check, 13 scenarios (ec9a8f6) |
+| triage | Groq | `openai/gpt-oss-20b` | 2026-12 | none: disabled in every eval run |
+
+The reasoning model's snapshot is one live run per scenario at temperature 1.0, seed 7, on synthetic
+fixtures (`evals/results/sherlog/`, read with [BENCHMARK.md](../BENCHMARK.md)). It is a spot check, not a
+capability estimate, and has no interval. The triage model has no eval snapshot: eval runs label log templates
+with code heuristics, and the model was exercised once by the opt-in live test `tests/live/test_triage_red_team.py`
+(see BENCHMARK.md, "Red team").
+
+Production investigations run at temperature 0 (the default `Settings.eval_temperature` applies to eval runs
+only); `reasoning_effort` is `low` and completions are capped at 1,200 tokens (triage: 1,000).
 
 ## Default rate limits
 
@@ -26,4 +35,6 @@ does not fit next to a local cluster on a 16 GB development machine.
 
 ## Previously working models
 
-None yet. Keep the last three here, each with its eval snapshot.
+None yet: gpt-oss-120b and gpt-oss-20b are the first pins. Keep the last three here, each with its eval
+snapshot. Groq dropped `llama-3.1-8b-instant` and `llama-3.3-70b-versatile` from its free tier in August 2026,
+before Sherlog pinned anything (ADR 0001).
