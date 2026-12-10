@@ -6,7 +6,8 @@ because a transaction held across an investigation would pin the vacuum horizon 
 after the claim is guarded by `lease_id`, so a worker whose lease was reclaimed can no longer touch the job.
 
 Callers pass alerts already redacted (`integrations.alertmanager.stored_alert`); the other free text this
-module persists (errors, checkpoints, results) is redacted here, at the write.
+module persists (errors, checkpoints, results) is redacted here, at the write. Everything written is passed
+through `pg_safe` here too, so a NUL in an alert or a model's reply cannot make a write fail.
 """
 
 import uuid
@@ -18,7 +19,7 @@ from typing import Any, Literal
 from psycopg.types.json import Jsonb
 
 from sherlog.context.redact import redact
-from sherlog.store.db import Pool, connection
+from sherlog.store.db import Pool, connection, pg_safe
 
 DEFAULT_LEASE_S = 120
 # Coalesced alerts beyond this are counted (alerts_dropped), not stored: a storm must not grow one row without
@@ -118,6 +119,7 @@ class Queue:
         """Attach a (redacted) alert to the live job for `key`, else to a job with that key finished within
         the coalesce window (a re-fire, if the alert started after that job finished), else start a new
         job."""
+        alert = pg_safe(alert)
         params = {
             "key": key,
             "alerts": Jsonb([alert]),
@@ -288,7 +290,7 @@ class Queue:
              WHERE id = %(id)s AND lease_id = %(lease_id)s AND state = 'running'
             RETURNING id
             """,
-            {"id": job_id, "lease_id": lease_id, "data": Jsonb(redact(data))},
+            {"id": job_id, "lease_id": lease_id, "data": Jsonb(pg_safe(redact(data)))},
         )
         return row is not None
 
@@ -306,10 +308,10 @@ class Queue:
             {
                 "id": job_id,
                 "lease_id": lease_id,
-                "verdict": None if result.verdict is None else Jsonb(redact(result.verdict)),
-                "ledger": Jsonb(redact(result.ledger)),
-                "stopped_by": result.stopped_by,
-                "provider": result.provider,
+                "verdict": None if result.verdict is None else Jsonb(pg_safe(redact(result.verdict))),
+                "ledger": Jsonb(pg_safe(redact(result.ledger))),
+                "stopped_by": pg_safe(result.stopped_by),
+                "provider": pg_safe(result.provider),
                 "tokens": result.tokens,
                 "tool_calls": result.tool_calls,
             },
@@ -335,7 +337,7 @@ class Queue:
             {
                 "id": job_id,
                 "lease_id": lease_id,
-                "error": redact(error),
+                "error": pg_safe(redact(error)),
                 "base": self.base_backoff_s,
                 "cap": self.max_backoff_s,
             },
@@ -409,7 +411,12 @@ class Queue:
         async with connection(self.pool) as conn:
             await conn.execute(
                 sql,  # type: ignore[arg-type]  # fixed SQL from this module
-                {"id": n.id, "ts": ts, "seen": n.refires, "error": None if error is None else redact(error)},
+                {
+                    "id": n.id,
+                    "ts": ts,
+                    "seen": n.refires,
+                    "error": None if error is None else pg_safe(redact(error)),
+                },
             )
 
     async def stats(self) -> QueueStats:

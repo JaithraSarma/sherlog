@@ -2,7 +2,7 @@
 
 from psycopg.types.json import Jsonb
 
-from sherlog.store.db import Pool, connection
+from sherlog.store.db import Pool, connection, pg_safe
 from sherlog.tools.recorder import ToolCallRecord
 
 
@@ -11,7 +11,8 @@ class PgRecorder:
         self.pool = pool
 
     async def record(self, rec: ToolCallRecord) -> None:
-        """Insert one call. A repeated (investigation, attempt, step) is a gateway bug and raises."""
+        """Insert one call. A repeated (investigation, attempt, step) is a gateway bug and raises. Tool names
+        and args may be the model's raw text, so they are made storable (`pg_safe`) like the response."""
         async with connection(self.pool) as conn:
             await conn.execute(
                 """
@@ -23,9 +24,9 @@ class PgRecorder:
                     rec.investigation_id,
                     rec.attempt,
                     rec.step,
-                    rec.tool,
-                    Jsonb(rec.args),
-                    Jsonb(rec.response),
+                    pg_safe(rec.tool),
+                    Jsonb(pg_safe(rec.args)),
+                    Jsonb(pg_safe(rec.response)),
                     rec.is_error,
                     rec.duration_ms,
                     rec.truncated,

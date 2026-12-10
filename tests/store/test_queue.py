@@ -612,3 +612,53 @@ async def test_a_successful_post_resets_the_retry_budget_for_the_next_message(pg
         assert note is not None and note.kind == "refire"
         await q.record_notification(note, ts=None, error="timeout")
         await execute(pg_pool, "UPDATE investigations SET notify_after = NULL")
+
+
+# --- text Postgres cannot store (F1) ---
+
+
+def test_pg_safe_strips_what_postgres_cannot_store_from_every_string():
+    from sherlog.store.db import pg_safe
+
+    value = {"a\x00": ["x\x01y", ("\ud800ok", 3)], "keep": "tab\tnl\ncr\r", "n": None, "f": 1.5}
+    assert pg_safe(value) == {"a": ["xy", ("ok", 3)], "keep": "tab\tnl\ncr\r", "n": None, "f": 1.5}
+    assert pg_safe("del\x7f") == "del"
+
+
+@pg
+async def test_an_alert_with_a_nul_and_control_chars_is_queued_without_them(pg_pool):
+    q = make_queue(pg_pool)
+    result = await enqueue(q, alert(description="disk\u0000 full\x07\tsoon\ud800", **{"k\u0000ey": "v"}))
+    assert result.outcome is EnqueueOutcome.NEW
+    [row] = await rows(pg_pool)
+    assert row["alerts"][0]["annotations"] == {"description": "disk full\tsoon", "key": "v"}
+
+
+@pg
+async def test_checkpoint_complete_and_fail_store_text_with_a_nul(pg_pool):
+    q = make_queue(pg_pool)
+    await enqueue(q, alert())
+    job = await q.claim("w1")
+    finding = {"id": "F1", "claim": "pod\u0000 OOMKilled", "evidence_ref": "tool_call://kube_events/1"}
+    action = {"name": "kube_events", "arguments": '{"namespace": "shop\u0000"}'}
+    assert await q.checkpoint(job.id, job.lease_id, {"queue": [action], "ledger": {"findings": [finding]}})
+    [row] = await rows(pg_pool)
+    assert row["checkpoint"]["ledger"]["findings"][0]["claim"] == "pod OOMKilled"
+    assert row["checkpoint"]["queue"][0]["arguments"] == '{"namespace": "shop"}'
+    assert await q.fail(job.id, job.lease_id, "ValueError: bad\u0000 reply") == "ready"
+    [row] = await rows(pg_pool)
+    assert row["last_error"] == "ValueError: bad reply"
+    await execute(pg_pool, "UPDATE investigations SET run_after = now()")
+    job = await q.claim("w1")
+    verdict = Completion(
+        verdict={"primary_category": "memory-limit", "summary": "OOM\u0000 killed"},
+        ledger={"next_id": 2, "findings": [finding]},
+        stopped_by="concluded",
+        provider="groq",
+        tokens=10,
+        tool_calls=1,
+    )
+    assert await q.complete(job.id, job.lease_id, verdict)
+    [row] = await rows(pg_pool)
+    assert row["verdict"]["summary"] == "OOM killed"
+    assert row["ledger"]["findings"][0]["claim"] == "pod OOMKilled"

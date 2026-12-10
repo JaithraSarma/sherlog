@@ -12,7 +12,7 @@ from sherlog.context.redact import redact
 from sherlog.errors import FrameworkError, ToolError
 from sherlog.memory.embed import Embedder
 from sherlog.memory.store import PgMemoryStore, forget_disconfirmed, remember_confirmed
-from sherlog.store.db import Pool, connection
+from sherlog.store.db import Pool, connection, pg_safe
 from sherlog.tools.kube import Kube
 
 log = logging.getLogger(__name__)
@@ -143,6 +143,6 @@ async def memory_upkeep(
             await conn.execute(
                 "INSERT INTO audit_log (actor, action, details)"
                 " VALUES ('sherlog maintain', 'memory_upkeep_failed', %s)",
-                (Jsonb({"failures": failures}),),
+                (Jsonb(pg_safe({"failures": failures})),),
             )
     return MemoryUpkeep(forgotten, pruned, remembered, tuple(failures))

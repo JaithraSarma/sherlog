@@ -93,6 +93,21 @@ async def test_webhook_enqueues_firing_alerts_and_coalesces_by_workload(pg_pool)
     assert row == {"dedup_key": "shop|cart", "n": 2}
 
 
+async def test_a_nul_in_one_alert_does_not_fail_the_group(pg_pool):
+    # Postgres refuses NUL in text and jsonb; before the fix the whole group 500ed on every retry.
+    bad = am_alert() | {"annotations": {"summary": "crash\u0000 looping"}}
+    async with client(create_app(settings(), pool=pg_pool)) as c:
+        response = await c.post(
+            "/v1/alertmanager", json=webhook(bad, am_alert(namespace="other")), headers=AM_AUTH
+        )
+    assert response.status_code == 202
+    assert [i["outcome"] for i in response.json()["investigations"]] == ["new", "new"]
+    stored = await fetch(
+        pg_pool, "SELECT alerts -> 0 -> 'annotations' ->> 'summary' AS s FROM investigations"
+    )
+    assert {"crash looping", "Pod is crash looping."} == {row["s"] for row in stored}
+
+
 @pytest.mark.parametrize(
     "headers",
     [

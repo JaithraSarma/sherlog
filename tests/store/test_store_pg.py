@@ -107,6 +107,19 @@ async def test_recorder_persists_calls_and_steps_read_back_in_order(pg_pool):
     assert steps[1].args == {"namespace": "shop"}
 
 
+async def test_recorder_stores_tool_names_args_and_responses_with_a_nul(pg_pool):
+    inv = await new_investigation(pg_pool)
+    rec = record(str(inv), 1, response={"error": "no such\u0000 workload"}, is_error=True)
+    rec = rec.model_copy(update={"tool": "kube\u0000_events", "args": {"namespace": "sh\u0000op"}})
+    await PgRecorder(pg_pool).record(rec)
+    [step] = await tool_steps(pg_pool, inv)
+    assert (step.tool, step.args, step.response) == (
+        "kube_events",
+        {"namespace": "shop"},
+        {"error": "no such workload"},
+    )
+
+
 async def test_recorder_rejects_a_duplicate_step(pg_pool):
     recorder = PgRecorder(pg_pool)
     await recorder.record(record("mcp-session", 1))

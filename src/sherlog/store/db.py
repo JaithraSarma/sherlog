@@ -1,6 +1,7 @@
 """Postgres access: one async connection pool per process, and the plain-SQL migration runner."""
 
 import asyncio
+import re
 import selectors
 import sys
 from collections.abc import AsyncIterator
@@ -21,6 +22,25 @@ Pool = AsyncConnectionPool[AsyncConnection[dict[str, Any]]]
 
 # Any constant works; it only has to be the same for every process that runs migrations.
 _MIGRATION_LOCK = 0x5E4E106
+# Postgres refuses NUL in text and `\u0000` in jsonb, and UTF-8 cannot encode a lone surrogate (JSON may
+# escape one). The other C0 controls and DEL are stored fine but are never text anyone wrote on purpose.
+# Tab, newline and carriage return stay.
+_NOT_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]")
+
+
+def pg_safe[T](value: T) -> T:
+    """`value` with every string in it (dict keys too) stripped of what Postgres cannot store as text.
+
+    Applied at every write of free text or JSON: one attacker- or model-written NUL must not turn an alert
+    or an investigation's result into a write that fails the same way on every retry.
+    """
+    if isinstance(value, str):
+        return _NOT_TEXT.sub("", value)  # type: ignore[return-value]  # str in, str out
+    if isinstance(value, dict):
+        return {pg_safe(k): pg_safe(v) for k, v in value.items()}  # type: ignore[return-value]
+    if isinstance(value, list | tuple):
+        return type(value)(pg_safe(v) for v in value)  # type: ignore[return-value]
+    return value
 
 
 def event_loop() -> asyncio.AbstractEventLoop:
