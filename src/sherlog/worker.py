@@ -46,7 +46,6 @@ from sherlog.observability import (
     QUEUE_DEPTH,
     QUEUE_OLDEST_READY_AGE,
     InstrumentedRecorder,
-    configure_logging,
     configure_tracing,
     investigation_context,
     record_error,
@@ -60,7 +59,7 @@ from sherlog.sweep import first_sweep
 from sherlog.tools.gateway import ToolGateway, ToolResult
 from sherlog.tools.kube import Kube
 from sherlog.tools.recorder import Recorder, ToolCallRecord
-from sherlog.tools.registry import ToolContext, build_registry
+from sherlog.tools.registry import Tool, ToolContext, build_registry
 from sherlog.verdict import FindingsLedger, Verdict
 
 log = logging.getLogger(__name__)
@@ -536,9 +535,15 @@ async def _wait(stop: anyio.Event, seconds: float) -> None:
         await stop.wait()
 
 
-def live_gateway_factory(settings: Settings, kube: Kube, memory: MemoryStore | None = None) -> GatewayFactory:
-    """Gateways over every registered tool against the live cluster, one per attempt."""
-    tools = build_registry(settings)
+def live_gateway_factory(
+    settings: Settings,
+    kube: Kube,
+    memory: MemoryStore | None = None,
+    tools: dict[str, Tool] | None = None,
+) -> GatewayFactory:
+    """Gateways over every registered tool (`tools`, else the registry) against the live cluster, one per
+    attempt."""
+    tools = tools if tools is not None else build_registry(settings)
     ctx = ToolContext(settings=settings, kube=kube, memory=memory)
 
     def make(job: Job, recorder: Recorder, start_step: int) -> ToolGateway:
@@ -561,7 +566,7 @@ async def serve(settings: Settings, stop: anyio.Event) -> None:
                 if settings.memory_enabled
                 else None
             )
-            make_gateway = live_gateway_factory(settings, Kube.from_environment(settings), memory)
+            make_gateway = live_gateway_factory(settings, Kube.from_environment(settings), memory, tools)
             queue = Queue(
                 pool, coalesce_window_s=settings.coalesce_window_s, stale_after_s=settings.stale_after_s
             )
@@ -596,9 +601,8 @@ async def serve(settings: Settings, stop: anyio.Event) -> None:
 
 
 def main(settings: Settings) -> None:
-    """`sherlog worker`: JSON logs, optional tracing, metrics on `worker_metrics_host:port`; SIGTERM or SIGINT
-    stops claiming."""
-    configure_logging()
+    """`sherlog worker`: optional tracing, metrics on `worker_metrics_host:port`; SIGTERM or SIGINT stops
+    claiming. JSON logging is already set up by `sherlog.cli`."""
     configure_tracing(os.environ, "sherlog-worker")
     if settings.worker_metrics_port:
         start_http_server(settings.worker_metrics_port, addr=settings.worker_metrics_host)

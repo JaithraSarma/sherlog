@@ -47,7 +47,7 @@ from sherlog.config import Settings
 from sherlog.errors import DatabaseUnavailable
 from sherlog.integrations.alertmanager import AlertmanagerWebhook, dedup_key, stored_alert
 from sherlog.integrations.slack import FEEDBACK_CORRECT, FEEDBACK_WRONG
-from sherlog.observability import configure_logging, configure_tracing
+from sherlog.observability import configure_tracing
 from sherlog.store.db import Pool, database_url, open_pool
 from sherlog.store.investigations import (
     get_investigation,
@@ -317,8 +317,8 @@ def create_app(
 
 
 def main(settings: Settings, host: str, port: int) -> None:
-    """`sherlog api`: serve with uvicorn, logging through the redacting JSON handler."""
-    configure_logging()
+    """`sherlog api`: serve with uvicorn, logging through the redacting JSON handler (`sherlog.cli` set it
+    up before anything else ran)."""
     configure_tracing(os.environ, "sherlog-api")
     uvicorn.run(
         create_app(settings),
