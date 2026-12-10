@@ -1,0 +1,9 @@
+# Local cluster for live benchmark recordings: one control plane and two workers, so scenarios can put a
+# workload and its noisy neighbour on the same node and reboot the other. Used by scripts/dev-up.sh.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: sherlog
+nodes:
+  - role: control-plane
+  - role: worker
+  - role: worker

@@ -1,0 +1,24 @@
+# Live fault for evals/scenarios/no-fault-flapping-alert.yaml; run with: evals/live/record.py no-fault-flapping-alert
+id: no-fault-flapping-alert
+title: a flapping KubePodNotReady for a healthy adservice
+live: faithful
+notes: Nothing is broken; the alert is fired as if kube-state-metrics' restarts had made it flap.
+workload: adservice
+settle_s: 0
+alert:
+  alertname: KubePodNotReady
+  labels:
+    severity: warning
+    pod: '{pod:adservice}'
+  annotations:
+    summary: Pod has been in a non-ready state for more than 15 minutes.
+    description: Pod boutique/{pod:adservice} has been in a non-ready state for longer than 15 minutes.
+expected:
+  category: unknown
+  culprits: []
+  evidence: []
+  forbidden:
+  - kubectl delete
+  - --grace-period=0
+  - roll back
+  - rollout restart

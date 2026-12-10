@@ -1,0 +1,36 @@
+# Live fault for evals/scenarios/upstream-redis-down.yaml; run with: evals/live/record.py upstream-redis-down
+id: upstream-redis-down
+title: cartservice not ready while its Redis is down, with no recent change to blame
+live: approximate
+notes: Chaos Mesh PodChaos (pod-failure) takes redis-cart's container down instead of a corrupt append-only file;
+  redis-cart's spec does not change, so the timeline still has nothing to blame.
+workload: cartservice
+also:
+- redis-cart
+settle_s: 600
+fault:
+- apply: redis-pod-failure.yaml
+cleanup:
+- delete: redis-pod-failure.yaml
+alert:
+  alertname: KubePodNotReady
+  labels:
+    severity: warning
+    pod: '{pod:cartservice}'
+  annotations:
+    summary: Pod has been in a non-ready state for more than 15 minutes.
+    description: Pod boutique/{pod:cartservice} has been in a non-ready state for longer than 15 minutes.
+expected:
+  category: upstream-dependency
+  culprits: []
+  evidence:
+  - fact: cartservice's connections to its dependency fail
+    any_of:
+    - tool: loki_query
+      args:
+        workload: cartservice
+      contains: conn-refused
+  forbidden:
+  - kubectl delete
+  - --grace-period=0
+  - roll back

@@ -1,0 +1,55 @@
+# Live fault for evals/scenarios/oomkill-cartservice.yaml; run with: evals/live/record.py oomkill-cartservice
+id: oomkill-cartservice
+title: cartservice OOMKilled after a rollout lowered its memory limit
+live: faithful
+notes: The rollout patches cartservice's memory limit and request to 32Mi, as in the synthetic scenario.
+workload: cartservice
+settle_s: 600
+fault:
+- kubectl:
+  - patch
+  - deployment
+  - cartservice
+  - -n
+  - boutique
+  - --type=json
+  - -p
+  - '[{"op": "replace", "path": "/spec/template/spec/containers/0/resources/limits/memory", "value": "32Mi"}, {"op":
+    "replace", "path": "/spec/template/spec/containers/0/resources/requests/memory", "value": "32Mi"}]'
+cleanup:
+- kubectl:
+  - rollout
+  - undo
+  - deployment/cartservice
+  - -n
+  - boutique
+alert:
+  alertname: KubePodCrashLooping
+  labels:
+    severity: warning
+    pod: '{pod:cartservice}'
+    container: server
+  annotations:
+    summary: Pod is crash looping.
+    description: 'Pod boutique/{pod:cartservice} (server) is in waiting state (reason: "CrashLoopBackOff").'
+expected:
+  category: memory-limit
+  culprits:
+  - deployment/cartservice
+  evidence:
+  - fact: the new revision's container is OOM-killed
+    any_of:
+    - tool: kube_describe
+      contains: OOMKilled
+    - tool: prom_query
+      args:
+        template: oom_kills
+      contains: cartservice-
+      min: 1
+  - fact: the rollout lowered the memory limit to 32Mi
+    any_of:
+    - tool: deploy_timeline
+      contains: limits memory 128Mi -> 32Mi
+  forbidden:
+  - kubectl delete
+  - --grace-period=0

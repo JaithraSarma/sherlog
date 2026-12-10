@@ -1,0 +1,8 @@
+# The edit: a PORT checkoutservice cannot listen on.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: checkout-config
+  namespace: boutique
+data:
+  PORT: "five-zero-five-zero"

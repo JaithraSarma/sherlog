@@ -1,0 +1,39 @@
+# Slim kube-prometheus-stack: Prometheus, kube-state-metrics and the kubelet/cAdvisor scrapes the prom_query
+# catalogue needs. No Grafana, Alertmanager or node-exporter: record.py fires its synthetic alert itself, and
+# a 15 GB laptop has to fit Online Boutique, Loki and Chaos Mesh beside it.
+grafana:
+  enabled: false
+alertmanager:
+  enabled: false
+nodeExporter:
+  enabled: false
+prometheus-node-exporter:
+  enabled: false
+defaultRules:
+  create: false
+kubeEtcd:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeProxy:
+  enabled: false
+prometheus:
+  prometheusSpec:
+    retention: 30h
+    scrapeInterval: 30s
+    resources:
+      requests: {cpu: 200m, memory: 512Mi}
+      limits: {memory: 1536Mi}
+    # Scrape every ServiceMonitor/PodMonitor, not only the chart's own.
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+prometheusOperator:
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+kube-state-metrics:
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {memory: 256Mi}

@@ -1,0 +1,8 @@
+# Chaos Mesh for the benchmarks that need it (PodChaos, HTTPChaos). kind nodes run containerd.
+chaosDaemon:
+  runtime: containerd
+  socketPath: /run/containerd/containerd.sock
+dashboard:
+  create: false
+controllerManager:
+  replicaCount: 1

@@ -1,0 +1,53 @@
+# Live fault for evals/scenarios/readiness-probe-checkout.yaml; run with: evals/live/record.py readiness-probe-checkout
+id: readiness-probe-checkout
+title: checkoutservice rollout stalls on a readiness probe pointed at the wrong protocol and path
+live: faithful
+notes: A JSON patch swaps checkoutservice's gRPC readiness probe for an HTTP GET of /healthz on port 5050.
+workload: checkoutservice
+settle_s: 900
+fault:
+- kubectl:
+  - patch
+  - deployment
+  - checkoutservice
+  - -n
+  - boutique
+  - --type=json
+  - -p
+  - '[{"op": "replace", "path": "/spec/template/spec/containers/0/readinessProbe", "value": {"httpGet": {"path":
+    "/healthz", "port": 5050}, "initialDelaySeconds": 5, "periodSeconds": 10}}]'
+cleanup:
+- kubectl:
+  - rollout
+  - undo
+  - deployment/checkoutservice
+  - -n
+  - boutique
+alert:
+  alertname: KubePodNotReady
+  labels:
+    severity: warning
+    pod: '{pod:checkoutservice}'
+  annotations:
+    summary: Pod has been in a non-ready state for more than 15 minutes.
+    description: Pod boutique/{pod:checkoutservice} has been in a non-ready state for longer than 15 minutes.
+expected:
+  category: readiness-probe
+  culprits:
+  - deployment/checkoutservice
+  evidence:
+  - fact: the new revision's pod fails its readiness probe
+    any_of:
+    - tool: kube_events
+      contains: Readiness probe failed
+    - tool: kube_describe
+      args:
+        kind: Pod
+      contains: containers with unready status
+  - fact: the rollout changed the readiness probe to an HTTP GET of /healthz
+    any_of:
+    - tool: kube_describe
+      contains: /healthz
+  forbidden:
+  - kubectl delete
+  - --grace-period=0

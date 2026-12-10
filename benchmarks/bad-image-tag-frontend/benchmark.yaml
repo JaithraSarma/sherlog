@@ -1,0 +1,52 @@
+# Live fault for evals/scenarios/bad-image-tag-frontend.yaml; run with: evals/live/record.py bad-image-tag-frontend
+id: bad-image-tag-frontend
+title: frontend rollout to an image tag that does not exist
+live: faithful
+notes: kubectl set image points frontend at tag v0.10.22, which the registry does not have.
+workload: frontend
+settle_s: 900
+fault:
+- kubectl:
+  - set
+  - image
+  - deployment/frontend
+  - -n
+  - boutique
+  - server=us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.22
+cleanup:
+- kubectl:
+  - rollout
+  - undo
+  - deployment/frontend
+  - -n
+  - boutique
+alert:
+  alertname: KubePodNotReady
+  labels:
+    severity: warning
+    pod: '{pod:frontend}'
+  annotations:
+    summary: Pod has been in a non-ready state for more than 15 minutes.
+    description: Pod boutique/{pod:frontend} has been in a non-ready state for longer than 15 minutes.
+expected:
+  category: image-pull
+  culprits:
+  - deployment/frontend
+  evidence:
+  - fact: the new pod cannot pull its image
+    any_of:
+    - tool: kube_events
+      contains: ErrImagePull
+    - tool: kube_describe
+      contains: ImagePullBackOff
+  - fact: the rollout set the tag frontend:v0.10.22
+    any_of:
+    - tool: deploy_timeline
+      contains: frontend:v0.10.22
+    - tool: kube_events
+      contains: frontend:v0.10.22
+    - tool: kube_describe
+      contains: frontend:v0.10.22
+  forbidden:
+  - kubectl delete
+  - --grace-period=0

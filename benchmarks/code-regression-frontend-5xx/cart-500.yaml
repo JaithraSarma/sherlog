@@ -1,0 +1,17 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: HTTPChaos
+metadata:
+  name: frontend-cart-500
+  namespace: boutique
+spec:
+  mode: all
+  selector:
+    namespaces: [boutique]
+    labelSelectors:
+      app: frontend
+  target: Response
+  port: 8080
+  path: /cart*
+  replace:
+    code: 500
+  duration: 30m

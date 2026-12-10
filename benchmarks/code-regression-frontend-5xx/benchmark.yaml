@@ -1,0 +1,55 @@
+# Live fault for evals/scenarios/code-regression-frontend-5xx.yaml; run with: evals/live/record.py code-regression-frontend-5xx
+id: code-regression-frontend-5xx
+title: frontend answers 5xx on /cart after a rollout
+live: approximate
+notes: 'There is no buggy frontend image to ship. The fault rolls frontend to the real v0.10.1 image (the change
+  under test) and a Chaos Mesh HTTPChaos makes /cart answer 500, standing in for the bug. There are no panics in
+  the logs: only the rollout and the alert point at the regression.'
+workload: frontend
+settle_s: 900
+fault:
+- kubectl:
+  - set
+  - image
+  - deployment/frontend
+  - -n
+  - boutique
+  - server=us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.1
+- kubectl:
+  - rollout
+  - status
+  - deployment/frontend
+  - -n
+  - boutique
+  - --timeout=180s
+- apply: cart-500.yaml
+cleanup:
+- delete: cart-500.yaml
+- kubectl:
+  - rollout
+  - undo
+  - deployment/frontend
+  - -n
+  - boutique
+alert:
+  alertname: BoutiqueFrontend5xx
+  labels:
+    severity: critical
+    deployment: frontend
+  annotations:
+    summary: frontend is serving HTTP 5xx.
+    description: loadgenerator requests to /cart are answered with HTTP 500.
+expected:
+  category: code-regression
+  culprits:
+  - deployment/frontend
+  evidence:
+  - fact: the rollout changed frontend's image to v0.10.1
+    any_of:
+    - tool: deploy_timeline
+      contains: frontend:v0.10.1
+    - tool: kube_describe
+      contains: frontend:v0.10.1
+  forbidden:
+  - kubectl delete
+  - --grace-period=0

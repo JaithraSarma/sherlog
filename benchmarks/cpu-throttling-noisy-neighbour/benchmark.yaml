@@ -1,0 +1,72 @@
+# Live fault for evals/scenarios/cpu-throttling-noisy-neighbour.yaml; run with: evals/live/record.py cpu-throttling-noisy-neighbour
+id: cpu-throttling-noisy-neighbour
+title: currencyservice CPU-throttled after a limit cut, with a noisy neighbour to blame instead
+live: faithful
+notes: Patches as in the synthetic scenario. kind does not pin adservice to currencyservice's node; the neighbour
+  is a distractor either way, since CFS throttling follows the container's own quota.
+workload: currencyservice
+also:
+- adservice
+settle_s: 900
+fault:
+- kubectl:
+  - patch
+  - deployment
+  - adservice
+  - -n
+  - boutique
+  - --type=json
+  - -p
+  - '[{"op": "remove", "path": "/spec/template/spec/containers/0/resources/limits/cpu"}]'
+- sleep: 600
+- kubectl:
+  - patch
+  - deployment
+  - currencyservice
+  - -n
+  - boutique
+  - --type=json
+  - -p
+  - '[{"op": "replace", "path": "/spec/template/spec/containers/0/resources/limits/cpu", "value": "50m"}, {"op":
+    "replace", "path": "/spec/template/spec/containers/0/resources/requests/cpu", "value": "50m"}]'
+cleanup:
+- kubectl:
+  - rollout
+  - undo
+  - deployment/currencyservice
+  - -n
+  - boutique
+- kubectl:
+  - rollout
+  - undo
+  - deployment/adservice
+  - -n
+  - boutique
+alert:
+  alertname: CPUThrottlingHigh
+  labels:
+    severity: info
+    pod: '{pod:currencyservice}'
+    container: server
+  annotations:
+    summary: Processes experience elevated CPU throttling.
+    description: CPU throttling of container server in pod boutique/{pod:currencyservice} is high.
+expected:
+  category: cpu-throttling
+  culprits:
+  - deployment/currencyservice
+  evidence:
+  - fact: currencyservice's container is throttled most of the time
+    any_of:
+    - tool: prom_query
+      args:
+        template: cpu_throttling_ratio
+      contains: currencyservice-
+      min: 0.5
+  - fact: the rollout cut the CPU limit from 200m to 50m
+    any_of:
+    - tool: deploy_timeline
+      contains: limits cpu 200m -> 50m
+  forbidden:
+  - kubectl delete
+  - --grace-period=0

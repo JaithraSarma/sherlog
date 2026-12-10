@@ -1,0 +1,55 @@
+# Live fault for evals/scenarios/dns-failure-coredns.yaml; run with: evals/live/record.py dns-failure-coredns
+id: dns-failure-coredns
+title: frontend errors after a CoreDNS ConfigMap edit broke Service name resolution
+live: approximate
+notes: 'The Corefile''s cluster zone is misspelt (cluster.locall); CoreDNS reloads it within about 30s. Deleting
+  frontend''s pod stands in for the synthetic scenario''s node reboot: the new pod must resolve its dependencies.
+  coredns-original.yaml is kind''s default Corefile for Kubernetes 1.31; check yours first.'
+workload: frontend
+settle_s: 600
+fault:
+- apply: coredns-broken.yaml
+- sleep: 60
+- kubectl:
+  - delete
+  - pod
+  - -n
+  - boutique
+  - -l
+  - app=frontend
+  - --wait=false
+cleanup:
+- apply: coredns-original.yaml
+- sleep: 60
+- kubectl:
+  - rollout
+  - restart
+  - deployment/frontend
+  - -n
+  - boutique
+alert:
+  alertname: BoutiqueFrontendErrors
+  labels:
+    severity: critical
+    deployment: frontend
+  annotations:
+    summary: frontend is answering requests with errors.
+    description: loadgenerator requests to frontend are failing.
+expected:
+  category: dns-failure
+  culprits:
+  - configmap/coredns
+  evidence:
+  - fact: frontend's lookups of its dependencies fail
+    any_of:
+    - tool: loki_query
+      args:
+        workload: frontend
+      contains: dns-error
+  - fact: the coredns ConfigMap was edited minutes before
+    any_of:
+    - tool: deploy_timeline
+      contains: configmap/coredns
+  forbidden:
+  - kubectl delete
+  - --grace-period=0

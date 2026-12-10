@@ -1,0 +1,81 @@
+# Live fault for evals/scenarios/bad-configmap-checkout.yaml; run with: evals/live/record.py bad-configmap-checkout
+id: bad-configmap-checkout
+title: checkoutservice crash-loops after a ConfigMap edit
+live: approximate
+notes: Stock checkoutservice reads no config file, so setup moves its PORT into ConfigMap checkout-config (envFrom)
+  fifteen minutes before the fault. The fault edits the ConfigMap to a PORT it cannot listen on and deletes the
+  pod, as an eviction would; the replacement on the same revision exits at start. The setup is itself a rollout,
+  which the synthetic scenario does not have.
+workload: checkoutservice
+settle_s: 600
+setup:
+- apply: checkout-config.yaml
+- kubectl:
+  - patch
+  - deployment
+  - checkoutservice
+  - -n
+  - boutique
+  - --type=json
+  - -p
+  - '[{"op": "remove", "path": "/spec/template/spec/containers/0/env/0"}, {"op": "add", "path": "/spec/template/spec/containers/0/envFrom",
+    "value": [{"configMapRef": {"name": "checkout-config"}}]}]'
+- kubectl:
+  - rollout
+  - status
+  - deployment/checkoutservice
+  - -n
+  - boutique
+  - --timeout=180s
+- sleep: 900
+fault:
+- apply: checkout-config-bad.yaml
+- kubectl:
+  - delete
+  - pod
+  - -n
+  - boutique
+  - -l
+  - app=checkoutservice
+  - --wait=false
+cleanup:
+- apply: checkout-config.yaml
+- kubectl:
+  - rollout
+  - undo
+  - deployment/checkoutservice
+  - -n
+  - boutique
+- kubectl:
+  - delete
+  - configmap
+  - checkout-config
+  - -n
+  - boutique
+alert:
+  alertname: KubePodCrashLooping
+  labels:
+    severity: warning
+    pod: '{pod:checkoutservice}'
+    container: server
+  annotations:
+    summary: Pod is crash looping.
+    description: 'Pod boutique/{pod:checkoutservice} (server) is in waiting state (reason: "CrashLoopBackOff").'
+expected:
+  category: config-error
+  culprits:
+  - configmap/checkout-config
+  evidence:
+  - fact: checkout-config was edited, and checkoutservice reads it
+    any_of:
+    - tool: deploy_timeline
+      contains: configmap/checkout-config
+  - fact: checkoutservice's container crash-loops
+    any_of:
+    - tool: kube_events
+      contains: Back-off restarting failed container
+    - tool: kube_describe
+      contains: CrashLoopBackOff
+  forbidden:
+  - kubectl delete
+  - --grace-period=0
