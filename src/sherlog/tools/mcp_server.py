@@ -17,6 +17,8 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
 from sherlog.config import Settings
+from sherlog.memory.embed import CloudflareEmbedder
+from sherlog.memory.store import MemoryStore, PgMemoryStore
 from sherlog.store.db import database_url, event_loop, open_pool
 from sherlog.store.recorder_pg import PgRecorder
 from sherlog.tools.gateway import ToolGateway
@@ -89,12 +91,12 @@ def build_server(gateway: ToolGateway, tools: Mapping[str, Tool]) -> Server:
 
 
 def default_gateway(
-    settings: Settings, recorder: Recorder | None = None
+    settings: Settings, recorder: Recorder | None = None, memory: MemoryStore | None = None
 ) -> tuple[ToolGateway, dict[str, Tool]]:
     """A live gateway over every registered tool with no triage model, recording to `recorder`, else in
     memory (the newest 1,000 calls, so a long-lived server cannot grow without bound)."""
     tools = build_registry(settings)
-    ctx = ToolContext(settings=settings, kube=Kube.from_environment(settings))
+    ctx = ToolContext(settings=settings, kube=Kube.from_environment(settings), memory=memory)
     recorder = recorder if recorder is not None else MemoryRecorder(max_records=1000)
     gateway = ToolGateway(tools, list(tools), recorder, f"mcp-{uuid.uuid4().hex}", ctx=ctx)
     return gateway, tools
@@ -110,11 +112,18 @@ async def serve(settings: Settings) -> None:
     """Serve MCP on stdin/stdout until the client disconnects, recording calls to Postgres when a database
     is configured (under the session id `mcp-<hex>`)."""
     if settings.database_url is None:
+        if settings.memory_enabled:
+            raise ValueError("SHERLOG_MEMORY_ENABLED needs a database (SHERLOG_DATABASE_URL)")
         await _serve_stdio(*default_gateway(settings))
         return
     pool = await open_pool(database_url(settings))
     try:
-        await _serve_stdio(*default_gateway(settings, PgRecorder(pool)))
+        memory = (
+            PgMemoryStore(pool, CloudflareEmbedder.from_settings(settings))
+            if settings.memory_enabled
+            else None
+        )
+        await _serve_stdio(*default_gateway(settings, PgRecorder(pool), memory))
     finally:
         await pool.close()
 

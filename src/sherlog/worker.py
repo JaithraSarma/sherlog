@@ -32,6 +32,8 @@ from sherlog.integrations.slack import SlackClient, SlackError, format_verdict, 
 from sherlog.llm.budget import DailyBudget, InvestigationBudget
 from sherlog.llm.client import LLMClient
 from sherlog.llm.limiter import RateLimiter
+from sherlog.memory.embed import CloudflareEmbedder
+from sherlog.memory.store import MemoryStore, PgMemoryStore
 from sherlog.observability import (
     INVESTIGATION_DURATION,
     INVESTIGATIONS,
@@ -441,10 +443,10 @@ async def _wait(stop: anyio.Event, seconds: float) -> None:
         await stop.wait()
 
 
-def live_gateway_factory(settings: Settings, kube: Kube) -> GatewayFactory:
+def live_gateway_factory(settings: Settings, kube: Kube, memory: MemoryStore | None = None) -> GatewayFactory:
     """Gateways over every registered tool against the live cluster, one per attempt."""
     tools = build_registry(settings)
-    ctx = ToolContext(settings=settings, kube=kube)
+    ctx = ToolContext(settings=settings, kube=kube, memory=memory)
 
     def make(job: Job, recorder: Recorder, start_step: int) -> ToolGateway:
         return ToolGateway(
@@ -461,7 +463,12 @@ async def serve(settings: Settings, stop: anyio.Event) -> None:
         async with httpx.AsyncClient(timeout=10) as http:
             tools = build_registry(settings)
             recorder = InstrumentedRecorder(PgRecorder(pool), known_tools=tools)
-            make_gateway = live_gateway_factory(settings, Kube.from_environment(settings))
+            memory = (
+                PgMemoryStore(pool, CloudflareEmbedder.from_settings(settings))
+                if settings.memory_enabled
+                else None
+            )
+            make_gateway = live_gateway_factory(settings, Kube.from_environment(settings), memory)
             queue = Queue(
                 pool, coalesce_window_s=settings.coalesce_window_s, stale_after_s=settings.stale_after_s
             )

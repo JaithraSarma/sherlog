@@ -15,6 +15,7 @@ from sherlog.tools.kube import Kube
 
 if TYPE_CHECKING:
     from sherlog.llm.client import LLMSession
+    from sherlog.memory.store import MemoryStore
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,8 @@ class ToolContext:
     # Namespace dependency graphs by namespace, with their expiry (dependency_graph's 60 s cache). Shared by
     # every gateway on this context: a graph holds only object names and edges, never values.
     graph_cache: dict[str, Any] = field(default_factory=dict)
+    # Incident memory; None unless `memory_enabled`.
+    memory: "MemoryStore | None" = None
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,9 @@ class Tool:
     # Builds the compact text the reasoning loop sees from the (redacted, possibly truncated) data.
     digest: Callable[[dict[str, Any]], str]
     cacheable_s: int = 0
+    # Answered from Sherlog's own store rather than the cluster, so a replayed run calls its handler too: the
+    # recorded fixtures are the cluster's, and the store is what an eval arm varies.
+    local: bool = False
 
 
 def build_registry(settings: Settings) -> dict[str, Tool]:
@@ -95,4 +101,17 @@ def build_registry(settings: Settings) -> dict[str, Tool]:
             cacheable_s=60,
         ),
     ]
+    if settings.memory_enabled:
+        from sherlog.tools import memory_search
+
+        tools.append(
+            Tool(
+                name="incident_memory_search",
+                description=memory_search.DESCRIPTION,
+                args_model=memory_search.IncidentMemorySearchArgs,
+                handler=memory_search.handle,
+                digest=memory_search.digest,
+                local=True,
+            )
+        )
     return {tool.name: tool for tool in tools}

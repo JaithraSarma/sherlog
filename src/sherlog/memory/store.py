@@ -10,7 +10,8 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any, Literal, Protocol, get_args
+from enum import StrEnum
+from typing import Any, Protocol
 
 from sherlog.context.logmine import Signal
 from sherlog.integrations.alertmanager import Alert, workload_of
@@ -18,24 +19,27 @@ from sherlog.memory.embed import Embedder
 from sherlog.store.db import Pool, connection
 from sherlog.vocab import Category
 
-# Kinds a signature or a mechanism may name (lowercase, as in verdict culprits).
-ResourceKind = Literal[
-    "pod",
-    "deployment",
-    "statefulset",
-    "daemonset",
-    "replicaset",
-    "job",
-    "node",
-    "service",
-    "ingress",
-    "configmap",
-    "secret",
-    "persistentvolumeclaim",
-    "networkpolicy",
-    "resourcequota",
-]
-RESOURCE_KINDS: frozenset[str] = frozenset(get_args(ResourceKind))
+
+class ResourceKind(StrEnum):
+    """Kinds a signature or a mechanism may name (lowercase, as in verdict culprits)."""
+
+    POD = "pod"
+    DEPLOYMENT = "deployment"
+    STATEFULSET = "statefulset"
+    DAEMONSET = "daemonset"
+    REPLICASET = "replicaset"
+    JOB = "job"
+    NODE = "node"
+    SERVICE = "service"
+    INGRESS = "ingress"
+    CONFIGMAP = "configmap"
+    SECRET = "secret"  # noqa: S105 -- a kind name, not a credential
+    PERSISTENTVOLUMECLAIM = "persistentvolumeclaim"
+    NETWORKPOLICY = "networkpolicy"
+    RESOURCEQUOTA = "resourcequota"
+
+
+RESOURCE_KINDS: frozenset[str] = frozenset(k.value for k in ResourceKind)
 # Alert labels that name an object of a kind.
 _LABEL_KINDS = {
     "pod": "pod",

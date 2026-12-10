@@ -12,6 +12,7 @@ from kubernetes.client.exceptions import ApiException
 from mcp import Client
 
 from sherlog.config import Settings
+from sherlog.memory.store import PgMemoryStore
 from sherlog.store.recorder_pg import PgRecorder
 from sherlog.tools import mcp_server
 from sherlog.tools.gateway import ToolGateway
@@ -214,6 +215,26 @@ async def test_serve_records_to_postgres_when_a_database_is_configured(served, p
     assert isinstance(served[0].recorder, PgRecorder)
     # The pool is closed once the client disconnects.
     assert served[0].recorder.pool.closed
+
+
+async def test_serve_refuses_memory_without_a_database(served):
+    with pytest.raises(ValueError, match="needs a database"):
+        await mcp_server.serve(Settings(_env_file=None, memory_enabled=True))
+    assert served == []
+
+
+@pytest.mark.pg
+async def test_serve_searches_postgres_memory_when_enabled(served, pg_url):
+    settings = Settings(
+        _env_file=None,
+        database_url=pg_url,
+        memory_enabled=True,
+        cf_account_id="0123456789abcdef0123456789abcdef",
+        cf_api_token="cf-test-token",
+    )
+    await mcp_server.serve(settings)
+    assert isinstance(served[0].ctx.memory, PgMemoryStore)
+    assert "incident_memory_search" in served[0].allowlist
 
 
 # Per tool: arguments a model may send that the tool accepts, and ones it refuses. Pod and optional-enum

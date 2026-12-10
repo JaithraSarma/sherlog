@@ -1,6 +1,7 @@
 """ToolGateway: the one path every tool call takes, whoever makes it (agent, baseline, sweep, MCP server).
 
-allowlist -> validate -> redact args -> cache -> handler | cassette -> redact -> truncate -> digest -> record
+allowlist -> validate -> redact args -> cache -> handler | cassette (local tools: handler) -> redact
+-> truncate -> digest -> record
 """
 
 import hashlib
@@ -111,6 +112,8 @@ class ToolGateway:
             raise ValueError("replay mode needs a cassette")
         if mode == "live" and ctx is None:
             raise ValueError("live mode needs a ToolContext")
+        if ctx is None and any(tools[name].local for name in allowlist):
+            raise ValueError("local tools need a ToolContext, in replay too")
         self.tools = tools
         self.allowlist = frozenset(allowlist)
         self.recorder = recorder
@@ -188,7 +191,7 @@ class ToolGateway:
         return result
 
     async def _fetch(self, tool: Tool, parsed: BaseModel, args: dict[str, Any]) -> dict[str, Any]:
-        if self.mode == "live":
+        if self.mode == "live" or tool.local:
             return await tool.handler(parsed, self.ctx)
         entry = self.cassette.replay(tool.name, args)  # type: ignore[union-attr]  # checked in __init__
         if entry.is_error:

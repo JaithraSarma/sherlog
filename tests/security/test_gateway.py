@@ -380,6 +380,39 @@ async def test_replay_looks_up_redacted_args():
     assert not result.is_error, result.error
 
 
+async def test_replay_runs_local_tools_through_their_handler_and_redacts_them_too():
+    # A local tool answers from Sherlog's own store, so replay calls it; the cassette still answers the rest.
+    handler, local_handler = Handler(), Handler()
+    local = Tool(
+        name="local_echo",
+        description="Echo from a local store.",
+        args_model=EchoArgs,
+        handler=local_handler,
+        digest=echo_digest,
+        local=True,
+    )
+    cassette = Cassette([{"tool": "echo", "args": "*", "response": {"word": "w", "items": []}}])
+    gateway, recorder = make_gateway([make_tool(handler), local], mode="replay", cassette=cassette)
+    assert (await gateway.call("echo", {"word": "hi"})).data == {"word": "w", "items": []}
+    result = await gateway.call("local_echo", {"word": SECRET})
+    assert handler.calls == [] and [a.word for a in local_handler.calls] == [SECRET]
+    assert SECRET not in canonical_json(result.model_dump(mode="json"))
+    assert SECRET not in canonical_json([r.model_dump(mode="json") for r in recorder.records])
+
+
+def test_local_tools_need_a_context_in_replay_too():
+    local = Tool(
+        name="local_echo",
+        description="d",
+        args_model=EchoArgs,
+        handler=Handler(),
+        digest=echo_digest,
+        local=True,
+    )
+    with pytest.raises(ValueError, match="local tools need a ToolContext"):
+        make_gateway([local], mode="replay", cassette=Cassette([]), ctx=None)
+
+
 def test_mode_needs_its_dependency():
     with pytest.raises(ValueError, match="cassette"):
         make_gateway([make_tool(Handler())], mode="replay")
