@@ -1,6 +1,11 @@
-# Nightly: the full suite on replay (both arms), and, when the GROQ_API_KEY secret exists, the sherlog arm
-# against Groq live. Live runs write cassettes and results to the runner's temp dir only; committed cassettes
-# change only through rerecord.yml, in a reviewed PR.
+# Nightly: the full suite on replay (both arms). On manual dispatch only, and when the GROQ_API_KEY secret
+# exists, also the sherlog arm against Groq live. Live runs write cassettes and results to the runner's temp dir
+# only; committed cassettes change only through rerecord.yml, in a reviewed PR.
+#
+# Why the live arm is not nightly: one run is about 12,600 tokens (BENCHMARK.md, token arithmetic), so the 13
+# scenarios spend about 164k of gpt-oss-120b's 200k tokens per day, and Groq's quotas are per organisation.
+# On the key a deployment also uses, that would trip its daily breaker (160k) most nights and leave its
+# investigations to 429s. Use a separate Groq organisation (and key) for CI than for any deployment.
 name: nightly-eval
 
 on:
@@ -29,6 +34,7 @@ jobs:
       - run: uv run sherlog-eval compare evals/results/sherlog/summary.json "$RUNNER_TEMP/sherlog/summary.json"
 
   live:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -46,7 +52,8 @@ jobs:
           persist-credentials: false
       - if: steps.key.outputs.present == 'true'
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      # One run per scenario keeps the night inside the free tier (13 x <=12 calls against 1K RPD per model).
+      # One run per scenario stays inside the free tier: 13 x <=12 calls against 1K RPD per model, and about
+      # 164k tokens against 200k TPD (see the header for why that is too much to spend every night).
       - if: steps.key.outputs.present == 'true'
         run: >-
           uv run sherlog-eval run --arm sherlog --scenarios all --runs 1 --record --provider groq
