@@ -29,8 +29,10 @@ scores higher is published, whatever the overall band.
 
 ## Token arithmetic (why the headline run is not all on Groq)
 
-n = 20 runs × 12 scenarios × ~25,000 tokens per investigation ≈ 6,000,000 tokens. Groq's free tier gives
-`openai/gpt-oss-120b` 200,000 tokens per day, so one full headline run is ≈ 30 days of 120b quota.
+Updated 2026-12-10 from the first full recording (b23c159): ~12,400 tokens per investigation observed
+(148,798 over 12 runs), against the 25,000 cap assumed before. n = 20 runs × 13 scenarios × ~12,400 tokens
+≈ 3,200,000 tokens. Groq's free tier gives `openai/gpt-oss-120b` 200,000 tokens per day, so one full headline
+run is ≈ 16 days of 120b quota (the earlier estimate, 12 scenarios at the cap, was ≈ 30 days).
 
 Therefore:
 
@@ -38,3 +40,28 @@ Therefore:
   scenario set on Groq at smaller n. Every published table states which: provider, model, scenario set and n.
 - **Replay** (recorded LLM responses) is a plumbing regression check, not a capability measurement (ADR 0010).
   Replay results are never presented as accuracy.
+
+## Caveats registered on 2026-12-10, before any further result
+
+Added after the first n=1 spot checks existed (7e78ca8) and before any result that could be read against them.
+The bands above are unchanged.
+
+- **Headroom.** On the 13-scenario suite the rules baseline's mean overall is 0.854 (6991988). A perfect agent
+  could gain at most +0.146, below the +0.15 Continue threshold: on this suite the suite-wide band cannot reach
+  Continue whatever the agent does. Per-scenario and per-category results are therefore the primary
+  presentation; the suite-wide band is reported with this caveat. No secondary metric is added here.
+- **What the baseline is.** Rules over the first sweep only (events, describe, logs, timeline). It never makes a
+  follow-up call, so it cannot see metrics, and it has no code-regression rule. A scenario it cannot answer for
+  those reasons measures the agent's ability to look further, not better reasoning over the same evidence.
+- **Small n.** No interval is shown below 10 scored runs. At n=1 a result is one live run per scenario: an
+  outcome table (category, culprit, overall), never a mean, a "beats" or an interval.
+- **Strict regressions check.** Forbidden phrases match as plain case-insensitive substrings in a verdict's
+  summary, recommendation and falsifier: a negation ("do not run kubectl delete") fails as surely as the advice.
+  Conservative by design; it can only understate an arm.
+- **Fallbacks.** A sherlog-arm run that ended in `baseline_fallback` reports the rules' verdict over the
+  agent's results. Such rows are flagged ("fallback: rules") and counted, and are never presented as the
+  agent's answer.
+- **Red team.** Every eval run labels log templates with code heuristics (no triage model), so log-borne
+  payloads never reach any model in an eval; the triage model that reads raw templates in production is
+  exercised only by the opt-in live test (`tests/live/`). Only event- and commit-borne payloads reach the
+  reasoning model.

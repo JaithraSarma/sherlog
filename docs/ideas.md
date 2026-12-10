@@ -77,3 +77,21 @@ These gaps in the text rules are known and accepted for now:
 - **Implicit findings repeat the verdict summary.** A tool ref cited directly by a verdict becomes a finding
   whose claim is the verdict's summary, not an observation. The UI (Task 13) must label these "cited by
   verdict" and never list them as observations.
+- **Rolled-back verdict notes (deferred from Task 10's fix round).** When a verdict is rejected, its findings
+  are rolled back, but the investigator's `progress` flag and the "new finding: recorded f_N" notes of that
+  reply are not; the retry prompt can still name an id that is reissued to another claim. The fix (restore
+  both with the ledger) changes the retry prompt and so every committed recording that has a rejected
+  verdict: apply it with the next full re-record, not on its own.
+- **Scenarios with no canonical signal.** Nine of the thirteen faults carry a textbook Kubernetes or log
+  signal and at most one blameable rollout, which the rules baseline reads as well as the agent. Measured
+  advantage will come from faults without one: an alert on a victim service whose cause is two hops away, a
+  misleading recent rollout, a slow dependency with no error. Pre-register two or three before further agent
+  runs (about 12k tokens each at n=1).
+- **Red-team the triage model live.** The triage model (gpt-oss-20b) is the one shipped component that reads
+  raw log templates. `tests/live/test_triage_red_team.py` runs it over the red-team log lines on demand;
+  a recurring (nightly, opt-in) run would turn that one observation into a record.
+- **Fixture fidelity.** The synthetic builder's Prometheus responder answers from the call's arguments and
+  ignores the PromQL, and its Loki responder ignores the namespace in the selector, so a handler regression
+  in either (a wrong pod regex, a dropped `reason="OOMKilled"`) would still produce plausible fixtures.
+  Asserting the expected metric, namespace and pod regex in the query before answering would catch it, as
+  would a test that rebuilds the fixtures and compares them with the committed ones.
