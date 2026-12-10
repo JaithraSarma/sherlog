@@ -12,7 +12,7 @@
 id: bad-configmap-checkout
 title: checkoutservice crash-loops after a ConfigMap edit
 synthetic: true
-tags: [online-boutique, config, change]
+tags: [smoke, online-boutique, config, change]
 alert:
   status: firing
   labels:

@@ -64,9 +64,12 @@ def new_finding(ref: str = "tool_call://kube_describe/2", claim: str = "server c
 
 
 def extra_fixtures(scenario: Scenario) -> list[CassetteEntry]:
-    """Namespace-wide events for the tests' one non-sweep call; the scenario's own events will do."""
-    events = next(e.response for e in scenario.fixtures if e.tool == "kube_events")
+    """Namespace-wide events for the tests' one non-sweep call, when the scenario has none of its own; the
+    scenario's workload events will do."""
     args = {"namespace": "boutique", "workload": None, "since_minutes": 60}
+    if any(e.tool == "kube_events" and e.args == args for e in scenario.fixtures):
+        return []
+    events = next(e.response for e in scenario.fixtures if e.tool == "kube_events")
     return [CassetteEntry(tool="kube_events", args=args, response=events | {"workload": None})]
 
 

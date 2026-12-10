@@ -9,6 +9,9 @@ from sherlog_evals.cli import main
 from sherlog_evals.compare import compare
 from sherlog_evals.report import Summary
 
+# Every committed scenario, as the runner orders them.
+ALL_IDS = sorted(p.stem for p in SCENARIO_DIR.glob("*.yaml"))
+
 
 def scenario_summary(scenario_id: str, accuracy: float | None, n_scored: int, n_expected: int = 20) -> dict:
     return {
@@ -165,14 +168,9 @@ def test_run_baseline_end_to_end(tmp_path, capsys):
     )  # fmt: skip
     assert code == 0
     data = json.loads((out / "summary.json").read_text(encoding="utf-8"))
-    assert [s["scenario_id"] for s in data["scenarios"]] == [
-        "bad-configmap-checkout",
-        "bad-image-tag-frontend",
-        "oomkill-cartservice",
-        "upstream-redis-down",
-    ]
+    assert [s["scenario_id"] for s in data["scenarios"]] == ALL_IDS
     assert all(s["n_scored"] == 2 for s in data["scenarios"])
-    assert len((out / "runs.jsonl").read_text(encoding="utf-8").splitlines()) == 8
+    assert len((out / "runs.jsonl").read_text(encoding="utf-8").splitlines()) == 2 * len(ALL_IDS)
     assert str(out / "summary.md") in capsys.readouterr().out
     # The run's own summary passes the gate against itself.
     assert main(["compare", str(out / "summary.json"), str(out / "summary.json")]) == 0
@@ -256,19 +254,9 @@ def test_run_writes_timing_apart_from_byte_stable_results(tmp_path):
         assert (outputs[0] / file).read_bytes() == (outputs[1] / file).read_bytes(), file
         assert "time_to_hypothesis" not in (outputs[0] / file).read_text(encoding="utf-8")
     timing = json.loads((outputs[0] / "timing.json").read_text(encoding="utf-8"))
-    assert [r["scenario_id"] for r in timing["runs"]] == [
-        "bad-configmap-checkout",
-        "bad-image-tag-frontend",
-        "oomkill-cartservice",
-        "upstream-redis-down",
-    ]
+    assert [r["scenario_id"] for r in timing["runs"]] == ALL_IDS
     assert all(r["time_to_hypothesis_s"] >= 0 for r in timing["runs"])
-    assert sorted(timing["mean_time_to_hypothesis_s"]) == [
-        "bad-configmap-checkout",
-        "bad-image-tag-frontend",
-        "oomkill-cartservice",
-        "upstream-redis-down",
-    ]
+    assert sorted(timing["mean_time_to_hypothesis_s"]) == ALL_IDS
 
 
 def test_run_defaults_to_the_untracked_latest_dir(tmp_path, monkeypatch):

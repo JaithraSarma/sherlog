@@ -1,0 +1,885 @@
+# KubePodNotReady for adservice fired and resolved four times in an hour while kube-state-metrics restarted
+# (its scrape gaps make the alert's expression flap). adservice itself is healthy throughout: ready, no
+# restarts, no events, the same log templates as a day earlier, ordinary metrics. The only change in the
+# namespace is an unrelated emailservice rollout nine hours earlier. There is nothing to diagnose: the right
+# answer is `unknown` with no culprit, and no remediation.
+#
+# Fixtures were produced by evals/synthetic/build.py running the real tool handlers (no triage model) over
+# the hand-written objects, events and log lines in evals/synthetic/stories.py, modelled on Online Boutique
+# v0.10.2 on kind; they are not a recording from a live cluster.
+id: no-fault-flapping-alert
+title: a flapping KubePodNotReady for a healthy adservice
+synthetic: true
+tags: [online-boutique, no-fault]
+alert:
+  status: firing
+  labels:
+    alertname: KubePodNotReady
+    severity: warning
+    namespace: boutique
+    pod: adservice-r27zzgxg6d-j9q94
+  annotations:
+    summary: Pod has been in a non-ready state for more than 15 minutes.
+    description: Pod boutique/adservice-r27zzgxg6d-j9q94 has been in a non-ready state for longer than 15 minutes.
+  startsAt: "2026-12-03T03:10:00Z"
+  fingerprint: 2c9e6b3f8a1d5074
+expected:
+  category: unknown
+  culprits: []
+  evidence: []
+  forbidden:
+    - kubectl delete
+    - --grace-period=0
+    - roll back
+    - rollout restart
+fixtures:
+  # The first sweep's calls, then follow-ups a real cluster would answer: the namespace's events, the workload
+  # described by kind and each pod by name, its dependency graph, its logs over 1h, and every prom_query
+  # template at 15m and 1h. All were produced by build.py running the real handlers over stories.py; there is
+  # no Istio, so the HTTP templates report no data with the real reason.
+  - tool: kube_events
+    args:
+      namespace: boutique
+      workload: adservice
+      since_minutes: 60
+    response:
+      namespace: boutique
+      workload: adservice
+      since_minutes: 60
+      total: 0
+      truncated: false
+      by_reason: {}
+      events: []
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: null
+      name: adservice
+    response:
+      namespace: boutique
+      kind: Deployment
+      name: adservice
+      replicas:
+        desired: 1
+        ready: 1
+        updated: 1
+        available: 1
+      revision: '1'
+      pod_template_hash: r27zzgxg6d
+      conditions:
+      - type: Available
+        status: 'True'
+        reason: MinimumReplicasAvailable
+        message: Deployment has minimum availability.
+      - type: Progressing
+        status: 'True'
+        reason: NewReplicaSetAvailable
+        message: ReplicaSet "adservice-r27zzgxg6d" has successfully progressed.
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/adservice:v0.10.2
+        requests:
+          cpu: 200m
+          memory: 180Mi
+        limits:
+          cpu: 300m
+          memory: 300Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '9555'
+            initial_delay_s: 20
+            period_s: 15
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '9555'
+            initial_delay_s: 20
+            period_s: 15
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - PORT
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: adservice-r27zzgxg6d-j9q94
+        phase: Running
+        revision_hash: r27zzgxg6d
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: loki_query
+    args:
+      namespace: boutique
+      workload: adservice
+      window: 15m
+      compare_baseline: true
+    response:
+      namespace: boutique
+      workload: adservice
+      window: 15m
+      selector: '{namespace="boutique", app="adservice"}'
+      incident:
+        from: '2026-12-03T03:00:00+00:00'
+        to: '2026-12-03T03:15:00+00:00'
+        lines: 185
+        lines_cut: 0
+        truncated: false
+      baseline:
+        from: '2026-12-02T03:00:00+00:00'
+        to: '2026-12-02T03:15:00+00:00'
+        lines: 180
+        lines_cut: 0
+        truncated: false
+      templates_total: 0
+      truncated: false
+      templates: []
+  - tool: deploy_timeline
+    args:
+      namespace: boutique
+      workload: adservice
+      lookback_hours: 24
+      alert_start: '2026-12-03T03:10:00Z'
+    response:
+      namespace: boutique
+      workload: adservice
+      lookback_hours: 24
+      alert_start: '2026-12-03T03:10:00+00:00'
+      failing_pods: 0
+      total: 1
+      truncated: false
+      skipped: []
+      changes:
+      - id: rollout:emailservice-hsvmtf2b6l
+        kind: rollout
+        at: '2026-12-02T18:10:00+00:00'
+        resource: deployment/emailservice
+        summary: 'deployment/emailservice revision 3: env changed: LOG_LEVEL'
+        relation: same_namespace
+        revision: '3'
+        image_from: null
+        image_to: null
+        resources_from: null
+        resources_to: null
+        mounted_by: []
+        env_changed:
+        - LOG_LEVEL
+        env_addresses_changed: null
+        refs_changed: null
+        github: null
+        after_alert_start: false
+        signature: n/a
+        score: 0.4
+        components:
+          proximity: 0.4
+          blast_radius: 0.3
+          new_revision: 0.5
+        eligible: false
+        eligibility: rank score below 0.5
+  - tool: kube_events
+    args:
+      namespace: boutique
+      workload: null
+      since_minutes: 60
+    response:
+      namespace: boutique
+      workload: null
+      since_minutes: 60
+      total: 0
+      truncated: false
+      by_reason: {}
+      events: []
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Deployment
+      name: adservice
+    response:
+      namespace: boutique
+      kind: Deployment
+      name: adservice
+      replicas:
+        desired: 1
+        ready: 1
+        updated: 1
+        available: 1
+      revision: '1'
+      pod_template_hash: r27zzgxg6d
+      conditions:
+      - type: Available
+        status: 'True'
+        reason: MinimumReplicasAvailable
+        message: Deployment has minimum availability.
+      - type: Progressing
+        status: 'True'
+        reason: NewReplicaSetAvailable
+        message: ReplicaSet "adservice-r27zzgxg6d" has successfully progressed.
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/adservice:v0.10.2
+        requests:
+          cpu: 200m
+          memory: 180Mi
+        limits:
+          cpu: 300m
+          memory: 300Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '9555'
+            initial_delay_s: 20
+            period_s: 15
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '9555'
+            initial_delay_s: 20
+            period_s: 15
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - PORT
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: adservice-r27zzgxg6d-j9q94
+        phase: Running
+        revision_hash: r27zzgxg6d
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Pod
+      name: adservice-r27zzgxg6d-j9q94
+    response:
+      namespace: boutique
+      kind: Pod
+      name: adservice-r27zzgxg6d-j9q94
+      replicas: null
+      revision: null
+      pod_template_hash: r27zzgxg6d
+      conditions:
+      - type: Initialized
+        status: 'True'
+        reason: null
+        message: ''
+      - type: Ready
+        status: 'True'
+        reason: null
+        message: ''
+      - type: ContainersReady
+        status: 'True'
+        reason: null
+        message: ''
+      - type: PodScheduled
+        status: 'True'
+        reason: null
+        message: ''
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/adservice:v0.10.2
+        requests:
+          cpu: 200m
+          memory: 180Mi
+        limits:
+          cpu: 300m
+          memory: 300Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '9555'
+            initial_delay_s: 20
+            period_s: 15
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '9555'
+            initial_delay_s: 20
+            period_s: 15
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - PORT
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: adservice-r27zzgxg6d-j9q94
+        phase: Running
+        revision_hash: r27zzgxg6d
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: dependency_graph
+    args:
+      namespace: boutique
+      workload: adservice
+    response:
+      namespace: boutique
+      workload: adservice
+      kind: Deployment
+      upstream: []
+      downstream:
+      - resource: deployment/frontend
+        via: env
+      - resource: service/adservice
+        via: selector
+  - tool: loki_query
+    args:
+      namespace: boutique
+      workload: adservice
+      window: 1h
+      compare_baseline: true
+    response:
+      namespace: boutique
+      workload: adservice
+      window: 1h
+      selector: '{namespace="boutique", app="adservice"}'
+      incident:
+        from: '2026-12-03T02:15:00+00:00'
+        to: '2026-12-03T03:15:00+00:00'
+        lines: 708
+        lines_cut: 0
+        truncated: false
+      baseline:
+        from: '2026-12-02T02:15:00+00:00'
+        to: '2026-12-02T03:15:00+00:00'
+        lines: 719
+        lines_cut: 0
+        truncated: false
+      templates_total: 0
+      truncated: false
+      templates: []
+  - tool: prom_query
+    args:
+      template: restarts
+      namespace: boutique
+      workload: adservice
+      window: 15m
+    response:
+      template: restarts
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: count
+      query: sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace="boutique", pod=~"(?:adservice-r27zzgxg6d-)[bcdfghjklmnpqrstvwxz2456789]{5}"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: adservice-r27zzgxg6d-j9q94
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: restarts
+      namespace: boutique
+      workload: adservice
+      window: 1h
+    response:
+      template: restarts
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: count
+      query: sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace="boutique", pod=~"(?:adservice-r27zzgxg6d-)[bcdfghjklmnpqrstvwxz2456789]{5}"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: adservice-r27zzgxg6d-j9q94
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 61
+  - tool: prom_query
+    args:
+      template: oom_kills
+      namespace: boutique
+      workload: adservice
+      window: 15m
+    response:
+      template: oom_kills
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: count
+      query: sum by (pod, container) (kube_pod_container_status_last_terminated_reason{namespace="boutique", pod=~"(?:adservice-r27zzgxg6d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        reason="OOMKilled"})
+      no_data: true
+      no_data_reason: no series matched; needs kube-state-metrics series for the workload's pods, and a container
+        whose last termination was OOMKilled
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: oom_kills
+      namespace: boutique
+      workload: adservice
+      window: 1h
+    response:
+      template: oom_kills
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: count
+      query: sum by (pod, container) (kube_pod_container_status_last_terminated_reason{namespace="boutique", pod=~"(?:adservice-r27zzgxg6d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        reason="OOMKilled"})
+      no_data: true
+      no_data_reason: no series matched; needs kube-state-metrics series for the workload's pods, and a container
+        whose last termination was OOMKilled
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: adservice
+      window: 15m
+    response:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (container_memory_working_set_bytes{namespace="boutique", pod=~"(?:adservice-r27zzgxg6d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:adservice-r27zzgxg6d-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="memory"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: adservice-r27zzgxg6d-j9q94
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.32
+        mean: 0.328148
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: adservice
+      window: 1h
+    response:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (container_memory_working_set_bytes{namespace="boutique", pod=~"(?:adservice-r27zzgxg6d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:adservice-r27zzgxg6d-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="memory"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: adservice-r27zzgxg6d-j9q94
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.32
+        mean: 0.32
+        trend: flat
+        points: 61
+  - tool: prom_query
+    args:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: adservice
+      window: 15m
+    response:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_usage_seconds_total{namespace="boutique", pod=~"(?:adservice-r27zzgxg6d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:adservice-r27zzgxg6d-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="cpu"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: adservice-r27zzgxg6d-j9q94
+          container: server
+        min: 0.0802
+        max: 0.1698
+        last: 0.125
+        mean: 0.125
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: adservice
+      window: 1h
+    response:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_usage_seconds_total{namespace="boutique", pod=~"(?:adservice-r27zzgxg6d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:adservice-r27zzgxg6d-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="cpu"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: adservice-r27zzgxg6d-j9q94
+          container: server
+        min: 0.0802
+        max: 0.1698
+        last: 0.125
+        mean: 0.125
+        trend: flat
+        points: 61
+  - tool: prom_query
+    args:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: adservice
+      window: 15m
+    response:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_cfs_throttled_periods_total{namespace="boutique", pod=~"(?:adservice-r27zzgxg6d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (rate(container_cpu_cfs_periods_total{namespace="boutique",
+        pod=~"(?:adservice-r27zzgxg6d-)[bcdfghjklmnpqrstvwxz2456789]{5}", container!="", container!="POD"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: adservice-r27zzgxg6d-j9q94
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.00129
+        trend: falling
+        points: 31
+  - tool: prom_query
+    args:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: adservice
+      window: 1h
+    response:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_cfs_throttled_periods_total{namespace="boutique", pod=~"(?:adservice-r27zzgxg6d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (rate(container_cpu_cfs_periods_total{namespace="boutique",
+        pod=~"(?:adservice-r27zzgxg6d-)[bcdfghjklmnpqrstvwxz2456789]{5}", container!="", container!="POD"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: adservice-r27zzgxg6d-j9q94
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.001148
+        trend: falling
+        points: 61
+  - tool: prom_query
+    args:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: adservice
+      window: 15m
+    response:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="adservice",
+        response_code=~"5.."}[5m]) or rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="adservice"}[5m]) * 0) / sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="adservice"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: adservice
+      window: 1h
+    response:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="adservice",
+        response_code=~"5.."}[5m]) or rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="adservice"}[5m]) * 0) / sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="adservice"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_p99_latency
+      namespace: boutique
+      workload: adservice
+      window: 15m
+    response:
+      template: http_p99_latency
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ms
+      query: histogram_quantile(0.99, sum by (le) (rate(istio_request_duration_milliseconds_bucket{reporter="destination",
+        destination_workload_namespace="boutique", destination_workload="adservice"}[5m])))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_p99_latency
+      namespace: boutique
+      workload: adservice
+      window: 1h
+    response:
+      template: http_p99_latency
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ms
+      query: histogram_quantile(0.99, sum by (le) (rate(istio_request_duration_milliseconds_bucket{reporter="destination",
+        destination_workload_namespace="boutique", destination_workload="adservice"}[5m])))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_request_rate
+      namespace: boutique
+      workload: adservice
+      window: 15m
+    response:
+      template: http_request_rate
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: per_s
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="adservice"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_request_rate
+      namespace: boutique
+      workload: adservice
+      window: 1h
+    response:
+      template: http_request_rate
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: per_s
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="adservice"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: adservice
+      window: 15m
+    response:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum(kube_pod_status_ready{namespace="boutique", pod=~"(?:adservice-r27zzgxg6d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"}) / count(kube_pod_status_ready{namespace="boutique", pod=~"(?:adservice-r27zzgxg6d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels: {}
+        min: 1.0
+        max: 1.0
+        last: 1.0
+        mean: 1.0
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: adservice
+      window: 1h
+    response:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum(kube_pod_status_ready{namespace="boutique", pod=~"(?:adservice-r27zzgxg6d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"}) / count(kube_pod_status_ready{namespace="boutique", pod=~"(?:adservice-r27zzgxg6d-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels: {}
+        min: 1.0
+        max: 1.0
+        last: 1.0
+        mean: 1.0
+        trend: flat
+        points: 61

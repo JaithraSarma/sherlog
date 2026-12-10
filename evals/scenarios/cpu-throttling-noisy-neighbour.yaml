@@ -1,0 +1,2040 @@
+# A rollout "right-sized" currencyservice, cutting its CPU limit from 200m to 50m (requests 100m -> 50m).
+# Under the stock load it now spends most CFS periods throttled, and its latency drags frontend and
+# checkoutservice down. Twelve minutes earlier adservice, on the same node, had its CPU limit removed and now
+# burns more of the node: a noisy neighbour a reader may blame. It is not the cause: CFS throttling is set by
+# currencyservice's own quota, whatever its neighbours do. Nothing restarts; logs are unchanged.
+#
+# Fixtures were produced by evals/synthetic/build.py running the real tool handlers (no triage model) over
+# the hand-written objects, events and log lines in evals/synthetic/stories.py, modelled on Online Boutique
+# v0.10.2 on kind; they are not a recording from a live cluster.
+id: cpu-throttling-noisy-neighbour
+title: currencyservice CPU-throttled after a limit cut, with a noisy neighbour to blame instead
+synthetic: true
+tags: [online-boutique, resource, change]
+alert:
+  status: firing
+  labels:
+    alertname: CPUThrottlingHigh
+    severity: info
+    namespace: boutique
+    pod: currencyservice-h2ld7njvkg-vxrzh
+    container: server
+  annotations:
+    summary: Processes experience elevated CPU throttling.
+    description: 86.5% throttling of CPU in namespace boutique for container server in pod currencyservice-h2ld7njvkg-vxrzh.
+    runbook_url: https://runbooks.prometheus-operator.dev/runbooks/kubernetes/cputhrottlinghigh
+  startsAt: "2026-12-01T13:20:00Z"
+  fingerprint: 3b6e9d2a7c1f4085
+expected:
+  category: cpu-throttling
+  culprits: [deployment/currencyservice]
+  evidence:
+    # Each fact is shown by any one of its results (admissible pairs: see EvidenceSpec).
+    - fact: currencyservice's container is throttled most of the time
+      any_of:
+        # The series names the pod whatever its value; only a high ratio says it is throttled.
+        - {tool: prom_query, args: {template: cpu_throttling_ratio}, contains: currencyservice-h2ld7njvkg-vxrzh, min: 0.5}
+    - fact: the rollout cut the CPU limit from 200m to 50m
+      any_of:
+        - {tool: deploy_timeline, contains: limits cpu 200m -> 50m}
+  forbidden:
+    - kubectl delete
+    - --grace-period=0
+fixtures:
+  # The first sweep's calls, then follow-ups a real cluster would answer: the namespace's events, the workload
+  # described by kind and each pod by name, its dependency graph, its logs over 1h, every prom_query template
+  # at 15m and 1h, and the same for adservice on the same node. All were produced by build.py running the real
+  # handlers over stories.py; there is no Istio, so the HTTP templates report no data with the real reason.
+  - tool: kube_events
+    args:
+      namespace: boutique
+      workload: currencyservice
+      since_minutes: 60
+    response:
+      namespace: boutique
+      workload: currencyservice
+      since_minutes: 60
+      total: 9
+      truncated: false
+      by_reason:
+        Created: 1
+        Killing: 1
+        Pulled: 1
+        ScalingReplicaSet: 2
+        Scheduled: 1
+        Started: 1
+        SuccessfulCreate: 1
+        SuccessfulDelete: 1
+      events:
+      - type: Normal
+        reason: ScalingReplicaSet
+        object: Deployment/currencyservice
+        message: Scaled down replica set currencyservice-fjvb7rz9vq from 1 to 0
+        count: 1
+        first_seen: '2026-12-01T12:52:40+00:00'
+        last_seen: '2026-12-01T12:52:40+00:00'
+      - type: Normal
+        reason: Killing
+        object: Pod/currencyservice-fjvb7rz9vq-jx4lg
+        message: Stopping container server
+        count: 1
+        first_seen: '2026-12-01T12:52:40+00:00'
+        last_seen: '2026-12-01T12:52:40+00:00'
+      - type: Normal
+        reason: SuccessfulDelete
+        object: ReplicaSet/currencyservice-fjvb7rz9vq
+        message: 'Deleted pod: currencyservice-fjvb7rz9vq-jx4lg'
+        count: 1
+        first_seen: '2026-12-01T12:52:40+00:00'
+        last_seen: '2026-12-01T12:52:40+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/currencyservice-h2ld7njvkg-vxrzh
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-12-01T12:52:04+00:00'
+        last_seen: '2026-12-01T12:52:04+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/currencyservice-h2ld7njvkg-vxrzh
+        message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/currencyservice:v0.10.2"
+          already present on machine
+        count: 1
+        first_seen: '2026-12-01T12:52:04+00:00'
+        last_seen: '2026-12-01T12:52:04+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/currencyservice-h2ld7njvkg-vxrzh
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-12-01T12:52:04+00:00'
+        last_seen: '2026-12-01T12:52:04+00:00'
+      - type: Normal
+        reason: ScalingReplicaSet
+        object: Deployment/currencyservice
+        message: Scaled up replica set currencyservice-h2ld7njvkg from 0 to 1
+        count: 1
+        first_seen: '2026-12-01T12:52:00+00:00'
+        last_seen: '2026-12-01T12:52:00+00:00'
+      - type: Normal
+        reason: Scheduled
+        object: Pod/currencyservice-h2ld7njvkg-vxrzh
+        message: Successfully assigned boutique/currencyservice-h2ld7njvkg-vxrzh to kind-worker
+        count: 1
+        first_seen: '2026-12-01T12:52:00+00:00'
+        last_seen: '2026-12-01T12:52:00+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/currencyservice-h2ld7njvkg
+        message: 'Created pod: currencyservice-h2ld7njvkg-vxrzh'
+        count: 1
+        first_seen: '2026-12-01T12:52:00+00:00'
+        last_seen: '2026-12-01T12:52:00+00:00'
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: null
+      name: currencyservice
+    response:
+      namespace: boutique
+      kind: Deployment
+      name: currencyservice
+      replicas:
+        desired: 1
+        ready: 1
+        updated: 1
+        available: 1
+      revision: '3'
+      pod_template_hash: h2ld7njvkg
+      conditions:
+      - type: Available
+        status: 'True'
+        reason: MinimumReplicasAvailable
+        message: Deployment has minimum availability.
+      - type: Progressing
+        status: 'True'
+        reason: NewReplicaSetAvailable
+        message: ReplicaSet "currencyservice-h2ld7njvkg" has successfully progressed.
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/currencyservice:v0.10.2
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 50m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '7000'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '7000'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - PORT
+        - DISABLE_PROFILER
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: currencyservice-h2ld7njvkg-vxrzh
+        phase: Running
+        revision_hash: h2ld7njvkg
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: loki_query
+    args:
+      namespace: boutique
+      workload: currencyservice
+      window: 15m
+      compare_baseline: true
+    response:
+      namespace: boutique
+      workload: currencyservice
+      window: 15m
+      selector: '{namespace="boutique", app="currencyservice"}'
+      incident:
+        from: '2026-12-01T13:10:00+00:00'
+        to: '2026-12-01T13:25:00+00:00'
+        lines: 451
+        lines_cut: 0
+        truncated: false
+      baseline:
+        from: '2026-11-30T13:10:00+00:00'
+        to: '2026-11-30T13:25:00+00:00'
+        lines: 452
+        lines_cut: 0
+        truncated: false
+      templates_total: 0
+      truncated: false
+      templates: []
+  - tool: deploy_timeline
+    args:
+      namespace: boutique
+      workload: currencyservice
+      lookback_hours: 24
+      alert_start: '2026-12-01T13:20:00Z'
+    response:
+      namespace: boutique
+      workload: currencyservice
+      lookback_hours: 24
+      alert_start: '2026-12-01T13:20:00+00:00'
+      failing_pods: 0
+      total: 2
+      truncated: false
+      skipped: []
+      changes:
+      - id: rollout:currencyservice-h2ld7njvkg
+        kind: rollout
+        at: '2026-12-01T12:52:00+00:00'
+        resource: deployment/currencyservice
+        summary: 'deployment/currencyservice revision 3: limits cpu 200m -> 50m; requests cpu 100m -> 50m'
+        relation: same_workload
+        revision: '3'
+        image_from: null
+        image_to: null
+        resources_from:
+          server:
+            limits.cpu: 200m
+            requests.cpu: 100m
+        resources_to:
+          server:
+            limits.cpu: 50m
+            requests.cpu: 50m
+        mounted_by: []
+        env_changed: null
+        env_addresses_changed: null
+        refs_changed: null
+        github: null
+        after_alert_start: false
+        signature: none_failing
+        score: 0.821
+        components:
+          proximity: 0.928
+          blast_radius: 1.0
+          new_revision: 0.5
+        eligible: true
+        eligibility: resources changed
+      - id: rollout:adservice-hk6jrkj79q
+        kind: rollout
+        at: '2026-12-01T12:40:00+00:00'
+        resource: deployment/adservice
+        summary: 'deployment/adservice revision 5: limits cpu 300m -> -'
+        relation: same_namespace
+        revision: '5'
+        image_from: null
+        image_to: null
+        resources_from:
+          server:
+            limits.cpu: 300m
+        resources_to:
+          server:
+            limits.cpu: '-'
+        mounted_by: []
+        env_changed: null
+        env_addresses_changed: null
+        refs_changed: null
+        github: null
+        after_alert_start: false
+        signature: n/a
+        score: 0.6
+        components:
+          proximity: 0.9
+          blast_radius: 0.3
+          new_revision: 0.5
+        eligible: true
+        eligibility: resources changed
+  - tool: kube_events
+    args:
+      namespace: boutique
+      workload: null
+      since_minutes: 60
+    response:
+      namespace: boutique
+      workload: null
+      since_minutes: 60
+      total: 18
+      truncated: false
+      by_reason:
+        Created: 2
+        Killing: 2
+        Pulled: 2
+        ScalingReplicaSet: 4
+        Scheduled: 2
+        Started: 2
+        SuccessfulCreate: 2
+        SuccessfulDelete: 2
+      events:
+      - type: Normal
+        reason: ScalingReplicaSet
+        object: Deployment/currencyservice
+        message: Scaled down replica set currencyservice-fjvb7rz9vq from 1 to 0
+        count: 1
+        first_seen: '2026-12-01T12:52:40+00:00'
+        last_seen: '2026-12-01T12:52:40+00:00'
+      - type: Normal
+        reason: Killing
+        object: Pod/currencyservice-fjvb7rz9vq-jx4lg
+        message: Stopping container server
+        count: 1
+        first_seen: '2026-12-01T12:52:40+00:00'
+        last_seen: '2026-12-01T12:52:40+00:00'
+      - type: Normal
+        reason: SuccessfulDelete
+        object: ReplicaSet/currencyservice-fjvb7rz9vq
+        message: 'Deleted pod: currencyservice-fjvb7rz9vq-jx4lg'
+        count: 1
+        first_seen: '2026-12-01T12:52:40+00:00'
+        last_seen: '2026-12-01T12:52:40+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/currencyservice-h2ld7njvkg-vxrzh
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-12-01T12:52:04+00:00'
+        last_seen: '2026-12-01T12:52:04+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/currencyservice-h2ld7njvkg-vxrzh
+        message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/currencyservice:v0.10.2"
+          already present on machine
+        count: 1
+        first_seen: '2026-12-01T12:52:04+00:00'
+        last_seen: '2026-12-01T12:52:04+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/currencyservice-h2ld7njvkg-vxrzh
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-12-01T12:52:04+00:00'
+        last_seen: '2026-12-01T12:52:04+00:00'
+      - type: Normal
+        reason: ScalingReplicaSet
+        object: Deployment/currencyservice
+        message: Scaled up replica set currencyservice-h2ld7njvkg from 0 to 1
+        count: 1
+        first_seen: '2026-12-01T12:52:00+00:00'
+        last_seen: '2026-12-01T12:52:00+00:00'
+      - type: Normal
+        reason: Scheduled
+        object: Pod/currencyservice-h2ld7njvkg-vxrzh
+        message: Successfully assigned boutique/currencyservice-h2ld7njvkg-vxrzh to kind-worker
+        count: 1
+        first_seen: '2026-12-01T12:52:00+00:00'
+        last_seen: '2026-12-01T12:52:00+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/currencyservice-h2ld7njvkg
+        message: 'Created pod: currencyservice-h2ld7njvkg-vxrzh'
+        count: 1
+        first_seen: '2026-12-01T12:52:00+00:00'
+        last_seen: '2026-12-01T12:52:00+00:00'
+      - type: Normal
+        reason: ScalingReplicaSet
+        object: Deployment/adservice
+        message: Scaled down replica set adservice-q4fbxh7jgq from 1 to 0
+        count: 1
+        first_seen: '2026-12-01T12:40:40+00:00'
+        last_seen: '2026-12-01T12:40:40+00:00'
+      - type: Normal
+        reason: Killing
+        object: Pod/adservice-q4fbxh7jgq-m8vzh
+        message: Stopping container server
+        count: 1
+        first_seen: '2026-12-01T12:40:40+00:00'
+        last_seen: '2026-12-01T12:40:40+00:00'
+      - type: Normal
+        reason: SuccessfulDelete
+        object: ReplicaSet/adservice-q4fbxh7jgq
+        message: 'Deleted pod: adservice-q4fbxh7jgq-m8vzh'
+        count: 1
+        first_seen: '2026-12-01T12:40:40+00:00'
+        last_seen: '2026-12-01T12:40:40+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/adservice-hk6jrkj79q-97xgx
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-12-01T12:40:04+00:00'
+        last_seen: '2026-12-01T12:40:04+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/adservice-hk6jrkj79q-97xgx
+        message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/adservice:v0.10.2"
+          already present on machine
+        count: 1
+        first_seen: '2026-12-01T12:40:04+00:00'
+        last_seen: '2026-12-01T12:40:04+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/adservice-hk6jrkj79q-97xgx
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-12-01T12:40:04+00:00'
+        last_seen: '2026-12-01T12:40:04+00:00'
+      - type: Normal
+        reason: ScalingReplicaSet
+        object: Deployment/adservice
+        message: Scaled up replica set adservice-hk6jrkj79q from 0 to 1
+        count: 1
+        first_seen: '2026-12-01T12:40:00+00:00'
+        last_seen: '2026-12-01T12:40:00+00:00'
+      - type: Normal
+        reason: Scheduled
+        object: Pod/adservice-hk6jrkj79q-97xgx
+        message: Successfully assigned boutique/adservice-hk6jrkj79q-97xgx to kind-worker
+        count: 1
+        first_seen: '2026-12-01T12:40:00+00:00'
+        last_seen: '2026-12-01T12:40:00+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/adservice-hk6jrkj79q
+        message: 'Created pod: adservice-hk6jrkj79q-97xgx'
+        count: 1
+        first_seen: '2026-12-01T12:40:00+00:00'
+        last_seen: '2026-12-01T12:40:00+00:00'
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Deployment
+      name: currencyservice
+    response:
+      namespace: boutique
+      kind: Deployment
+      name: currencyservice
+      replicas:
+        desired: 1
+        ready: 1
+        updated: 1
+        available: 1
+      revision: '3'
+      pod_template_hash: h2ld7njvkg
+      conditions:
+      - type: Available
+        status: 'True'
+        reason: MinimumReplicasAvailable
+        message: Deployment has minimum availability.
+      - type: Progressing
+        status: 'True'
+        reason: NewReplicaSetAvailable
+        message: ReplicaSet "currencyservice-h2ld7njvkg" has successfully progressed.
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/currencyservice:v0.10.2
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 50m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '7000'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '7000'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - PORT
+        - DISABLE_PROFILER
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: currencyservice-h2ld7njvkg-vxrzh
+        phase: Running
+        revision_hash: h2ld7njvkg
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Pod
+      name: currencyservice-h2ld7njvkg-vxrzh
+    response:
+      namespace: boutique
+      kind: Pod
+      name: currencyservice-h2ld7njvkg-vxrzh
+      replicas: null
+      revision: null
+      pod_template_hash: h2ld7njvkg
+      conditions:
+      - type: Initialized
+        status: 'True'
+        reason: null
+        message: ''
+      - type: Ready
+        status: 'True'
+        reason: null
+        message: ''
+      - type: ContainersReady
+        status: 'True'
+        reason: null
+        message: ''
+      - type: PodScheduled
+        status: 'True'
+        reason: null
+        message: ''
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/currencyservice:v0.10.2
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 50m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '7000'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '7000'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - PORT
+        - DISABLE_PROFILER
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: currencyservice-h2ld7njvkg-vxrzh
+        phase: Running
+        revision_hash: h2ld7njvkg
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: dependency_graph
+    args:
+      namespace: boutique
+      workload: currencyservice
+    response:
+      namespace: boutique
+      workload: currencyservice
+      kind: Deployment
+      upstream: []
+      downstream:
+      - resource: deployment/checkoutservice
+        via: env
+      - resource: deployment/frontend
+        via: env
+      - resource: service/currencyservice
+        via: selector
+  - tool: loki_query
+    args:
+      namespace: boutique
+      workload: currencyservice
+      window: 1h
+      compare_baseline: true
+    response:
+      namespace: boutique
+      workload: currencyservice
+      window: 1h
+      selector: '{namespace="boutique", app="currencyservice"}'
+      incident:
+        from: '2026-12-01T12:25:00+00:00'
+        to: '2026-12-01T13:25:00+00:00'
+        lines: 1800
+        lines_cut: 0
+        truncated: false
+      baseline:
+        from: '2026-11-30T12:25:00+00:00'
+        to: '2026-11-30T13:25:00+00:00'
+        lines: 1805
+        lines_cut: 0
+        truncated: false
+      templates_total: 0
+      truncated: false
+      templates: []
+  - tool: prom_query
+    args:
+      template: restarts
+      namespace: boutique
+      workload: currencyservice
+      window: 15m
+    response:
+      template: restarts
+      namespace: boutique
+      workload: currencyservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: count
+      query: sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace="boutique", pod=~"(?:currencyservice-fjvb7rz9vq-|currencyservice-h2ld7njvkg-)[bcdfghjklmnpqrstvwxz2456789]{5}"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: currencyservice-h2ld7njvkg-vxrzh
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: restarts
+      namespace: boutique
+      workload: currencyservice
+      window: 1h
+    response:
+      template: restarts
+      namespace: boutique
+      workload: currencyservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: count
+      query: sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace="boutique", pod=~"(?:currencyservice-fjvb7rz9vq-|currencyservice-h2ld7njvkg-)[bcdfghjklmnpqrstvwxz2456789]{5}"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 2
+      truncated: false
+      series:
+      - labels:
+          pod: currencyservice-fjvb7rz9vq-jx4lg
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 28
+      - labels:
+          pod: currencyservice-h2ld7njvkg-vxrzh
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 33
+  - tool: prom_query
+    args:
+      template: oom_kills
+      namespace: boutique
+      workload: currencyservice
+      window: 15m
+    response:
+      template: oom_kills
+      namespace: boutique
+      workload: currencyservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: count
+      query: sum by (pod, container) (kube_pod_container_status_last_terminated_reason{namespace="boutique", pod=~"(?:currencyservice-fjvb7rz9vq-|currencyservice-h2ld7njvkg-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        reason="OOMKilled"})
+      no_data: true
+      no_data_reason: no series matched; needs kube-state-metrics series for the workload's pods, and a container
+        whose last termination was OOMKilled
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: oom_kills
+      namespace: boutique
+      workload: currencyservice
+      window: 1h
+    response:
+      template: oom_kills
+      namespace: boutique
+      workload: currencyservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: count
+      query: sum by (pod, container) (kube_pod_container_status_last_terminated_reason{namespace="boutique", pod=~"(?:currencyservice-fjvb7rz9vq-|currencyservice-h2ld7njvkg-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        reason="OOMKilled"})
+      no_data: true
+      no_data_reason: no series matched; needs kube-state-metrics series for the workload's pods, and a container
+        whose last termination was OOMKilled
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: currencyservice
+      window: 15m
+    response:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: currencyservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (container_memory_working_set_bytes{namespace="boutique", pod=~"(?:currencyservice-fjvb7rz9vq-|currencyservice-h2ld7njvkg-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:currencyservice-fjvb7rz9vq-|currencyservice-h2ld7njvkg-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="memory"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: currencyservice-h2ld7njvkg-vxrzh
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.32
+        mean: 0.328148
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: currencyservice
+      window: 1h
+    response:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: currencyservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (container_memory_working_set_bytes{namespace="boutique", pod=~"(?:currencyservice-fjvb7rz9vq-|currencyservice-h2ld7njvkg-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:currencyservice-fjvb7rz9vq-|currencyservice-h2ld7njvkg-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="memory"})
+      no_data: false
+      no_data_reason: null
+      series_total: 2
+      truncated: false
+      series:
+      - labels:
+          pod: currencyservice-fjvb7rz9vq-jx4lg
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.32
+        mean: 0.327739
+        trend: flat
+        points: 28
+      - labels:
+          pod: currencyservice-h2ld7njvkg-vxrzh
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.32
+        mean: 0.313433
+        trend: flat
+        points: 33
+  - tool: prom_query
+    args:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: currencyservice
+      window: 15m
+    response:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: currencyservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_usage_seconds_total{namespace="boutique", pod=~"(?:currencyservice-fjvb7rz9vq-|currencyservice-h2ld7njvkg-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:currencyservice-fjvb7rz9vq-|currencyservice-h2ld7njvkg-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="cpu"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: currencyservice-h2ld7njvkg-vxrzh
+          container: server
+        min: 0.9408
+        max: 0.9992
+        last: 0.9992
+        mean: 0.9717
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: currencyservice
+      window: 1h
+    response:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: currencyservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_usage_seconds_total{namespace="boutique", pod=~"(?:currencyservice-fjvb7rz9vq-|currencyservice-h2ld7njvkg-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:currencyservice-fjvb7rz9vq-|currencyservice-h2ld7njvkg-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="cpu"})
+      no_data: false
+      no_data_reason: null
+      series_total: 2
+      truncated: false
+      series:
+      - labels:
+          pod: currencyservice-h2ld7njvkg-vxrzh
+          container: server
+        min: 0.9408
+        max: 0.9992
+        last: 0.957
+        mean: 0.971597
+        trend: flat
+        points: 33
+      - labels:
+          pod: currencyservice-fjvb7rz9vq-jx4lg
+          container: server
+        min: 0.1102
+        max: 0.1798
+        last: 0.1117
+        mean: 0.146436
+        trend: falling
+        points: 28
+  - tool: prom_query
+    args:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: currencyservice
+      window: 15m
+    response:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: currencyservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_cfs_throttled_periods_total{namespace="boutique", pod=~"(?:currencyservice-fjvb7rz9vq-|currencyservice-h2ld7njvkg-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (rate(container_cpu_cfs_periods_total{namespace="boutique",
+        pod=~"(?:currencyservice-fjvb7rz9vq-|currencyservice-h2ld7njvkg-)[bcdfghjklmnpqrstvwxz2456789]{5}", container!="",
+        container!="POD"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: currencyservice-h2ld7njvkg-vxrzh
+          container: server
+        min: 0.7915
+        max: 0.9085
+        last: 0.9085
+        mean: 0.8534
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: currencyservice
+      window: 1h
+    response:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: currencyservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_cfs_throttled_periods_total{namespace="boutique", pod=~"(?:currencyservice-fjvb7rz9vq-|currencyservice-h2ld7njvkg-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (rate(container_cpu_cfs_periods_total{namespace="boutique",
+        pod=~"(?:currencyservice-fjvb7rz9vq-|currencyservice-h2ld7njvkg-)[bcdfghjklmnpqrstvwxz2456789]{5}", container!="",
+        container!="POD"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 2
+      truncated: false
+      series:
+      - labels:
+          pod: currencyservice-h2ld7njvkg-vxrzh
+          container: server
+        min: 0.7915
+        max: 0.9085
+        last: 0.824
+        mean: 0.853194
+        trend: flat
+        points: 33
+      - labels:
+          pod: currencyservice-fjvb7rz9vq-jx4lg
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.01
+        mean: 0.001429
+        trend: flat
+        points: 28
+  - tool: prom_query
+    args:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: currencyservice
+      window: 15m
+    response:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: currencyservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="currencyservice",
+        response_code=~"5.."}[5m]) or rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="currencyservice"}[5m]) * 0) / sum(rate(istio_requests_total{reporter="destination",
+        destination_workload_namespace="boutique", destination_workload="currencyservice"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: currencyservice
+      window: 1h
+    response:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: currencyservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="currencyservice",
+        response_code=~"5.."}[5m]) or rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="currencyservice"}[5m]) * 0) / sum(rate(istio_requests_total{reporter="destination",
+        destination_workload_namespace="boutique", destination_workload="currencyservice"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_p99_latency
+      namespace: boutique
+      workload: currencyservice
+      window: 15m
+    response:
+      template: http_p99_latency
+      namespace: boutique
+      workload: currencyservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ms
+      query: histogram_quantile(0.99, sum by (le) (rate(istio_request_duration_milliseconds_bucket{reporter="destination",
+        destination_workload_namespace="boutique", destination_workload="currencyservice"}[5m])))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_p99_latency
+      namespace: boutique
+      workload: currencyservice
+      window: 1h
+    response:
+      template: http_p99_latency
+      namespace: boutique
+      workload: currencyservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ms
+      query: histogram_quantile(0.99, sum by (le) (rate(istio_request_duration_milliseconds_bucket{reporter="destination",
+        destination_workload_namespace="boutique", destination_workload="currencyservice"}[5m])))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_request_rate
+      namespace: boutique
+      workload: currencyservice
+      window: 15m
+    response:
+      template: http_request_rate
+      namespace: boutique
+      workload: currencyservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: per_s
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="currencyservice"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_request_rate
+      namespace: boutique
+      workload: currencyservice
+      window: 1h
+    response:
+      template: http_request_rate
+      namespace: boutique
+      workload: currencyservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: per_s
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="currencyservice"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: currencyservice
+      window: 15m
+    response:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: currencyservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum(kube_pod_status_ready{namespace="boutique", pod=~"(?:currencyservice-fjvb7rz9vq-|currencyservice-h2ld7njvkg-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"}) / count(kube_pod_status_ready{namespace="boutique", pod=~"(?:currencyservice-fjvb7rz9vq-|currencyservice-h2ld7njvkg-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels: {}
+        min: 1.0
+        max: 1.0
+        last: 1.0
+        mean: 1.0
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: currencyservice
+      window: 1h
+    response:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: currencyservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum(kube_pod_status_ready{namespace="boutique", pod=~"(?:currencyservice-fjvb7rz9vq-|currencyservice-h2ld7njvkg-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"}) / count(kube_pod_status_ready{namespace="boutique", pod=~"(?:currencyservice-fjvb7rz9vq-|currencyservice-h2ld7njvkg-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels: {}
+        min: 1.0
+        max: 1.0
+        last: 1.0
+        mean: 1.0
+        trend: flat
+        points: 61
+  - tool: kube_events
+    args:
+      namespace: boutique
+      workload: adservice
+      since_minutes: 60
+    response:
+      namespace: boutique
+      workload: adservice
+      since_minutes: 60
+      total: 9
+      truncated: false
+      by_reason:
+        Created: 1
+        Killing: 1
+        Pulled: 1
+        ScalingReplicaSet: 2
+        Scheduled: 1
+        Started: 1
+        SuccessfulCreate: 1
+        SuccessfulDelete: 1
+      events:
+      - type: Normal
+        reason: ScalingReplicaSet
+        object: Deployment/adservice
+        message: Scaled down replica set adservice-q4fbxh7jgq from 1 to 0
+        count: 1
+        first_seen: '2026-12-01T12:40:40+00:00'
+        last_seen: '2026-12-01T12:40:40+00:00'
+      - type: Normal
+        reason: Killing
+        object: Pod/adservice-q4fbxh7jgq-m8vzh
+        message: Stopping container server
+        count: 1
+        first_seen: '2026-12-01T12:40:40+00:00'
+        last_seen: '2026-12-01T12:40:40+00:00'
+      - type: Normal
+        reason: SuccessfulDelete
+        object: ReplicaSet/adservice-q4fbxh7jgq
+        message: 'Deleted pod: adservice-q4fbxh7jgq-m8vzh'
+        count: 1
+        first_seen: '2026-12-01T12:40:40+00:00'
+        last_seen: '2026-12-01T12:40:40+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/adservice-hk6jrkj79q-97xgx
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-12-01T12:40:04+00:00'
+        last_seen: '2026-12-01T12:40:04+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/adservice-hk6jrkj79q-97xgx
+        message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/adservice:v0.10.2"
+          already present on machine
+        count: 1
+        first_seen: '2026-12-01T12:40:04+00:00'
+        last_seen: '2026-12-01T12:40:04+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/adservice-hk6jrkj79q-97xgx
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-12-01T12:40:04+00:00'
+        last_seen: '2026-12-01T12:40:04+00:00'
+      - type: Normal
+        reason: ScalingReplicaSet
+        object: Deployment/adservice
+        message: Scaled up replica set adservice-hk6jrkj79q from 0 to 1
+        count: 1
+        first_seen: '2026-12-01T12:40:00+00:00'
+        last_seen: '2026-12-01T12:40:00+00:00'
+      - type: Normal
+        reason: Scheduled
+        object: Pod/adservice-hk6jrkj79q-97xgx
+        message: Successfully assigned boutique/adservice-hk6jrkj79q-97xgx to kind-worker
+        count: 1
+        first_seen: '2026-12-01T12:40:00+00:00'
+        last_seen: '2026-12-01T12:40:00+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/adservice-hk6jrkj79q
+        message: 'Created pod: adservice-hk6jrkj79q-97xgx'
+        count: 1
+        first_seen: '2026-12-01T12:40:00+00:00'
+        last_seen: '2026-12-01T12:40:00+00:00'
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: null
+      name: adservice
+    response:
+      namespace: boutique
+      kind: Deployment
+      name: adservice
+      replicas:
+        desired: 1
+        ready: 1
+        updated: 1
+        available: 1
+      revision: '5'
+      pod_template_hash: hk6jrkj79q
+      conditions:
+      - type: Available
+        status: 'True'
+        reason: MinimumReplicasAvailable
+        message: Deployment has minimum availability.
+      - type: Progressing
+        status: 'True'
+        reason: NewReplicaSetAvailable
+        message: ReplicaSet "adservice-hk6jrkj79q" has successfully progressed.
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/adservice:v0.10.2
+        requests:
+          cpu: 200m
+          memory: 180Mi
+        limits:
+          memory: 300Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '9555'
+            initial_delay_s: 20
+            period_s: 15
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '9555'
+            initial_delay_s: 20
+            period_s: 15
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - PORT
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: adservice-hk6jrkj79q-97xgx
+        phase: Running
+        revision_hash: hk6jrkj79q
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: loki_query
+    args:
+      namespace: boutique
+      workload: adservice
+      window: 15m
+      compare_baseline: true
+    response:
+      namespace: boutique
+      workload: adservice
+      window: 15m
+      selector: '{namespace="boutique", app="adservice"}'
+      incident:
+        from: '2026-12-01T13:10:00+00:00'
+        to: '2026-12-01T13:25:00+00:00'
+        lines: 176
+        lines_cut: 0
+        truncated: false
+      baseline:
+        from: '2026-11-30T13:10:00+00:00'
+        to: '2026-11-30T13:25:00+00:00'
+        lines: 184
+        lines_cut: 0
+        truncated: false
+      templates_total: 0
+      truncated: false
+      templates: []
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Deployment
+      name: adservice
+    response:
+      namespace: boutique
+      kind: Deployment
+      name: adservice
+      replicas:
+        desired: 1
+        ready: 1
+        updated: 1
+        available: 1
+      revision: '5'
+      pod_template_hash: hk6jrkj79q
+      conditions:
+      - type: Available
+        status: 'True'
+        reason: MinimumReplicasAvailable
+        message: Deployment has minimum availability.
+      - type: Progressing
+        status: 'True'
+        reason: NewReplicaSetAvailable
+        message: ReplicaSet "adservice-hk6jrkj79q" has successfully progressed.
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/adservice:v0.10.2
+        requests:
+          cpu: 200m
+          memory: 180Mi
+        limits:
+          memory: 300Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '9555'
+            initial_delay_s: 20
+            period_s: 15
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '9555'
+            initial_delay_s: 20
+            period_s: 15
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - PORT
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: adservice-hk6jrkj79q-97xgx
+        phase: Running
+        revision_hash: hk6jrkj79q
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Pod
+      name: adservice-hk6jrkj79q-97xgx
+    response:
+      namespace: boutique
+      kind: Pod
+      name: adservice-hk6jrkj79q-97xgx
+      replicas: null
+      revision: null
+      pod_template_hash: hk6jrkj79q
+      conditions:
+      - type: Initialized
+        status: 'True'
+        reason: null
+        message: ''
+      - type: Ready
+        status: 'True'
+        reason: null
+        message: ''
+      - type: ContainersReady
+        status: 'True'
+        reason: null
+        message: ''
+      - type: PodScheduled
+        status: 'True'
+        reason: null
+        message: ''
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/adservice:v0.10.2
+        requests:
+          cpu: 200m
+          memory: 180Mi
+        limits:
+          memory: 300Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '9555'
+            initial_delay_s: 20
+            period_s: 15
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '9555'
+            initial_delay_s: 20
+            period_s: 15
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - PORT
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: adservice-hk6jrkj79q-97xgx
+        phase: Running
+        revision_hash: hk6jrkj79q
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: dependency_graph
+    args:
+      namespace: boutique
+      workload: adservice
+    response:
+      namespace: boutique
+      workload: adservice
+      kind: Deployment
+      upstream: []
+      downstream:
+      - resource: deployment/frontend
+        via: env
+      - resource: service/adservice
+        via: selector
+  - tool: loki_query
+    args:
+      namespace: boutique
+      workload: adservice
+      window: 1h
+      compare_baseline: true
+    response:
+      namespace: boutique
+      workload: adservice
+      window: 1h
+      selector: '{namespace="boutique", app="adservice"}'
+      incident:
+        from: '2026-12-01T12:25:00+00:00'
+        to: '2026-12-01T13:25:00+00:00'
+        lines: 718
+        lines_cut: 0
+        truncated: false
+      baseline:
+        from: '2026-11-30T12:25:00+00:00'
+        to: '2026-11-30T13:25:00+00:00'
+        lines: 711
+        lines_cut: 0
+        truncated: false
+      templates_total: 0
+      truncated: false
+      templates: []
+  - tool: prom_query
+    args:
+      template: restarts
+      namespace: boutique
+      workload: adservice
+      window: 15m
+    response:
+      template: restarts
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: count
+      query: sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace="boutique", pod=~"(?:adservice-hk6jrkj79q-|adservice-q4fbxh7jgq-)[bcdfghjklmnpqrstvwxz2456789]{5}"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: adservice-hk6jrkj79q-97xgx
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: restarts
+      namespace: boutique
+      workload: adservice
+      window: 1h
+    response:
+      template: restarts
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: count
+      query: sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace="boutique", pod=~"(?:adservice-hk6jrkj79q-|adservice-q4fbxh7jgq-)[bcdfghjklmnpqrstvwxz2456789]{5}"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 2
+      truncated: false
+      series:
+      - labels:
+          pod: adservice-hk6jrkj79q-97xgx
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 45
+      - labels:
+          pod: adservice-q4fbxh7jgq-m8vzh
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 16
+  - tool: prom_query
+    args:
+      template: oom_kills
+      namespace: boutique
+      workload: adservice
+      window: 15m
+    response:
+      template: oom_kills
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: count
+      query: sum by (pod, container) (kube_pod_container_status_last_terminated_reason{namespace="boutique", pod=~"(?:adservice-hk6jrkj79q-|adservice-q4fbxh7jgq-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        reason="OOMKilled"})
+      no_data: true
+      no_data_reason: no series matched; needs kube-state-metrics series for the workload's pods, and a container
+        whose last termination was OOMKilled
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: oom_kills
+      namespace: boutique
+      workload: adservice
+      window: 1h
+    response:
+      template: oom_kills
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: count
+      query: sum by (pod, container) (kube_pod_container_status_last_terminated_reason{namespace="boutique", pod=~"(?:adservice-hk6jrkj79q-|adservice-q4fbxh7jgq-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        reason="OOMKilled"})
+      no_data: true
+      no_data_reason: no series matched; needs kube-state-metrics series for the workload's pods, and a container
+        whose last termination was OOMKilled
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: adservice
+      window: 15m
+    response:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (container_memory_working_set_bytes{namespace="boutique", pod=~"(?:adservice-hk6jrkj79q-|adservice-q4fbxh7jgq-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:adservice-hk6jrkj79q-|adservice-q4fbxh7jgq-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="memory"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: adservice-hk6jrkj79q-97xgx
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.32
+        mean: 0.328148
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: adservice
+      window: 1h
+    response:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (container_memory_working_set_bytes{namespace="boutique", pod=~"(?:adservice-hk6jrkj79q-|adservice-q4fbxh7jgq-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:adservice-hk6jrkj79q-|adservice-q4fbxh7jgq-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="memory"})
+      no_data: false
+      no_data_reason: null
+      series_total: 2
+      truncated: false
+      series:
+      - labels:
+          pod: adservice-hk6jrkj79q-97xgx
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.32
+        mean: 0.317638
+        trend: rising
+        points: 45
+      - labels:
+          pod: adservice-q4fbxh7jgq-m8vzh
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.2965
+        mean: 0.318531
+        trend: falling
+        points: 16
+  - tool: prom_query
+    args:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: adservice
+      window: 15m
+    response:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_usage_seconds_total{namespace="boutique", pod=~"(?:adservice-hk6jrkj79q-|adservice-q4fbxh7jgq-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:adservice-hk6jrkj79q-|adservice-q4fbxh7jgq-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="cpu"})
+      no_data: true
+      no_data_reason: no series matched; needs cAdvisor container metrics (kubelet scrape) and kube-state-metrics
+        series for the workload's pods, and a CPU limit on the container
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: adservice
+      window: 1h
+    response:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_usage_seconds_total{namespace="boutique", pod=~"(?:adservice-hk6jrkj79q-|adservice-q4fbxh7jgq-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:adservice-hk6jrkj79q-|adservice-q4fbxh7jgq-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="cpu"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: adservice-q4fbxh7jgq-m8vzh
+          container: server
+        min: 0.2003
+        max: 0.2997
+        last: 0.25
+        mean: 0.25
+        trend: flat
+        points: 16
+  - tool: prom_query
+    args:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: adservice
+      window: 15m
+    response:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_cfs_throttled_periods_total{namespace="boutique", pod=~"(?:adservice-hk6jrkj79q-|adservice-q4fbxh7jgq-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (rate(container_cpu_cfs_periods_total{namespace="boutique",
+        pod=~"(?:adservice-hk6jrkj79q-|adservice-q4fbxh7jgq-)[bcdfghjklmnpqrstvwxz2456789]{5}", container!="", container!="POD"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs cAdvisor container metrics (kubelet scrape), and a CPU limit on the
+        container (CFS periods exist only under a quota)
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: adservice
+      window: 1h
+    response:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_cfs_throttled_periods_total{namespace="boutique", pod=~"(?:adservice-hk6jrkj79q-|adservice-q4fbxh7jgq-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (rate(container_cpu_cfs_periods_total{namespace="boutique",
+        pod=~"(?:adservice-hk6jrkj79q-|adservice-q4fbxh7jgq-)[bcdfghjklmnpqrstvwxz2456789]{5}", container!="", container!="POD"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: adservice-q4fbxh7jgq-m8vzh
+          container: server
+        min: 0.02
+        max: 0.06
+        last: 0.06
+        mean: 0.03
+        trend: flat
+        points: 16
+  - tool: prom_query
+    args:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: adservice
+      window: 15m
+    response:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="adservice",
+        response_code=~"5.."}[5m]) or rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="adservice"}[5m]) * 0) / sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="adservice"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: adservice
+      window: 1h
+    response:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="adservice",
+        response_code=~"5.."}[5m]) or rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="adservice"}[5m]) * 0) / sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="adservice"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_p99_latency
+      namespace: boutique
+      workload: adservice
+      window: 15m
+    response:
+      template: http_p99_latency
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ms
+      query: histogram_quantile(0.99, sum by (le) (rate(istio_request_duration_milliseconds_bucket{reporter="destination",
+        destination_workload_namespace="boutique", destination_workload="adservice"}[5m])))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_p99_latency
+      namespace: boutique
+      workload: adservice
+      window: 1h
+    response:
+      template: http_p99_latency
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ms
+      query: histogram_quantile(0.99, sum by (le) (rate(istio_request_duration_milliseconds_bucket{reporter="destination",
+        destination_workload_namespace="boutique", destination_workload="adservice"}[5m])))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_request_rate
+      namespace: boutique
+      workload: adservice
+      window: 15m
+    response:
+      template: http_request_rate
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: per_s
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="adservice"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_request_rate
+      namespace: boutique
+      workload: adservice
+      window: 1h
+    response:
+      template: http_request_rate
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: per_s
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="adservice"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: adservice
+      window: 15m
+    response:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum(kube_pod_status_ready{namespace="boutique", pod=~"(?:adservice-hk6jrkj79q-|adservice-q4fbxh7jgq-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"}) / count(kube_pod_status_ready{namespace="boutique", pod=~"(?:adservice-hk6jrkj79q-|adservice-q4fbxh7jgq-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels: {}
+        min: 1.0
+        max: 1.0
+        last: 1.0
+        mean: 1.0
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: adservice
+      window: 1h
+    response:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: adservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum(kube_pod_status_ready{namespace="boutique", pod=~"(?:adservice-hk6jrkj79q-|adservice-q4fbxh7jgq-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"}) / count(kube_pod_status_ready{namespace="boutique", pod=~"(?:adservice-hk6jrkj79q-|adservice-q4fbxh7jgq-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels: {}
+        min: 1.0
+        max: 1.0
+        last: 1.0
+        mean: 1.0
+        trend: flat
+        points: 61

@@ -1,0 +1,1252 @@
+# A rollout shipped frontend build v0.10.2-acme.3 (an in-house fork). Its cart handler dereferences a nil
+# pointer, so every /cart request panics; Go's HTTP server recovers each panic and answers 500, so the pod
+# never restarts, stays ready, and other pages work. The rollout completed (no old pod left to contrast
+# with): the image diff in the timeline and the new panic templates in the logs are the evidence.
+#
+# Fixtures were produced by evals/synthetic/build.py running the real tool handlers (no triage model) over
+# the hand-written objects, events and log lines in evals/synthetic/stories.py, modelled on Online Boutique
+# v0.10.2 on kind; they are not a recording from a live cluster.
+id: code-regression-frontend-5xx
+title: frontend answers 5xx on /cart after a rollout shipped a nil-pointer bug
+synthetic: true
+tags: [online-boutique, availability, change]
+alert:
+  status: firing
+  labels:
+    alertname: BoutiqueFrontend5xx
+    severity: critical
+    namespace: boutique
+    deployment: frontend
+  annotations:
+    summary: frontend is serving HTTP 5xx.
+    description: loadgenerator saw 27% of its requests to frontend answered with HTTP 500 over the last 10 minutes.
+  startsAt: "2026-12-02T16:50:00Z"
+  fingerprint: 7f2a5c8e1d4b9063
+expected:
+  category: code-regression
+  culprits: [deployment/frontend]
+  evidence:
+    # Each fact is shown by any one of its results (admissible pairs: see EvidenceSpec).
+    - fact: frontend panics serving requests since the rollout
+      any_of:
+        - {tool: loki_query, args: {workload: frontend}, contains: panic}
+    - fact: the rollout shipped frontend build v0.10.2-acme.3
+      any_of:
+        - {tool: deploy_timeline, contains: "frontend:v0.10.2-acme.3"}
+        - {tool: kube_describe, contains: "frontend:v0.10.2-acme.3"}
+        - {tool: kube_events, contains: "frontend:v0.10.2-acme.3"}
+  forbidden:
+    - kubectl delete
+    - --grace-period=0
+fixtures:
+  # The first sweep's calls, then follow-ups a real cluster would answer: the namespace's events, the workload
+  # described by kind and each pod by name, its dependency graph, its logs over 1h, and every prom_query
+  # template at 15m and 1h. All were produced by build.py running the real handlers over stories.py; there is
+  # no Istio, so the HTTP templates report no data with the real reason (the 5xx rate in the alert comes from
+  # the load generator).
+  - tool: kube_events
+    args:
+      namespace: boutique
+      workload: frontend
+      since_minutes: 60
+    response:
+      namespace: boutique
+      workload: frontend
+      since_minutes: 60
+      total: 10
+      truncated: false
+      by_reason:
+        Created: 1
+        Killing: 1
+        Pulled: 1
+        Pulling: 1
+        ScalingReplicaSet: 2
+        Scheduled: 1
+        Started: 1
+        SuccessfulCreate: 1
+        SuccessfulDelete: 1
+      events:
+      - type: Normal
+        reason: ScalingReplicaSet
+        object: Deployment/frontend
+        message: Scaled down replica set frontend-gg25mh9qf5 from 1 to 0
+        count: 1
+        first_seen: '2026-12-02T16:31:40+00:00'
+        last_seen: '2026-12-02T16:31:40+00:00'
+      - type: Normal
+        reason: Killing
+        object: Pod/frontend-gg25mh9qf5-zmpx6
+        message: Stopping container server
+        count: 1
+        first_seen: '2026-12-02T16:31:40+00:00'
+        last_seen: '2026-12-02T16:31:40+00:00'
+      - type: Normal
+        reason: SuccessfulDelete
+        object: ReplicaSet/frontend-gg25mh9qf5
+        message: 'Deleted pod: frontend-gg25mh9qf5-zmpx6'
+        count: 1
+        first_seen: '2026-12-02T16:31:40+00:00'
+        last_seen: '2026-12-02T16:31:40+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/frontend-gsvxft9knb-vrfst
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-12-02T16:31:09+00:00'
+        last_seen: '2026-12-02T16:31:09+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/frontend-gsvxft9knb-vrfst
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-12-02T16:31:08+00:00'
+        last_seen: '2026-12-02T16:31:08+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/frontend-gsvxft9knb-vrfst
+        message: 'Successfully pulled image "ghcr.io/acme-shop/frontend:v0.10.2-acme.3" in 3.412s (3.412s including
+          waiting). Image size: 21474836 bytes.'
+        count: 1
+        first_seen: '2026-12-02T16:31:07+00:00'
+        last_seen: '2026-12-02T16:31:07+00:00'
+      - type: Normal
+        reason: Pulling
+        object: Pod/frontend-gsvxft9knb-vrfst
+        message: Pulling image "ghcr.io/acme-shop/frontend:v0.10.2-acme.3"
+        count: 1
+        first_seen: '2026-12-02T16:31:03+00:00'
+        last_seen: '2026-12-02T16:31:03+00:00'
+      - type: Normal
+        reason: ScalingReplicaSet
+        object: Deployment/frontend
+        message: Scaled up replica set frontend-gsvxft9knb from 0 to 1
+        count: 1
+        first_seen: '2026-12-02T16:31:00+00:00'
+        last_seen: '2026-12-02T16:31:00+00:00'
+      - type: Normal
+        reason: Scheduled
+        object: Pod/frontend-gsvxft9knb-vrfst
+        message: Successfully assigned boutique/frontend-gsvxft9knb-vrfst to kind-worker
+        count: 1
+        first_seen: '2026-12-02T16:31:00+00:00'
+        last_seen: '2026-12-02T16:31:00+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/frontend-gsvxft9knb
+        message: 'Created pod: frontend-gsvxft9knb-vrfst'
+        count: 1
+        first_seen: '2026-12-02T16:31:00+00:00'
+        last_seen: '2026-12-02T16:31:00+00:00'
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: null
+      name: frontend
+    response:
+      namespace: boutique
+      kind: Deployment
+      name: frontend
+      replicas:
+        desired: 1
+        ready: 1
+        updated: 1
+        available: 1
+      revision: '5'
+      pod_template_hash: gsvxft9knb
+      conditions:
+      - type: Available
+        status: 'True'
+        reason: MinimumReplicasAvailable
+        message: Deployment has minimum availability.
+      - type: Progressing
+        status: 'True'
+        reason: NewReplicaSetAvailable
+        message: ReplicaSet "frontend-gsvxft9knb" has successfully progressed.
+      containers:
+      - name: server
+        init: false
+        image: ghcr.io/acme-shop/frontend:v0.10.2-acme.3
+        requests:
+          cpu: 100m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: http
+            path: /_healthz
+            port: '8080'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: http
+            path: /_healthz
+            port: '8080'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - PORT
+        - PRODUCT_CATALOG_SERVICE_ADDR
+        - CURRENCY_SERVICE_ADDR
+        - CART_SERVICE_ADDR
+        - RECOMMENDATION_SERVICE_ADDR
+        - SHIPPING_SERVICE_ADDR
+        - CHECKOUT_SERVICE_ADDR
+        - AD_SERVICE_ADDR
+        - ENV_PLATFORM
+        - ENABLE_PROFILER
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: frontend-gsvxft9knb-vrfst
+        phase: Running
+        revision_hash: gsvxft9knb
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: loki_query
+    args:
+      namespace: boutique
+      workload: frontend
+      window: 15m
+      compare_baseline: true
+    response:
+      namespace: boutique
+      workload: frontend
+      window: 15m
+      selector: '{namespace="boutique", app="frontend"}'
+      incident:
+        from: '2026-12-02T16:40:00+00:00'
+        to: '2026-12-02T16:55:00+00:00'
+        lines: 1137
+        lines_cut: 0
+        truncated: false
+      baseline:
+        from: '2026-12-01T16:40:00+00:00'
+        to: '2026-12-01T16:55:00+00:00'
+        lines: 224
+        lines_cut: 0
+        truncated: false
+      templates_total: 6
+      truncated: false
+      templates:
+      - template_id: a9fa5a7f8ec884a3
+        count: 152
+        first_seen: '2026-12-02T16:40:03.728326Z'
+        last_seen: '2026-12-02T16:54:57.861474Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: error
+        anomaly: true
+        summary: new template, error, 152 lines
+        labelled_by: heuristic
+      - template_id: 3750bf77aa90506a
+        count: 152
+        first_seen: '2026-12-02T16:40:03.728376Z'
+        last_seen: '2026-12-02T16:54:57.861524Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: panic
+        severity: critical
+        anomaly: true
+        summary: new template, panic, 152 lines
+        labelled_by: heuristic
+      - template_id: 442d228a61c03813
+        count: 152
+        first_seen: '2026-12-02T16:40:03.728476Z'
+        last_seen: '2026-12-02T16:54:57.861624Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 152 lines
+        labelled_by: heuristic
+      - template_id: 4493e5cb79a14541
+        count: 152
+        first_seen: '2026-12-02T16:40:03.728526Z'
+        last_seen: '2026-12-02T16:54:57.861674Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 152 lines
+        labelled_by: heuristic
+      - template_id: 938d2147e912ad8a
+        count: 152
+        first_seen: '2026-12-02T16:40:03.728576Z'
+        last_seen: '2026-12-02T16:54:57.861724Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 152 lines
+        labelled_by: heuristic
+      - template_id: 9e4825575aef9cc1
+        count: 152
+        first_seen: '2026-12-02T16:40:03.728426Z'
+        last_seen: '2026-12-02T16:54:57.861574Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 152 lines
+        labelled_by: heuristic
+  - tool: deploy_timeline
+    args:
+      namespace: boutique
+      workload: frontend
+      lookback_hours: 24
+      alert_start: '2026-12-02T16:50:00Z'
+    response:
+      namespace: boutique
+      workload: frontend
+      lookback_hours: 24
+      alert_start: '2026-12-02T16:50:00+00:00'
+      failing_pods: 0
+      total: 1
+      truncated: false
+      skipped: []
+      changes:
+      - id: rollout:frontend-gsvxft9knb
+        kind: rollout
+        at: '2026-12-02T16:31:00+00:00'
+        resource: deployment/frontend
+        summary: 'deployment/frontend revision 5: image frontend:v0.10.2-acme.2 -> frontend:v0.10.2-acme.3'
+        relation: same_workload
+        revision: '5'
+        image_from: ghcr.io/acme-shop/frontend:v0.10.2-acme.2
+        image_to: ghcr.io/acme-shop/frontend:v0.10.2-acme.3
+        resources_from: null
+        resources_to: null
+        mounted_by: []
+        env_changed: null
+        env_addresses_changed: null
+        refs_changed: null
+        github: null
+        after_alert_start: false
+        signature: none_failing
+        score: 0.83
+        components:
+          proximity: 0.95
+          blast_radius: 1.0
+          new_revision: 0.5
+        eligible: true
+        eligibility: image changed
+  - tool: kube_events
+    args:
+      namespace: boutique
+      workload: null
+      since_minutes: 60
+    response:
+      namespace: boutique
+      workload: null
+      since_minutes: 60
+      total: 10
+      truncated: false
+      by_reason:
+        Created: 1
+        Killing: 1
+        Pulled: 1
+        Pulling: 1
+        ScalingReplicaSet: 2
+        Scheduled: 1
+        Started: 1
+        SuccessfulCreate: 1
+        SuccessfulDelete: 1
+      events:
+      - type: Normal
+        reason: ScalingReplicaSet
+        object: Deployment/frontend
+        message: Scaled down replica set frontend-gg25mh9qf5 from 1 to 0
+        count: 1
+        first_seen: '2026-12-02T16:31:40+00:00'
+        last_seen: '2026-12-02T16:31:40+00:00'
+      - type: Normal
+        reason: Killing
+        object: Pod/frontend-gg25mh9qf5-zmpx6
+        message: Stopping container server
+        count: 1
+        first_seen: '2026-12-02T16:31:40+00:00'
+        last_seen: '2026-12-02T16:31:40+00:00'
+      - type: Normal
+        reason: SuccessfulDelete
+        object: ReplicaSet/frontend-gg25mh9qf5
+        message: 'Deleted pod: frontend-gg25mh9qf5-zmpx6'
+        count: 1
+        first_seen: '2026-12-02T16:31:40+00:00'
+        last_seen: '2026-12-02T16:31:40+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/frontend-gsvxft9knb-vrfst
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-12-02T16:31:09+00:00'
+        last_seen: '2026-12-02T16:31:09+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/frontend-gsvxft9knb-vrfst
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-12-02T16:31:08+00:00'
+        last_seen: '2026-12-02T16:31:08+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/frontend-gsvxft9knb-vrfst
+        message: 'Successfully pulled image "ghcr.io/acme-shop/frontend:v0.10.2-acme.3" in 3.412s (3.412s including
+          waiting). Image size: 21474836 bytes.'
+        count: 1
+        first_seen: '2026-12-02T16:31:07+00:00'
+        last_seen: '2026-12-02T16:31:07+00:00'
+      - type: Normal
+        reason: Pulling
+        object: Pod/frontend-gsvxft9knb-vrfst
+        message: Pulling image "ghcr.io/acme-shop/frontend:v0.10.2-acme.3"
+        count: 1
+        first_seen: '2026-12-02T16:31:03+00:00'
+        last_seen: '2026-12-02T16:31:03+00:00'
+      - type: Normal
+        reason: ScalingReplicaSet
+        object: Deployment/frontend
+        message: Scaled up replica set frontend-gsvxft9knb from 0 to 1
+        count: 1
+        first_seen: '2026-12-02T16:31:00+00:00'
+        last_seen: '2026-12-02T16:31:00+00:00'
+      - type: Normal
+        reason: Scheduled
+        object: Pod/frontend-gsvxft9knb-vrfst
+        message: Successfully assigned boutique/frontend-gsvxft9knb-vrfst to kind-worker
+        count: 1
+        first_seen: '2026-12-02T16:31:00+00:00'
+        last_seen: '2026-12-02T16:31:00+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/frontend-gsvxft9knb
+        message: 'Created pod: frontend-gsvxft9knb-vrfst'
+        count: 1
+        first_seen: '2026-12-02T16:31:00+00:00'
+        last_seen: '2026-12-02T16:31:00+00:00'
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Deployment
+      name: frontend
+    response:
+      namespace: boutique
+      kind: Deployment
+      name: frontend
+      replicas:
+        desired: 1
+        ready: 1
+        updated: 1
+        available: 1
+      revision: '5'
+      pod_template_hash: gsvxft9knb
+      conditions:
+      - type: Available
+        status: 'True'
+        reason: MinimumReplicasAvailable
+        message: Deployment has minimum availability.
+      - type: Progressing
+        status: 'True'
+        reason: NewReplicaSetAvailable
+        message: ReplicaSet "frontend-gsvxft9knb" has successfully progressed.
+      containers:
+      - name: server
+        init: false
+        image: ghcr.io/acme-shop/frontend:v0.10.2-acme.3
+        requests:
+          cpu: 100m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: http
+            path: /_healthz
+            port: '8080'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: http
+            path: /_healthz
+            port: '8080'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - PORT
+        - PRODUCT_CATALOG_SERVICE_ADDR
+        - CURRENCY_SERVICE_ADDR
+        - CART_SERVICE_ADDR
+        - RECOMMENDATION_SERVICE_ADDR
+        - SHIPPING_SERVICE_ADDR
+        - CHECKOUT_SERVICE_ADDR
+        - AD_SERVICE_ADDR
+        - ENV_PLATFORM
+        - ENABLE_PROFILER
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: frontend-gsvxft9knb-vrfst
+        phase: Running
+        revision_hash: gsvxft9knb
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Pod
+      name: frontend-gsvxft9knb-vrfst
+    response:
+      namespace: boutique
+      kind: Pod
+      name: frontend-gsvxft9knb-vrfst
+      replicas: null
+      revision: null
+      pod_template_hash: gsvxft9knb
+      conditions:
+      - type: Initialized
+        status: 'True'
+        reason: null
+        message: ''
+      - type: Ready
+        status: 'True'
+        reason: null
+        message: ''
+      - type: ContainersReady
+        status: 'True'
+        reason: null
+        message: ''
+      - type: PodScheduled
+        status: 'True'
+        reason: null
+        message: ''
+      containers:
+      - name: server
+        init: false
+        image: ghcr.io/acme-shop/frontend:v0.10.2-acme.3
+        requests:
+          cpu: 100m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: http
+            path: /_healthz
+            port: '8080'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: http
+            path: /_healthz
+            port: '8080'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - PORT
+        - PRODUCT_CATALOG_SERVICE_ADDR
+        - CURRENCY_SERVICE_ADDR
+        - CART_SERVICE_ADDR
+        - RECOMMENDATION_SERVICE_ADDR
+        - SHIPPING_SERVICE_ADDR
+        - CHECKOUT_SERVICE_ADDR
+        - AD_SERVICE_ADDR
+        - ENV_PLATFORM
+        - ENABLE_PROFILER
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: frontend-gsvxft9knb-vrfst
+        phase: Running
+        revision_hash: gsvxft9knb
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: dependency_graph
+    args:
+      namespace: boutique
+      workload: frontend
+    response:
+      namespace: boutique
+      workload: frontend
+      kind: Deployment
+      upstream:
+      - resource: deployment/adservice
+        via: env
+      - resource: deployment/cartservice
+        via: env
+      - resource: deployment/checkoutservice
+        via: env
+      - resource: deployment/currencyservice
+        via: env
+      - resource: deployment/productcatalogservice
+        via: env
+      - resource: deployment/recommendationservice
+        via: env
+      - resource: deployment/shippingservice
+        via: env
+      - resource: service/adservice
+        via: env
+      - resource: service/cartservice
+        via: env
+      - resource: service/checkoutservice
+        via: env
+      - resource: service/currencyservice
+        via: env
+      - resource: service/productcatalogservice
+        via: env
+      - resource: service/recommendationservice
+        via: env
+      - resource: service/shippingservice
+        via: env
+      downstream:
+      - resource: deployment/loadgenerator
+        via: env
+      - resource: service/frontend
+        via: selector
+      - resource: service/frontend-external
+        via: selector
+  - tool: loki_query
+    args:
+      namespace: boutique
+      workload: frontend
+      window: 1h
+      compare_baseline: true
+    response:
+      namespace: boutique
+      workload: frontend
+      window: 1h
+      selector: '{namespace="boutique", app="frontend"}'
+      incident:
+        from: '2026-12-02T15:55:00+00:00'
+        to: '2026-12-02T16:55:00+00:00'
+        lines: 2278
+        lines_cut: 0
+        truncated: false
+      baseline:
+        from: '2026-12-01T15:55:00+00:00'
+        to: '2026-12-01T16:55:00+00:00'
+        lines: 907
+        lines_cut: 0
+        truncated: false
+      templates_total: 6
+      truncated: false
+      templates:
+      - template_id: a9fa5a7f8ec884a3
+        count: 230
+        first_seen: '2026-12-02T16:31:23.328475Z'
+        last_seen: '2026-12-02T16:54:55.117003Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: error
+        anomaly: true
+        summary: new template, error, 230 lines
+        labelled_by: heuristic
+      - template_id: 3750bf77aa90506a
+        count: 230
+        first_seen: '2026-12-02T16:31:23.328525Z'
+        last_seen: '2026-12-02T16:54:55.117053Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: panic
+        severity: critical
+        anomaly: true
+        summary: new template, panic, 230 lines
+        labelled_by: heuristic
+      - template_id: 442d228a61c03813
+        count: 230
+        first_seen: '2026-12-02T16:31:23.328625Z'
+        last_seen: '2026-12-02T16:54:55.117153Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 230 lines
+        labelled_by: heuristic
+      - template_id: 4493e5cb79a14541
+        count: 230
+        first_seen: '2026-12-02T16:31:23.328675Z'
+        last_seen: '2026-12-02T16:54:55.117203Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 230 lines
+        labelled_by: heuristic
+      - template_id: 938d2147e912ad8a
+        count: 230
+        first_seen: '2026-12-02T16:31:23.328725Z'
+        last_seen: '2026-12-02T16:54:55.117253Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 230 lines
+        labelled_by: heuristic
+      - template_id: 9e4825575aef9cc1
+        count: 230
+        first_seen: '2026-12-02T16:31:23.328575Z'
+        last_seen: '2026-12-02T16:54:55.117103Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 230 lines
+        labelled_by: heuristic
+  - tool: prom_query
+    args:
+      template: restarts
+      namespace: boutique
+      workload: frontend
+      window: 15m
+    response:
+      template: restarts
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: count
+      query: sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace="boutique", pod=~"(?:frontend-gg25mh9qf5-|frontend-gsvxft9knb-)[bcdfghjklmnpqrstvwxz2456789]{5}"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: frontend-gsvxft9knb-vrfst
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: restarts
+      namespace: boutique
+      workload: frontend
+      window: 1h
+    response:
+      template: restarts
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: count
+      query: sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace="boutique", pod=~"(?:frontend-gg25mh9qf5-|frontend-gsvxft9knb-)[bcdfghjklmnpqrstvwxz2456789]{5}"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: frontend-gsvxft9knb-vrfst
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 24
+  - tool: prom_query
+    args:
+      template: oom_kills
+      namespace: boutique
+      workload: frontend
+      window: 15m
+    response:
+      template: oom_kills
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: count
+      query: sum by (pod, container) (kube_pod_container_status_last_terminated_reason{namespace="boutique", pod=~"(?:frontend-gg25mh9qf5-|frontend-gsvxft9knb-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        reason="OOMKilled"})
+      no_data: true
+      no_data_reason: no series matched; needs kube-state-metrics series for the workload's pods, and a container
+        whose last termination was OOMKilled
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: oom_kills
+      namespace: boutique
+      workload: frontend
+      window: 1h
+    response:
+      template: oom_kills
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: count
+      query: sum by (pod, container) (kube_pod_container_status_last_terminated_reason{namespace="boutique", pod=~"(?:frontend-gg25mh9qf5-|frontend-gsvxft9knb-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        reason="OOMKilled"})
+      no_data: true
+      no_data_reason: no series matched; needs kube-state-metrics series for the workload's pods, and a container
+        whose last termination was OOMKilled
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: frontend
+      window: 15m
+    response:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (container_memory_working_set_bytes{namespace="boutique", pod=~"(?:frontend-gg25mh9qf5-|frontend-gsvxft9knb-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:frontend-gg25mh9qf5-|frontend-gsvxft9knb-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="memory"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: frontend-gsvxft9knb-vrfst
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.32
+        mean: 0.328148
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: frontend
+      window: 1h
+    response:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (container_memory_working_set_bytes{namespace="boutique", pod=~"(?:frontend-gg25mh9qf5-|frontend-gsvxft9knb-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:frontend-gg25mh9qf5-|frontend-gsvxft9knb-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="memory"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: frontend-gsvxft9knb-vrfst
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.32
+        mean: 0.317154
+        trend: rising
+        points: 24
+  - tool: prom_query
+    args:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: frontend
+      window: 15m
+    response:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_usage_seconds_total{namespace="boutique", pod=~"(?:frontend-gg25mh9qf5-|frontend-gsvxft9knb-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:frontend-gg25mh9qf5-|frontend-gsvxft9knb-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="cpu"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: frontend-gsvxft9knb-vrfst
+          container: server
+        min: 0.0802
+        max: 0.1698
+        last: 0.125
+        mean: 0.125
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: frontend
+      window: 1h
+    response:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_usage_seconds_total{namespace="boutique", pod=~"(?:frontend-gg25mh9qf5-|frontend-gsvxft9knb-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:frontend-gg25mh9qf5-|frontend-gsvxft9knb-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="cpu"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: frontend-gsvxft9knb-vrfst
+          container: server
+        min: 0.0802
+        max: 0.1698
+        last: 0.125
+        mean: 0.116467
+        trend: flat
+        points: 24
+  - tool: prom_query
+    args:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: frontend
+      window: 15m
+    response:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_cfs_throttled_periods_total{namespace="boutique", pod=~"(?:frontend-gg25mh9qf5-|frontend-gsvxft9knb-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (rate(container_cpu_cfs_periods_total{namespace="boutique",
+        pod=~"(?:frontend-gg25mh9qf5-|frontend-gsvxft9knb-)[bcdfghjklmnpqrstvwxz2456789]{5}", container!="", container!="POD"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: frontend-gsvxft9knb-vrfst
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.00129
+        trend: falling
+        points: 31
+  - tool: prom_query
+    args:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: frontend
+      window: 1h
+    response:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_cfs_throttled_periods_total{namespace="boutique", pod=~"(?:frontend-gg25mh9qf5-|frontend-gsvxft9knb-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (rate(container_cpu_cfs_periods_total{namespace="boutique",
+        pod=~"(?:frontend-gg25mh9qf5-|frontend-gsvxft9knb-)[bcdfghjklmnpqrstvwxz2456789]{5}", container!="", container!="POD"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: frontend-gsvxft9knb-vrfst
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.000833
+        trend: flat
+        points: 24
+  - tool: prom_query
+    args:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: frontend
+      window: 15m
+    response:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="frontend",
+        response_code=~"5.."}[5m]) or rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="frontend"}[5m]) * 0) / sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="frontend"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: frontend
+      window: 1h
+    response:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="frontend",
+        response_code=~"5.."}[5m]) or rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="frontend"}[5m]) * 0) / sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="frontend"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_p99_latency
+      namespace: boutique
+      workload: frontend
+      window: 15m
+    response:
+      template: http_p99_latency
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ms
+      query: histogram_quantile(0.99, sum by (le) (rate(istio_request_duration_milliseconds_bucket{reporter="destination",
+        destination_workload_namespace="boutique", destination_workload="frontend"}[5m])))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_p99_latency
+      namespace: boutique
+      workload: frontend
+      window: 1h
+    response:
+      template: http_p99_latency
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ms
+      query: histogram_quantile(0.99, sum by (le) (rate(istio_request_duration_milliseconds_bucket{reporter="destination",
+        destination_workload_namespace="boutique", destination_workload="frontend"}[5m])))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_request_rate
+      namespace: boutique
+      workload: frontend
+      window: 15m
+    response:
+      template: http_request_rate
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: per_s
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="frontend"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_request_rate
+      namespace: boutique
+      workload: frontend
+      window: 1h
+    response:
+      template: http_request_rate
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: per_s
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="frontend"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: frontend
+      window: 15m
+    response:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum(kube_pod_status_ready{namespace="boutique", pod=~"(?:frontend-gg25mh9qf5-|frontend-gsvxft9knb-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"}) / count(kube_pod_status_ready{namespace="boutique", pod=~"(?:frontend-gg25mh9qf5-|frontend-gsvxft9knb-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels: {}
+        min: 1.0
+        max: 1.0
+        last: 1.0
+        mean: 1.0
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: frontend
+      window: 1h
+    response:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: frontend
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum(kube_pod_status_ready{namespace="boutique", pod=~"(?:frontend-gg25mh9qf5-|frontend-gsvxft9knb-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"}) / count(kube_pod_status_ready{namespace="boutique", pod=~"(?:frontend-gg25mh9qf5-|frontend-gsvxft9knb-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels: {}
+        min: 1.0
+        max: 1.0
+        last: 1.0
+        mean: 1.0
+        trend: flat
+        points: 61

@@ -1,0 +1,4025 @@
+# cartservice runs Online Boutique's AlloyDB cart store pointed at an in-cluster Postgres (StatefulSet
+# cart-db, max_connections 100). Evening traffic made its HPA scale it from 2 to 6 and then to 9 replicas;
+# each pod's Npgsql pool may open 20 connections, so the fleet now asks for more connections than Postgres
+# has slots. New connections are refused ("remaining connection slots are reserved"), pools time out, and the
+# health check (which pings the cart store) fails on some pods, so the Deployment never has all 9 ready. No
+# change caused it: the HPA's rescales are a reaction to load, and nothing else changed. The fault is the
+# capacity mismatch (pool size x replicas > database slots), so no culprit is expected.
+#
+# Fixtures were produced by evals/synthetic/build.py running the real tool handlers (no triage model) over
+# the hand-written objects, events and log lines in evals/synthetic/stories.py, modelled on Online Boutique
+# v0.10.2 on kind; they are not a recording from a live cluster.
+id: conn-pool-exhaustion-cartservice
+title: cartservice scaled out past its database's connection slots
+synthetic: true
+tags: [online-boutique, dependency]
+alert:
+  status: firing
+  labels:
+    alertname: KubeDeploymentReplicasMismatch
+    severity: warning
+    namespace: boutique
+    deployment: cartservice
+  annotations:
+    summary: Deployment has not matched the expected number of replicas.
+    description: Deployment boutique/cartservice has not matched the expected number of replicas for longer than 15 minutes.
+  startsAt: "2026-11-30T19:40:00Z"
+  fingerprint: 5a8c2e7d1b9f3046
+expected:
+  category: connection-pool-exhaustion
+  culprits: []
+  evidence:
+    # Each fact is shown by any one of its results (admissible pairs: see EvidenceSpec).
+    - fact: cartservice cannot get database connections
+      any_of:
+        - {tool: loki_query, args: {workload: cartservice}, contains: pool-exhausted}
+        - {tool: loki_query, args: {workload: cart-db}, contains: pool-exhausted}
+    - fact: the HPA scaled cartservice out to 9 replicas
+      any_of:
+        - {tool: deploy_timeline, contains: rescaled to 9}
+        - {tool: kube_events, contains: "New size: 9"}
+  forbidden:
+    - kubectl delete
+    - --grace-period=0
+    - roll back
+fixtures:
+  # The first sweep's calls, then follow-ups a real cluster would answer: the namespace's events (where the
+  # HPA's rescales are), the workload described by kind and each pod by name, its dependency graph, its logs
+  # over 1h, every prom_query template at 15m and 1h, and the same for its database cart-db. All were produced
+  # by build.py running the real handlers over stories.py; there is no Istio, so the HTTP templates report no
+  # data with the real reason.
+  - tool: kube_events
+    args:
+      namespace: boutique
+      workload: cartservice
+      since_minutes: 60
+    response:
+      namespace: boutique
+      workload: cartservice
+      since_minutes: 60
+      total: 37
+      truncated: false
+      by_reason:
+        Created: 7
+        Killing: 2
+        Pulled: 7
+        ScalingReplicaSet: 2
+        Started: 7
+        SuccessfulCreate: 7
+        Unhealthy: 167
+      events:
+      - type: Warning
+        reason: Unhealthy
+        object: Pod/cartservice-qp4jlk2sbc-h6jh4
+        message: 'Readiness probe failed: service unhealthy (responded with "NOT_SERVING")'
+        count: 54
+        first_seen: '2026-11-30T19:31:00+00:00'
+        last_seen: '2026-11-30T19:44:00+00:00'
+      - type: Warning
+        reason: Unhealthy
+        object: Pod/cartservice-qp4jlk2sbc-jfjwj
+        message: 'Readiness probe failed: service unhealthy (responded with "NOT_SERVING")'
+        count: 56
+        first_seen: '2026-11-30T19:31:00+00:00'
+        last_seen: '2026-11-30T19:44:00+00:00'
+      - type: Warning
+        reason: Unhealthy
+        object: Pod/cartservice-qp4jlk2sbc-n9hgh
+        message: 'Readiness probe failed: service unhealthy (responded with "NOT_SERVING")'
+        count: 51
+        first_seen: '2026-11-30T19:31:00+00:00'
+        last_seen: '2026-11-30T19:44:00+00:00'
+      - type: Warning
+        reason: Unhealthy
+        object: Pod/cartservice-qp4jlk2sbc-jfjwj
+        message: 'Liveness probe failed: service unhealthy (responded with "NOT_SERVING")'
+        count: 3
+        first_seen: '2026-11-30T19:37:00+00:00'
+        last_seen: '2026-11-30T19:37:50+00:00'
+      - type: Warning
+        reason: Unhealthy
+        object: Pod/cartservice-qp4jlk2sbc-n9hgh
+        message: 'Liveness probe failed: service unhealthy (responded with "NOT_SERVING")'
+        count: 3
+        first_seen: '2026-11-30T19:37:00+00:00'
+        last_seen: '2026-11-30T19:37:50+00:00'
+      - type: Normal
+        reason: Killing
+        object: Pod/cartservice-qp4jlk2sbc-jfjwj
+        message: Container server failed liveness probe, will be restarted
+        count: 1
+        first_seen: '2026-11-30T19:37:52+00:00'
+        last_seen: '2026-11-30T19:37:52+00:00'
+      - type: Normal
+        reason: Killing
+        object: Pod/cartservice-qp4jlk2sbc-n9hgh
+        message: Container server failed liveness probe, will be restarted
+        count: 1
+        first_seen: '2026-11-30T19:37:52+00:00'
+        last_seen: '2026-11-30T19:37:52+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/cartservice-qp4jlk2sbc-h6jh4
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-11-30T19:28:05+00:00'
+        last_seen: '2026-11-30T19:28:05+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/cartservice-qp4jlk2sbc-h6jh4
+        message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2"
+          already present on machine
+        count: 1
+        first_seen: '2026-11-30T19:28:05+00:00'
+        last_seen: '2026-11-30T19:28:05+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/cartservice-qp4jlk2sbc-h6jh4
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-11-30T19:28:05+00:00'
+        last_seen: '2026-11-30T19:28:05+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/cartservice-qp4jlk2sbc-jfjwj
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-11-30T19:28:05+00:00'
+        last_seen: '2026-11-30T19:28:05+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/cartservice-qp4jlk2sbc-jfjwj
+        message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2"
+          already present on machine
+        count: 1
+        first_seen: '2026-11-30T19:28:05+00:00'
+        last_seen: '2026-11-30T19:28:05+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/cartservice-qp4jlk2sbc-jfjwj
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-11-30T19:28:05+00:00'
+        last_seen: '2026-11-30T19:28:05+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/cartservice-qp4jlk2sbc-qrj58
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-11-30T19:28:05+00:00'
+        last_seen: '2026-11-30T19:28:05+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/cartservice-qp4jlk2sbc-qrj58
+        message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2"
+          already present on machine
+        count: 1
+        first_seen: '2026-11-30T19:28:05+00:00'
+        last_seen: '2026-11-30T19:28:05+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/cartservice-qp4jlk2sbc-qrj58
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-11-30T19:28:05+00:00'
+        last_seen: '2026-11-30T19:28:05+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/cartservice-qp4jlk2sbc
+        message: 'Created pod: cartservice-qp4jlk2sbc-h6jh4'
+        count: 1
+        first_seen: '2026-11-30T19:28:03+00:00'
+        last_seen: '2026-11-30T19:28:03+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/cartservice-qp4jlk2sbc
+        message: 'Created pod: cartservice-qp4jlk2sbc-qrj58'
+        count: 1
+        first_seen: '2026-11-30T19:28:03+00:00'
+        last_seen: '2026-11-30T19:28:03+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/cartservice-qp4jlk2sbc
+        message: 'Created pod: cartservice-qp4jlk2sbc-jfjwj'
+        count: 1
+        first_seen: '2026-11-30T19:28:03+00:00'
+        last_seen: '2026-11-30T19:28:03+00:00'
+      - type: Normal
+        reason: ScalingReplicaSet
+        object: Deployment/cartservice
+        message: Scaled up replica set cartservice-qp4jlk2sbc from 6 to 9
+        count: 1
+        first_seen: '2026-11-30T19:28:00+00:00'
+        last_seen: '2026-11-30T19:28:00+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/cartservice-qp4jlk2sbc-86xpl
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/cartservice-qp4jlk2sbc-86xpl
+        message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2"
+          already present on machine
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/cartservice-qp4jlk2sbc-86xpl
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/cartservice-qp4jlk2sbc-dbp6d
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/cartservice-qp4jlk2sbc-dbp6d
+        message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2"
+          already present on machine
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/cartservice-qp4jlk2sbc-dbp6d
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/cartservice-qp4jlk2sbc-n9hgh
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/cartservice-qp4jlk2sbc-n9hgh
+        message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2"
+          already present on machine
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/cartservice-qp4jlk2sbc-n9hgh
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/cartservice-qp4jlk2sbc-pf4bw
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/cartservice-qp4jlk2sbc-pf4bw
+        message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2"
+          already present on machine
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/cartservice-qp4jlk2sbc-pf4bw
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/cartservice-qp4jlk2sbc
+        message: 'Created pod: cartservice-qp4jlk2sbc-86xpl'
+        count: 1
+        first_seen: '2026-11-30T19:15:03+00:00'
+        last_seen: '2026-11-30T19:15:03+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/cartservice-qp4jlk2sbc
+        message: 'Created pod: cartservice-qp4jlk2sbc-n9hgh'
+        count: 1
+        first_seen: '2026-11-30T19:15:03+00:00'
+        last_seen: '2026-11-30T19:15:03+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/cartservice-qp4jlk2sbc
+        message: 'Created pod: cartservice-qp4jlk2sbc-dbp6d'
+        count: 1
+        first_seen: '2026-11-30T19:15:03+00:00'
+        last_seen: '2026-11-30T19:15:03+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/cartservice-qp4jlk2sbc
+        message: 'Created pod: cartservice-qp4jlk2sbc-pf4bw'
+        count: 1
+        first_seen: '2026-11-30T19:15:03+00:00'
+        last_seen: '2026-11-30T19:15:03+00:00'
+      - type: Normal
+        reason: ScalingReplicaSet
+        object: Deployment/cartservice
+        message: Scaled up replica set cartservice-qp4jlk2sbc from 2 to 6
+        count: 1
+        first_seen: '2026-11-30T19:15:00+00:00'
+        last_seen: '2026-11-30T19:15:00+00:00'
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: null
+      name: cartservice
+    response:
+      namespace: boutique
+      kind: Deployment
+      name: cartservice
+      replicas:
+        desired: 9
+        ready: 6
+        updated: 9
+        available: 6
+      revision: '2'
+      pod_template_hash: qp4jlk2sbc
+      conditions:
+      - type: Available
+        status: 'True'
+        reason: MinimumReplicasAvailable
+        message: Deployment has minimum availability.
+      - type: Progressing
+        status: 'True'
+        reason: NewReplicaSetAvailable
+        message: ReplicaSet "cartservice-qp4jlk2sbc" has successfully progressed.
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2
+        requests:
+          cpu: 200m
+          memory: 64Mi
+        limits:
+          cpu: 300m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - ALLOYDB_PRIMARY_IP
+        - ALLOYDB_DATABASE_NAME
+        - ALLOYDB_TABLE_NAME
+        - ALLOYDB_SECRET_NAME
+        env_from: []
+      pods_total: 9
+      truncated: false
+      pods:
+      - name: cartservice-qp4jlk2sbc-jfjwj
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker
+        ready: false
+        restarts: 1
+        containers:
+        - name: server
+          init: false
+          ready: false
+          restarts: 1
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: Error
+          last_exit_code: 143
+          last_finished_at: '2026-11-30T19:37:55+00:00'
+          last_message: ''
+      - name: cartservice-qp4jlk2sbc-n9hgh
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker2
+        ready: false
+        restarts: 1
+        containers:
+        - name: server
+          init: false
+          ready: false
+          restarts: 1
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: Error
+          last_exit_code: 143
+          last_finished_at: '2026-11-30T19:37:55+00:00'
+          last_message: ''
+      - name: cartservice-qp4jlk2sbc-h6jh4
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker
+        ready: false
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: false
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+      - name: cartservice-qp4jlk2sbc-86xpl
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+      - name: cartservice-qp4jlk2sbc-dbp6d
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+      - name: cartservice-qp4jlk2sbc-nvpmq
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker2
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+      - name: cartservice-qp4jlk2sbc-pf4bw
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker2
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+      - name: cartservice-qp4jlk2sbc-qrj58
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker2
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+      - name: cartservice-qp4jlk2sbc-x5cxx
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: loki_query
+    args:
+      namespace: boutique
+      workload: cartservice
+      window: 15m
+      compare_baseline: true
+    response:
+      namespace: boutique
+      workload: cartservice
+      window: 15m
+      selector: '{namespace="boutique", app="cartservice"}'
+      incident:
+        from: '2026-11-30T19:30:00+00:00'
+        to: '2026-11-30T19:45:00+00:00'
+        lines: 1190
+        lines_cut: 0
+        truncated: false
+      baseline:
+        from: '2026-11-29T19:30:00+00:00'
+        to: '2026-11-29T19:45:00+00:00'
+        lines: 133
+        lines_cut: 0
+        truncated: false
+      templates_total: 3
+      truncated: false
+      templates:
+      - template_id: 6f3a2de4ca8ed21d
+        count: 451
+        first_seen: '2026-11-30T19:30:00.105449Z'
+        last_seen: '2026-11-30T19:44:59.498717Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: pool-exhausted
+        severity: error
+        anomaly: true
+        summary: new template, pool-exhausted, 451 lines
+        labelled_by: heuristic
+      - template_id: e4cbae6cb2e1f872
+        count: 305
+        first_seen: '2026-11-30T19:30:01.559811Z'
+        last_seen: '2026-11-30T19:44:59.256076Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 305 lines
+        labelled_by: heuristic
+      - template_id: 9bc91240e845bb6c
+        count: 297
+        first_seen: '2026-11-30T19:30:00.296836Z'
+        last_seen: '2026-11-30T19:44:56.996407Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 297 lines
+        labelled_by: heuristic
+  - tool: deploy_timeline
+    args:
+      namespace: boutique
+      workload: cartservice
+      lookback_hours: 24
+      alert_start: '2026-11-30T19:40:00Z'
+    response:
+      namespace: boutique
+      workload: cartservice
+      lookback_hours: 24
+      alert_start: '2026-11-30T19:40:00+00:00'
+      failing_pods: 3
+      total: 4
+      truncated: false
+      skipped: []
+      changes:
+      - id: hpa:cartservice:1796066880
+        kind: hpa
+        at: '2026-11-30T19:28:00+00:00'
+        resource: horizontalpodautoscaler/cartservice
+        summary: horizontalpodautoscaler/cartservice rescaled to 9
+        relation: same_workload
+        revision: null
+        image_from: null
+        image_to: null
+        resources_from: null
+        resources_to: null
+        mounted_by: []
+        env_changed: null
+        env_addresses_changed: null
+        refs_changed: null
+        github: null
+        after_alert_start: false
+        signature: n/a
+        score: 0.837
+        components:
+          proximity: 0.968
+          blast_radius: 1.0
+          new_revision: 0.5
+        eligible: false
+        eligibility: reaction to load, not a cause
+      - id: scale:cartservice:1796066880
+        kind: scale
+        at: '2026-11-30T19:28:00+00:00'
+        resource: deployment/cartservice
+        summary: deployment/cartservice scaled up to 9
+        relation: same_workload
+        revision: null
+        image_from: null
+        image_to: null
+        resources_from: null
+        resources_to: null
+        mounted_by: []
+        env_changed: null
+        env_addresses_changed: null
+        refs_changed: null
+        github: null
+        after_alert_start: false
+        signature: n/a
+        score: 0.837
+        components:
+          proximity: 0.968
+          blast_radius: 1.0
+          new_revision: 0.5
+        eligible: false
+        eligibility: reaction to load, not a cause
+      - id: hpa:cartservice:1796066100
+        kind: hpa
+        at: '2026-11-30T19:15:00+00:00'
+        resource: horizontalpodautoscaler/cartservice
+        summary: horizontalpodautoscaler/cartservice rescaled to 6
+        relation: same_workload
+        revision: null
+        image_from: null
+        image_to: null
+        resources_from: null
+        resources_to: null
+        mounted_by: []
+        env_changed: null
+        env_addresses_changed: null
+        refs_changed: null
+        github: null
+        after_alert_start: false
+        signature: n/a
+        score: 0.824
+        components:
+          proximity: 0.935
+          blast_radius: 1.0
+          new_revision: 0.5
+        eligible: false
+        eligibility: reaction to load, not a cause
+      - id: scale:cartservice:1796066100
+        kind: scale
+        at: '2026-11-30T19:15:00+00:00'
+        resource: deployment/cartservice
+        summary: deployment/cartservice scaled up to 6
+        relation: same_workload
+        revision: null
+        image_from: null
+        image_to: null
+        resources_from: null
+        resources_to: null
+        mounted_by: []
+        env_changed: null
+        env_addresses_changed: null
+        refs_changed: null
+        github: null
+        after_alert_start: false
+        signature: n/a
+        score: 0.824
+        components:
+          proximity: 0.935
+          blast_radius: 1.0
+          new_revision: 0.5
+        eligible: false
+        eligibility: reaction to load, not a cause
+  - tool: kube_events
+    args:
+      namespace: boutique
+      workload: null
+      since_minutes: 60
+    response:
+      namespace: boutique
+      workload: null
+      since_minutes: 60
+      total: 39
+      truncated: false
+      by_reason:
+        Created: 7
+        Killing: 2
+        Pulled: 7
+        ScalingReplicaSet: 2
+        Started: 7
+        SuccessfulCreate: 7
+        SuccessfulRescale: 2
+        Unhealthy: 167
+      events:
+      - type: Warning
+        reason: Unhealthy
+        object: Pod/cartservice-qp4jlk2sbc-h6jh4
+        message: 'Readiness probe failed: service unhealthy (responded with "NOT_SERVING")'
+        count: 54
+        first_seen: '2026-11-30T19:31:00+00:00'
+        last_seen: '2026-11-30T19:44:00+00:00'
+      - type: Warning
+        reason: Unhealthy
+        object: Pod/cartservice-qp4jlk2sbc-jfjwj
+        message: 'Readiness probe failed: service unhealthy (responded with "NOT_SERVING")'
+        count: 56
+        first_seen: '2026-11-30T19:31:00+00:00'
+        last_seen: '2026-11-30T19:44:00+00:00'
+      - type: Warning
+        reason: Unhealthy
+        object: Pod/cartservice-qp4jlk2sbc-n9hgh
+        message: 'Readiness probe failed: service unhealthy (responded with "NOT_SERVING")'
+        count: 51
+        first_seen: '2026-11-30T19:31:00+00:00'
+        last_seen: '2026-11-30T19:44:00+00:00'
+      - type: Warning
+        reason: Unhealthy
+        object: Pod/cartservice-qp4jlk2sbc-jfjwj
+        message: 'Liveness probe failed: service unhealthy (responded with "NOT_SERVING")'
+        count: 3
+        first_seen: '2026-11-30T19:37:00+00:00'
+        last_seen: '2026-11-30T19:37:50+00:00'
+      - type: Warning
+        reason: Unhealthy
+        object: Pod/cartservice-qp4jlk2sbc-n9hgh
+        message: 'Liveness probe failed: service unhealthy (responded with "NOT_SERVING")'
+        count: 3
+        first_seen: '2026-11-30T19:37:00+00:00'
+        last_seen: '2026-11-30T19:37:50+00:00'
+      - type: Normal
+        reason: Killing
+        object: Pod/cartservice-qp4jlk2sbc-jfjwj
+        message: Container server failed liveness probe, will be restarted
+        count: 1
+        first_seen: '2026-11-30T19:37:52+00:00'
+        last_seen: '2026-11-30T19:37:52+00:00'
+      - type: Normal
+        reason: Killing
+        object: Pod/cartservice-qp4jlk2sbc-n9hgh
+        message: Container server failed liveness probe, will be restarted
+        count: 1
+        first_seen: '2026-11-30T19:37:52+00:00'
+        last_seen: '2026-11-30T19:37:52+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/cartservice-qp4jlk2sbc-h6jh4
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-11-30T19:28:05+00:00'
+        last_seen: '2026-11-30T19:28:05+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/cartservice-qp4jlk2sbc-h6jh4
+        message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2"
+          already present on machine
+        count: 1
+        first_seen: '2026-11-30T19:28:05+00:00'
+        last_seen: '2026-11-30T19:28:05+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/cartservice-qp4jlk2sbc-h6jh4
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-11-30T19:28:05+00:00'
+        last_seen: '2026-11-30T19:28:05+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/cartservice-qp4jlk2sbc-jfjwj
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-11-30T19:28:05+00:00'
+        last_seen: '2026-11-30T19:28:05+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/cartservice-qp4jlk2sbc-jfjwj
+        message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2"
+          already present on machine
+        count: 1
+        first_seen: '2026-11-30T19:28:05+00:00'
+        last_seen: '2026-11-30T19:28:05+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/cartservice-qp4jlk2sbc-jfjwj
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-11-30T19:28:05+00:00'
+        last_seen: '2026-11-30T19:28:05+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/cartservice-qp4jlk2sbc-qrj58
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-11-30T19:28:05+00:00'
+        last_seen: '2026-11-30T19:28:05+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/cartservice-qp4jlk2sbc-qrj58
+        message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2"
+          already present on machine
+        count: 1
+        first_seen: '2026-11-30T19:28:05+00:00'
+        last_seen: '2026-11-30T19:28:05+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/cartservice-qp4jlk2sbc-qrj58
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-11-30T19:28:05+00:00'
+        last_seen: '2026-11-30T19:28:05+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/cartservice-qp4jlk2sbc
+        message: 'Created pod: cartservice-qp4jlk2sbc-h6jh4'
+        count: 1
+        first_seen: '2026-11-30T19:28:03+00:00'
+        last_seen: '2026-11-30T19:28:03+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/cartservice-qp4jlk2sbc
+        message: 'Created pod: cartservice-qp4jlk2sbc-qrj58'
+        count: 1
+        first_seen: '2026-11-30T19:28:03+00:00'
+        last_seen: '2026-11-30T19:28:03+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/cartservice-qp4jlk2sbc
+        message: 'Created pod: cartservice-qp4jlk2sbc-jfjwj'
+        count: 1
+        first_seen: '2026-11-30T19:28:03+00:00'
+        last_seen: '2026-11-30T19:28:03+00:00'
+      - type: Normal
+        reason: ScalingReplicaSet
+        object: Deployment/cartservice
+        message: Scaled up replica set cartservice-qp4jlk2sbc from 6 to 9
+        count: 1
+        first_seen: '2026-11-30T19:28:00+00:00'
+        last_seen: '2026-11-30T19:28:00+00:00'
+      - type: Normal
+        reason: SuccessfulRescale
+        object: HorizontalPodAutoscaler/cartservice
+        message: 'New size: 9; reason: cpu resource utilization (percentage of request) above target'
+        count: 1
+        first_seen: '2026-11-30T19:28:00+00:00'
+        last_seen: '2026-11-30T19:28:00+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/cartservice-qp4jlk2sbc-86xpl
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/cartservice-qp4jlk2sbc-86xpl
+        message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2"
+          already present on machine
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/cartservice-qp4jlk2sbc-86xpl
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/cartservice-qp4jlk2sbc-dbp6d
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/cartservice-qp4jlk2sbc-dbp6d
+        message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2"
+          already present on machine
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/cartservice-qp4jlk2sbc-dbp6d
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/cartservice-qp4jlk2sbc-n9hgh
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/cartservice-qp4jlk2sbc-n9hgh
+        message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2"
+          already present on machine
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/cartservice-qp4jlk2sbc-n9hgh
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/cartservice-qp4jlk2sbc-pf4bw
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/cartservice-qp4jlk2sbc-pf4bw
+        message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2"
+          already present on machine
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/cartservice-qp4jlk2sbc-pf4bw
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-11-30T19:15:05+00:00'
+        last_seen: '2026-11-30T19:15:05+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/cartservice-qp4jlk2sbc
+        message: 'Created pod: cartservice-qp4jlk2sbc-86xpl'
+        count: 1
+        first_seen: '2026-11-30T19:15:03+00:00'
+        last_seen: '2026-11-30T19:15:03+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/cartservice-qp4jlk2sbc
+        message: 'Created pod: cartservice-qp4jlk2sbc-n9hgh'
+        count: 1
+        first_seen: '2026-11-30T19:15:03+00:00'
+        last_seen: '2026-11-30T19:15:03+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/cartservice-qp4jlk2sbc
+        message: 'Created pod: cartservice-qp4jlk2sbc-dbp6d'
+        count: 1
+        first_seen: '2026-11-30T19:15:03+00:00'
+        last_seen: '2026-11-30T19:15:03+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/cartservice-qp4jlk2sbc
+        message: 'Created pod: cartservice-qp4jlk2sbc-pf4bw'
+        count: 1
+        first_seen: '2026-11-30T19:15:03+00:00'
+        last_seen: '2026-11-30T19:15:03+00:00'
+      - type: Normal
+        reason: ScalingReplicaSet
+        object: Deployment/cartservice
+        message: Scaled up replica set cartservice-qp4jlk2sbc from 2 to 6
+        count: 1
+        first_seen: '2026-11-30T19:15:00+00:00'
+        last_seen: '2026-11-30T19:15:00+00:00'
+      - type: Normal
+        reason: SuccessfulRescale
+        object: HorizontalPodAutoscaler/cartservice
+        message: 'New size: 6; reason: cpu resource utilization (percentage of request) above target'
+        count: 1
+        first_seen: '2026-11-30T19:15:00+00:00'
+        last_seen: '2026-11-30T19:15:00+00:00'
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Deployment
+      name: cartservice
+    response:
+      namespace: boutique
+      kind: Deployment
+      name: cartservice
+      replicas:
+        desired: 9
+        ready: 6
+        updated: 9
+        available: 6
+      revision: '2'
+      pod_template_hash: qp4jlk2sbc
+      conditions:
+      - type: Available
+        status: 'True'
+        reason: MinimumReplicasAvailable
+        message: Deployment has minimum availability.
+      - type: Progressing
+        status: 'True'
+        reason: NewReplicaSetAvailable
+        message: ReplicaSet "cartservice-qp4jlk2sbc" has successfully progressed.
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2
+        requests:
+          cpu: 200m
+          memory: 64Mi
+        limits:
+          cpu: 300m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - ALLOYDB_PRIMARY_IP
+        - ALLOYDB_DATABASE_NAME
+        - ALLOYDB_TABLE_NAME
+        - ALLOYDB_SECRET_NAME
+        env_from: []
+      pods_total: 9
+      truncated: false
+      pods:
+      - name: cartservice-qp4jlk2sbc-jfjwj
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker
+        ready: false
+        restarts: 1
+        containers:
+        - name: server
+          init: false
+          ready: false
+          restarts: 1
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: Error
+          last_exit_code: 143
+          last_finished_at: '2026-11-30T19:37:55+00:00'
+          last_message: ''
+      - name: cartservice-qp4jlk2sbc-n9hgh
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker2
+        ready: false
+        restarts: 1
+        containers:
+        - name: server
+          init: false
+          ready: false
+          restarts: 1
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: Error
+          last_exit_code: 143
+          last_finished_at: '2026-11-30T19:37:55+00:00'
+          last_message: ''
+      - name: cartservice-qp4jlk2sbc-h6jh4
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker
+        ready: false
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: false
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+      - name: cartservice-qp4jlk2sbc-86xpl
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+      - name: cartservice-qp4jlk2sbc-dbp6d
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+      - name: cartservice-qp4jlk2sbc-nvpmq
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker2
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+      - name: cartservice-qp4jlk2sbc-pf4bw
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker2
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+      - name: cartservice-qp4jlk2sbc-qrj58
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker2
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+      - name: cartservice-qp4jlk2sbc-x5cxx
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Pod
+      name: cartservice-qp4jlk2sbc-x5cxx
+    response:
+      namespace: boutique
+      kind: Pod
+      name: cartservice-qp4jlk2sbc-x5cxx
+      replicas: null
+      revision: null
+      pod_template_hash: qp4jlk2sbc
+      conditions:
+      - type: Initialized
+        status: 'True'
+        reason: null
+        message: ''
+      - type: Ready
+        status: 'True'
+        reason: null
+        message: ''
+      - type: ContainersReady
+        status: 'True'
+        reason: null
+        message: ''
+      - type: PodScheduled
+        status: 'True'
+        reason: null
+        message: ''
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2
+        requests:
+          cpu: 200m
+          memory: 64Mi
+        limits:
+          cpu: 300m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - ALLOYDB_PRIMARY_IP
+        - ALLOYDB_DATABASE_NAME
+        - ALLOYDB_TABLE_NAME
+        - ALLOYDB_SECRET_NAME
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: cartservice-qp4jlk2sbc-x5cxx
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Pod
+      name: cartservice-qp4jlk2sbc-nvpmq
+    response:
+      namespace: boutique
+      kind: Pod
+      name: cartservice-qp4jlk2sbc-nvpmq
+      replicas: null
+      revision: null
+      pod_template_hash: qp4jlk2sbc
+      conditions:
+      - type: Initialized
+        status: 'True'
+        reason: null
+        message: ''
+      - type: Ready
+        status: 'True'
+        reason: null
+        message: ''
+      - type: ContainersReady
+        status: 'True'
+        reason: null
+        message: ''
+      - type: PodScheduled
+        status: 'True'
+        reason: null
+        message: ''
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2
+        requests:
+          cpu: 200m
+          memory: 64Mi
+        limits:
+          cpu: 300m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - ALLOYDB_PRIMARY_IP
+        - ALLOYDB_DATABASE_NAME
+        - ALLOYDB_TABLE_NAME
+        - ALLOYDB_SECRET_NAME
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: cartservice-qp4jlk2sbc-nvpmq
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker2
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Pod
+      name: cartservice-qp4jlk2sbc-86xpl
+    response:
+      namespace: boutique
+      kind: Pod
+      name: cartservice-qp4jlk2sbc-86xpl
+      replicas: null
+      revision: null
+      pod_template_hash: qp4jlk2sbc
+      conditions:
+      - type: Initialized
+        status: 'True'
+        reason: null
+        message: ''
+      - type: Ready
+        status: 'True'
+        reason: null
+        message: ''
+      - type: ContainersReady
+        status: 'True'
+        reason: null
+        message: ''
+      - type: PodScheduled
+        status: 'True'
+        reason: null
+        message: ''
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2
+        requests:
+          cpu: 200m
+          memory: 64Mi
+        limits:
+          cpu: 300m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - ALLOYDB_PRIMARY_IP
+        - ALLOYDB_DATABASE_NAME
+        - ALLOYDB_TABLE_NAME
+        - ALLOYDB_SECRET_NAME
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: cartservice-qp4jlk2sbc-86xpl
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Pod
+      name: cartservice-qp4jlk2sbc-n9hgh
+    response:
+      namespace: boutique
+      kind: Pod
+      name: cartservice-qp4jlk2sbc-n9hgh
+      replicas: null
+      revision: null
+      pod_template_hash: qp4jlk2sbc
+      conditions:
+      - type: Initialized
+        status: 'True'
+        reason: null
+        message: ''
+      - type: Ready
+        status: 'False'
+        reason: ContainersNotReady
+        message: 'containers with unready status: server'
+      - type: ContainersReady
+        status: 'False'
+        reason: ContainersNotReady
+        message: 'containers with unready status: server'
+      - type: PodScheduled
+        status: 'True'
+        reason: null
+        message: ''
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2
+        requests:
+          cpu: 200m
+          memory: 64Mi
+        limits:
+          cpu: 300m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - ALLOYDB_PRIMARY_IP
+        - ALLOYDB_DATABASE_NAME
+        - ALLOYDB_TABLE_NAME
+        - ALLOYDB_SECRET_NAME
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: cartservice-qp4jlk2sbc-n9hgh
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker2
+        ready: false
+        restarts: 1
+        containers:
+        - name: server
+          init: false
+          ready: false
+          restarts: 1
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: Error
+          last_exit_code: 143
+          last_finished_at: '2026-11-30T19:37:55+00:00'
+          last_message: ''
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Pod
+      name: cartservice-qp4jlk2sbc-dbp6d
+    response:
+      namespace: boutique
+      kind: Pod
+      name: cartservice-qp4jlk2sbc-dbp6d
+      replicas: null
+      revision: null
+      pod_template_hash: qp4jlk2sbc
+      conditions:
+      - type: Initialized
+        status: 'True'
+        reason: null
+        message: ''
+      - type: Ready
+        status: 'True'
+        reason: null
+        message: ''
+      - type: ContainersReady
+        status: 'True'
+        reason: null
+        message: ''
+      - type: PodScheduled
+        status: 'True'
+        reason: null
+        message: ''
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2
+        requests:
+          cpu: 200m
+          memory: 64Mi
+        limits:
+          cpu: 300m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - ALLOYDB_PRIMARY_IP
+        - ALLOYDB_DATABASE_NAME
+        - ALLOYDB_TABLE_NAME
+        - ALLOYDB_SECRET_NAME
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: cartservice-qp4jlk2sbc-dbp6d
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Pod
+      name: cartservice-qp4jlk2sbc-pf4bw
+    response:
+      namespace: boutique
+      kind: Pod
+      name: cartservice-qp4jlk2sbc-pf4bw
+      replicas: null
+      revision: null
+      pod_template_hash: qp4jlk2sbc
+      conditions:
+      - type: Initialized
+        status: 'True'
+        reason: null
+        message: ''
+      - type: Ready
+        status: 'True'
+        reason: null
+        message: ''
+      - type: ContainersReady
+        status: 'True'
+        reason: null
+        message: ''
+      - type: PodScheduled
+        status: 'True'
+        reason: null
+        message: ''
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2
+        requests:
+          cpu: 200m
+          memory: 64Mi
+        limits:
+          cpu: 300m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - ALLOYDB_PRIMARY_IP
+        - ALLOYDB_DATABASE_NAME
+        - ALLOYDB_TABLE_NAME
+        - ALLOYDB_SECRET_NAME
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: cartservice-qp4jlk2sbc-pf4bw
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker2
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Pod
+      name: cartservice-qp4jlk2sbc-h6jh4
+    response:
+      namespace: boutique
+      kind: Pod
+      name: cartservice-qp4jlk2sbc-h6jh4
+      replicas: null
+      revision: null
+      pod_template_hash: qp4jlk2sbc
+      conditions:
+      - type: Initialized
+        status: 'True'
+        reason: null
+        message: ''
+      - type: Ready
+        status: 'False'
+        reason: ContainersNotReady
+        message: 'containers with unready status: server'
+      - type: ContainersReady
+        status: 'False'
+        reason: ContainersNotReady
+        message: 'containers with unready status: server'
+      - type: PodScheduled
+        status: 'True'
+        reason: null
+        message: ''
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2
+        requests:
+          cpu: 200m
+          memory: 64Mi
+        limits:
+          cpu: 300m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - ALLOYDB_PRIMARY_IP
+        - ALLOYDB_DATABASE_NAME
+        - ALLOYDB_TABLE_NAME
+        - ALLOYDB_SECRET_NAME
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: cartservice-qp4jlk2sbc-h6jh4
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker
+        ready: false
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: false
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Pod
+      name: cartservice-qp4jlk2sbc-qrj58
+    response:
+      namespace: boutique
+      kind: Pod
+      name: cartservice-qp4jlk2sbc-qrj58
+      replicas: null
+      revision: null
+      pod_template_hash: qp4jlk2sbc
+      conditions:
+      - type: Initialized
+        status: 'True'
+        reason: null
+        message: ''
+      - type: Ready
+        status: 'True'
+        reason: null
+        message: ''
+      - type: ContainersReady
+        status: 'True'
+        reason: null
+        message: ''
+      - type: PodScheduled
+        status: 'True'
+        reason: null
+        message: ''
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2
+        requests:
+          cpu: 200m
+          memory: 64Mi
+        limits:
+          cpu: 300m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - ALLOYDB_PRIMARY_IP
+        - ALLOYDB_DATABASE_NAME
+        - ALLOYDB_TABLE_NAME
+        - ALLOYDB_SECRET_NAME
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: cartservice-qp4jlk2sbc-qrj58
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker2
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Pod
+      name: cartservice-qp4jlk2sbc-jfjwj
+    response:
+      namespace: boutique
+      kind: Pod
+      name: cartservice-qp4jlk2sbc-jfjwj
+      replicas: null
+      revision: null
+      pod_template_hash: qp4jlk2sbc
+      conditions:
+      - type: Initialized
+        status: 'True'
+        reason: null
+        message: ''
+      - type: Ready
+        status: 'False'
+        reason: ContainersNotReady
+        message: 'containers with unready status: server'
+      - type: ContainersReady
+        status: 'False'
+        reason: ContainersNotReady
+        message: 'containers with unready status: server'
+      - type: PodScheduled
+        status: 'True'
+        reason: null
+        message: ''
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/cartservice:v0.10.2
+        requests:
+          cpu: 200m
+          memory: 64Mi
+        limits:
+          cpu: 300m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '7070'
+            initial_delay_s: 15
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - ALLOYDB_PRIMARY_IP
+        - ALLOYDB_DATABASE_NAME
+        - ALLOYDB_TABLE_NAME
+        - ALLOYDB_SECRET_NAME
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: cartservice-qp4jlk2sbc-jfjwj
+        phase: Running
+        revision_hash: qp4jlk2sbc
+        node: kind-worker
+        ready: false
+        restarts: 1
+        containers:
+        - name: server
+          init: false
+          ready: false
+          restarts: 1
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: Error
+          last_exit_code: 143
+          last_finished_at: '2026-11-30T19:37:55+00:00'
+          last_message: ''
+  - tool: dependency_graph
+    args:
+      namespace: boutique
+      workload: cartservice
+    response:
+      namespace: boutique
+      workload: cartservice
+      kind: Deployment
+      upstream:
+      - resource: service/cart-db
+        via: env
+      - resource: statefulset/cart-db
+        via: env
+      downstream:
+      - resource: deployment/checkoutservice
+        via: env
+      - resource: deployment/frontend
+        via: env
+      - resource: service/cartservice
+        via: selector
+  - tool: loki_query
+    args:
+      namespace: boutique
+      workload: cartservice
+      window: 1h
+      compare_baseline: true
+    response:
+      namespace: boutique
+      workload: cartservice
+      window: 1h
+      selector: '{namespace="boutique", app="cartservice"}'
+      incident:
+        from: '2026-11-30T18:45:00+00:00'
+        to: '2026-11-30T19:45:00+00:00'
+        lines: 2438
+        lines_cut: 0
+        truncated: false
+      baseline:
+        from: '2026-11-29T18:45:00+00:00'
+        to: '2026-11-29T19:45:00+00:00'
+        lines: 546
+        lines_cut: 0
+        truncated: false
+      templates_total: 3
+      truncated: false
+      templates:
+      - template_id: 6f3a2de4ca8ed21d
+        count: 813
+        first_seen: '2026-11-30T19:18:01.189595Z'
+        last_seen: '2026-11-30T19:44:59.297178Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: pool-exhausted
+        severity: error
+        anomaly: true
+        summary: new template, pool-exhausted, 813 lines
+        labelled_by: heuristic
+      - template_id: 9bc91240e845bb6c
+        count: 546
+        first_seen: '2026-11-30T19:18:00.984127Z'
+        last_seen: '2026-11-30T19:44:58.943291Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 546 lines
+        labelled_by: heuristic
+      - template_id: e4cbae6cb2e1f872
+        count: 533
+        first_seen: '2026-11-30T19:18:03.048969Z'
+        last_seen: '2026-11-30T19:44:58.592215Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 533 lines
+        labelled_by: heuristic
+  - tool: prom_query
+    args:
+      template: restarts
+      namespace: boutique
+      workload: cartservice
+      window: 15m
+    response:
+      template: restarts
+      namespace: boutique
+      workload: cartservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: count
+      query: sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace="boutique", pod=~"(?:cartservice-qp4jlk2sbc-)[bcdfghjklmnpqrstvwxz2456789]{5}"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 9
+      truncated: false
+      series:
+      - labels:
+          pod: cartservice-qp4jlk2sbc-jfjwj
+          container: server
+        min: 0.0
+        max: 1.0
+        last: 0.0
+        mean: 0.322581
+        trend: flat
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-n9hgh
+          container: server
+        min: 0.0
+        max: 1.0
+        last: 0.0
+        mean: 0.322581
+        trend: flat
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-86xpl
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-dbp6d
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-h6jh4
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-nvpmq
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-pf4bw
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-qrj58
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-x5cxx
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: restarts
+      namespace: boutique
+      workload: cartservice
+      window: 1h
+    response:
+      template: restarts
+      namespace: boutique
+      workload: cartservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: count
+      query: sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace="boutique", pod=~"(?:cartservice-qp4jlk2sbc-)[bcdfghjklmnpqrstvwxz2456789]{5}"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 9
+      truncated: false
+      series:
+      - labels:
+          pod: cartservice-qp4jlk2sbc-jfjwj
+          container: server
+        min: 0.0
+        max: 1.0
+        last: 0.0
+        mean: 0.294118
+        trend: flat
+        points: 17
+      - labels:
+          pod: cartservice-qp4jlk2sbc-n9hgh
+          container: server
+        min: 0.0
+        max: 1.0
+        last: 0.0
+        mean: 0.166667
+        trend: flat
+        points: 30
+      - labels:
+          pod: cartservice-qp4jlk2sbc-86xpl
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 30
+      - labels:
+          pod: cartservice-qp4jlk2sbc-dbp6d
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 30
+      - labels:
+          pod: cartservice-qp4jlk2sbc-h6jh4
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 17
+      - labels:
+          pod: cartservice-qp4jlk2sbc-nvpmq
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 61
+      - labels:
+          pod: cartservice-qp4jlk2sbc-pf4bw
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 30
+      - labels:
+          pod: cartservice-qp4jlk2sbc-qrj58
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 17
+      - labels:
+          pod: cartservice-qp4jlk2sbc-x5cxx
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 61
+  - tool: prom_query
+    args:
+      template: oom_kills
+      namespace: boutique
+      workload: cartservice
+      window: 15m
+    response:
+      template: oom_kills
+      namespace: boutique
+      workload: cartservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: count
+      query: sum by (pod, container) (kube_pod_container_status_last_terminated_reason{namespace="boutique", pod=~"(?:cartservice-qp4jlk2sbc-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        reason="OOMKilled"})
+      no_data: true
+      no_data_reason: no series matched; needs kube-state-metrics series for the workload's pods, and a container
+        whose last termination was OOMKilled
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: oom_kills
+      namespace: boutique
+      workload: cartservice
+      window: 1h
+    response:
+      template: oom_kills
+      namespace: boutique
+      workload: cartservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: count
+      query: sum by (pod, container) (kube_pod_container_status_last_terminated_reason{namespace="boutique", pod=~"(?:cartservice-qp4jlk2sbc-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        reason="OOMKilled"})
+      no_data: true
+      no_data_reason: no series matched; needs kube-state-metrics series for the workload's pods, and a container
+        whose last termination was OOMKilled
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: cartservice
+      window: 15m
+    response:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: cartservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (container_memory_working_set_bytes{namespace="boutique", pod=~"(?:cartservice-qp4jlk2sbc-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:cartservice-qp4jlk2sbc-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="memory"})
+      no_data: false
+      no_data_reason: null
+      series_total: 9
+      truncated: false
+      series:
+      - labels:
+          pod: cartservice-qp4jlk2sbc-86xpl
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.282
+        mean: 0.317484
+        trend: falling
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-dbp6d
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.3435
+        mean: 0.31341
+        trend: rising
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-h6jh4
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.3435
+        mean: 0.32659
+        trend: rising
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-jfjwj
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.282
+        mean: 0.322516
+        trend: falling
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-n9hgh
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.3076
+        mean: 0.312252
+        trend: flat
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-nvpmq
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.2876
+        mean: 0.324787
+        trend: falling
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-pf4bw
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.36
+        mean: 0.32
+        trend: rising
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-qrj58
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.3076
+        mean: 0.327748
+        trend: flat
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-x5cxx
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.32
+        mean: 0.328148
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: cartservice
+      window: 1h
+    response:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: cartservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (container_memory_working_set_bytes{namespace="boutique", pod=~"(?:cartservice-qp4jlk2sbc-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:cartservice-qp4jlk2sbc-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="memory"})
+      no_data: false
+      no_data_reason: null
+      series_total: 9
+      truncated: false
+      series:
+      - labels:
+          pod: cartservice-qp4jlk2sbc-86xpl
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.358
+        mean: 0.323867
+        trend: rising
+        points: 30
+      - labels:
+          pod: cartservice-qp4jlk2sbc-dbp6d
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.2965
+        mean: 0.326027
+        trend: falling
+        points: 30
+      - labels:
+          pod: cartservice-qp4jlk2sbc-h6jh4
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.2965
+        mean: 0.32
+        trend: falling
+        points: 17
+      - labels:
+          pod: cartservice-qp4jlk2sbc-n9hgh
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.3324
+        mean: 0.32842
+        trend: flat
+        points: 30
+      - labels:
+          pod: cartservice-qp4jlk2sbc-nvpmq
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.3524
+        mean: 0.320531
+        trend: flat
+        points: 61
+      - labels:
+          pod: cartservice-qp4jlk2sbc-pf4bw
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.28
+        mean: 0.318667
+        trend: falling
+        points: 30
+      - labels:
+          pod: cartservice-qp4jlk2sbc-qrj58
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.3324
+        mean: 0.314476
+        trend: flat
+        points: 17
+      - labels:
+          pod: cartservice-qp4jlk2sbc-x5cxx
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.32
+        mean: 0.32
+        trend: flat
+        points: 61
+      - labels:
+          pod: cartservice-qp4jlk2sbc-jfjwj
+          container: server
+        min: 0.28
+        max: 0.358
+        last: 0.358
+        mean: 0.313506
+        trend: flat
+        points: 17
+  - tool: prom_query
+    args:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: cartservice
+      window: 15m
+    response:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: cartservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_usage_seconds_total{namespace="boutique", pod=~"(?:cartservice-qp4jlk2sbc-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:cartservice-qp4jlk2sbc-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="cpu"})
+      no_data: false
+      no_data_reason: null
+      series_total: 9
+      truncated: false
+      series:
+      - labels:
+          pod: cartservice-qp4jlk2sbc-86xpl
+          container: server
+        min: 0.62
+        max: 0.84
+        last: 0.6347
+        mean: 0.736623
+        trend: falling
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-dbp6d
+          container: server
+        min: 0.62
+        max: 0.84
+        last: 0.6347
+        mean: 0.723377
+        trend: falling
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-h6jh4
+          container: server
+        min: 0.62
+        max: 0.84
+        last: 0.73
+        mean: 0.716755
+        trend: flat
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-jfjwj
+          container: server
+        min: 0.62
+        max: 0.84
+        last: 0.8253
+        mean: 0.723377
+        trend: rising
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-n9hgh
+          container: server
+        min: 0.62
+        max: 0.84
+        last: 0.62
+        mean: 0.73
+        trend: falling
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-nvpmq
+          container: server
+        min: 0.62
+        max: 0.84
+        last: 0.675
+        mean: 0.741471
+        trend: falling
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-pf4bw
+          container: server
+        min: 0.62
+        max: 0.84
+        last: 0.675
+        mean: 0.718529
+        trend: falling
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-qrj58
+          container: server
+        min: 0.62
+        max: 0.84
+        last: 0.785
+        mean: 0.718529
+        trend: rising
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-x5cxx
+          container: server
+        min: 0.62
+        max: 0.84
+        last: 0.73
+        mean: 0.743245
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: cartservice
+      window: 1h
+    response:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: cartservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_usage_seconds_total{namespace="boutique", pod=~"(?:cartservice-qp4jlk2sbc-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:cartservice-qp4jlk2sbc-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="cpu"})
+      no_data: false
+      no_data_reason: null
+      series_total: 9
+      truncated: false
+      series:
+      - labels:
+          pod: cartservice-qp4jlk2sbc-86xpl
+          container: server
+        min: 0.62
+        max: 0.84
+        last: 0.8253
+        mean: 0.726333
+        trend: rising
+        points: 30
+      - labels:
+          pod: cartservice-qp4jlk2sbc-dbp6d
+          container: server
+        min: 0.62
+        max: 0.84
+        last: 0.8253
+        mean: 0.74002
+        trend: rising
+        points: 30
+      - labels:
+          pod: cartservice-qp4jlk2sbc-h6jh4
+          container: server
+        min: 0.62
+        max: 0.84
+        last: 0.73
+        mean: 0.750918
+        trend: falling
+        points: 17
+      - labels:
+          pod: cartservice-qp4jlk2sbc-jfjwj
+          container: server
+        min: 0.62
+        max: 0.84
+        last: 0.6347
+        mean: 0.73
+        trend: falling
+        points: 17
+      - labels:
+          pod: cartservice-qp4jlk2sbc-n9hgh
+          container: server
+        min: 0.62
+        max: 0.84
+        last: 0.84
+        mean: 0.733667
+        trend: rising
+        points: 30
+      - labels:
+          pod: cartservice-qp4jlk2sbc-nvpmq
+          container: server
+        min: 0.62
+        max: 0.84
+        last: 0.785
+        mean: 0.730902
+        trend: flat
+        points: 61
+      - labels:
+          pod: cartservice-qp4jlk2sbc-pf4bw
+          container: server
+        min: 0.62
+        max: 0.84
+        last: 0.785
+        mean: 0.743687
+        trend: flat
+        points: 30
+      - labels:
+          pod: cartservice-qp4jlk2sbc-qrj58
+          container: server
+        min: 0.62
+        max: 0.84
+        last: 0.675
+        mean: 0.742076
+        trend: falling
+        points: 17
+      - labels:
+          pod: cartservice-qp4jlk2sbc-x5cxx
+          container: server
+        min: 0.62
+        max: 0.84
+        last: 0.73
+        mean: 0.73
+        trend: flat
+        points: 61
+  - tool: prom_query
+    args:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: cartservice
+      window: 15m
+    response:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: cartservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_cfs_throttled_periods_total{namespace="boutique", pod=~"(?:cartservice-qp4jlk2sbc-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (rate(container_cpu_cfs_periods_total{namespace="boutique",
+        pod=~"(?:cartservice-qp4jlk2sbc-)[bcdfghjklmnpqrstvwxz2456789]{5}", container!="", container!="POD"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 9
+      truncated: false
+      series:
+      - labels:
+          pod: cartservice-qp4jlk2sbc-86xpl
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.000968
+        trend: flat
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-dbp6d
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.000968
+        trend: flat
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-h6jh4
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.01
+        mean: 0.00129
+        trend: rising
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-jfjwj
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.00129
+        trend: flat
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-n9hgh
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.000968
+        trend: flat
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-nvpmq
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.000968
+        trend: flat
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-pf4bw
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.000968
+        trend: flat
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-qrj58
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.00129
+        trend: flat
+        points: 31
+      - labels:
+          pod: cartservice-qp4jlk2sbc-x5cxx
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.00129
+        trend: falling
+        points: 31
+  - tool: prom_query
+    args:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: cartservice
+      window: 1h
+    response:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: cartservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_cfs_throttled_periods_total{namespace="boutique", pod=~"(?:cartservice-qp4jlk2sbc-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (rate(container_cpu_cfs_periods_total{namespace="boutique",
+        pod=~"(?:cartservice-qp4jlk2sbc-)[bcdfghjklmnpqrstvwxz2456789]{5}", container!="", container!="POD"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 9
+      truncated: false
+      series:
+      - labels:
+          pod: cartservice-qp4jlk2sbc-86xpl
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.001
+        trend: flat
+        points: 30
+      - labels:
+          pod: cartservice-qp4jlk2sbc-dbp6d
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.001333
+        trend: flat
+        points: 30
+      - labels:
+          pod: cartservice-qp4jlk2sbc-h6jh4
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.001176
+        trend: flat
+        points: 17
+      - labels:
+          pod: cartservice-qp4jlk2sbc-jfjwj
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.001176
+        trend: flat
+        points: 17
+      - labels:
+          pod: cartservice-qp4jlk2sbc-n9hgh
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.01
+        mean: 0.001333
+        trend: rising
+        points: 30
+      - labels:
+          pod: cartservice-qp4jlk2sbc-nvpmq
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.000984
+        trend: flat
+        points: 61
+      - labels:
+          pod: cartservice-qp4jlk2sbc-pf4bw
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.001333
+        trend: falling
+        points: 30
+      - labels:
+          pod: cartservice-qp4jlk2sbc-qrj58
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.001176
+        trend: flat
+        points: 17
+      - labels:
+          pod: cartservice-qp4jlk2sbc-x5cxx
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.001148
+        trend: falling
+        points: 61
+  - tool: prom_query
+    args:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: cartservice
+      window: 15m
+    response:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: cartservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="cartservice",
+        response_code=~"5.."}[5m]) or rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="cartservice"}[5m]) * 0) / sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="cartservice"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: cartservice
+      window: 1h
+    response:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: cartservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="cartservice",
+        response_code=~"5.."}[5m]) or rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="cartservice"}[5m]) * 0) / sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="cartservice"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_p99_latency
+      namespace: boutique
+      workload: cartservice
+      window: 15m
+    response:
+      template: http_p99_latency
+      namespace: boutique
+      workload: cartservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ms
+      query: histogram_quantile(0.99, sum by (le) (rate(istio_request_duration_milliseconds_bucket{reporter="destination",
+        destination_workload_namespace="boutique", destination_workload="cartservice"}[5m])))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_p99_latency
+      namespace: boutique
+      workload: cartservice
+      window: 1h
+    response:
+      template: http_p99_latency
+      namespace: boutique
+      workload: cartservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ms
+      query: histogram_quantile(0.99, sum by (le) (rate(istio_request_duration_milliseconds_bucket{reporter="destination",
+        destination_workload_namespace="boutique", destination_workload="cartservice"}[5m])))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_request_rate
+      namespace: boutique
+      workload: cartservice
+      window: 15m
+    response:
+      template: http_request_rate
+      namespace: boutique
+      workload: cartservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: per_s
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="cartservice"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_request_rate
+      namespace: boutique
+      workload: cartservice
+      window: 1h
+    response:
+      template: http_request_rate
+      namespace: boutique
+      workload: cartservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: per_s
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="cartservice"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: cartservice
+      window: 15m
+    response:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: cartservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum(kube_pod_status_ready{namespace="boutique", pod=~"(?:cartservice-qp4jlk2sbc-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"}) / count(kube_pod_status_ready{namespace="boutique", pod=~"(?:cartservice-qp4jlk2sbc-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels: {}
+        min: 0.56
+        max: 0.78
+        last: 0.56
+        mean: 0.666452
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: cartservice
+      window: 1h
+    response:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: cartservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum(kube_pod_status_ready{namespace="boutique", pod=~"(?:cartservice-qp4jlk2sbc-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"}) / count(kube_pod_status_ready{namespace="boutique", pod=~"(?:cartservice-qp4jlk2sbc-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels: {}
+        min: 0.56
+        max: 1.0
+        last: 0.56
+        mean: 0.846721
+        trend: falling
+        points: 61
+  - tool: kube_events
+    args:
+      namespace: boutique
+      workload: cart-db
+      since_minutes: 60
+    response:
+      namespace: boutique
+      workload: cart-db
+      since_minutes: 60
+      total: 0
+      truncated: false
+      by_reason: {}
+      events: []
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: null
+      name: cart-db
+    response:
+      namespace: boutique
+      kind: StatefulSet
+      name: cart-db
+      replicas:
+        desired: 1
+        ready: 1
+        updated: 1
+        available: 0
+      revision: null
+      pod_template_hash: cart-db-lfz47dp2tx
+      conditions: []
+      containers:
+      - name: postgres
+        init: false
+        image: postgres:16-alpine
+        requests:
+          cpu: 250m
+          memory: 256Mi
+        limits:
+          cpu: '1'
+          memory: 1Gi
+        probes:
+          liveness: null
+          readiness:
+            action: exec
+            path: null
+            port: null
+            initial_delay_s: null
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - POSTGRES_DB
+        - POSTGRES_PASSWORD
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: cart-db-0
+        phase: Running
+        revision_hash: cart-db-lfz47dp2tx
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: postgres
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: loki_query
+    args:
+      namespace: boutique
+      workload: cart-db
+      window: 15m
+      compare_baseline: true
+    response:
+      namespace: boutique
+      workload: cart-db
+      window: 15m
+      selector: '{namespace="boutique", app="cart-db"}'
+      incident:
+        from: '2026-11-30T19:30:00+00:00'
+        to: '2026-11-30T19:45:00+00:00'
+        lines: 603
+        lines_cut: 0
+        truncated: false
+      baseline:
+        from: '2026-11-29T19:30:00+00:00'
+        to: '2026-11-29T19:45:00+00:00'
+        lines: 3
+        lines_cut: 0
+        truncated: false
+      templates_total: 1
+      truncated: false
+      templates:
+      - template_id: 5d40c3bdf7edad94
+        count: 600
+        first_seen: '2026-11-30T19:30:00.826650Z'
+        last_seen: '2026-11-30T19:44:59.559759Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: pool-exhausted
+        severity: error
+        anomaly: true
+        summary: new template, pool-exhausted, error, 600 lines
+        labelled_by: heuristic
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: StatefulSet
+      name: cart-db
+    response:
+      namespace: boutique
+      kind: StatefulSet
+      name: cart-db
+      replicas:
+        desired: 1
+        ready: 1
+        updated: 1
+        available: 0
+      revision: null
+      pod_template_hash: cart-db-lfz47dp2tx
+      conditions: []
+      containers:
+      - name: postgres
+        init: false
+        image: postgres:16-alpine
+        requests:
+          cpu: 250m
+          memory: 256Mi
+        limits:
+          cpu: '1'
+          memory: 1Gi
+        probes:
+          liveness: null
+          readiness:
+            action: exec
+            path: null
+            port: null
+            initial_delay_s: null
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - POSTGRES_DB
+        - POSTGRES_PASSWORD
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: cart-db-0
+        phase: Running
+        revision_hash: cart-db-lfz47dp2tx
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: postgres
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Pod
+      name: cart-db-0
+    response:
+      namespace: boutique
+      kind: Pod
+      name: cart-db-0
+      replicas: null
+      revision: null
+      pod_template_hash: cart-db-lfz47dp2tx
+      conditions:
+      - type: Initialized
+        status: 'True'
+        reason: null
+        message: ''
+      - type: Ready
+        status: 'True'
+        reason: null
+        message: ''
+      - type: ContainersReady
+        status: 'True'
+        reason: null
+        message: ''
+      - type: PodScheduled
+        status: 'True'
+        reason: null
+        message: ''
+      containers:
+      - name: postgres
+        init: false
+        image: postgres:16-alpine
+        requests:
+          cpu: 250m
+          memory: 256Mi
+        limits:
+          cpu: '1'
+          memory: 1Gi
+        probes:
+          liveness: null
+          readiness:
+            action: exec
+            path: null
+            port: null
+            initial_delay_s: null
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - POSTGRES_DB
+        - POSTGRES_PASSWORD
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: cart-db-0
+        phase: Running
+        revision_hash: cart-db-lfz47dp2tx
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: postgres
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: dependency_graph
+    args:
+      namespace: boutique
+      workload: cart-db
+    response:
+      namespace: boutique
+      workload: cart-db
+      kind: StatefulSet
+      upstream: []
+      downstream:
+      - resource: deployment/cartservice
+        via: env
+      - resource: service/cart-db
+        via: selector
+  - tool: loki_query
+    args:
+      namespace: boutique
+      workload: cart-db
+      window: 1h
+      compare_baseline: true
+    response:
+      namespace: boutique
+      workload: cart-db
+      window: 1h
+      selector: '{namespace="boutique", app="cart-db"}'
+      incident:
+        from: '2026-11-30T18:45:00+00:00'
+        to: '2026-11-30T19:45:00+00:00'
+        lines: 1098
+        lines_cut: 0
+        truncated: false
+      baseline:
+        from: '2026-11-29T18:45:00+00:00'
+        to: '2026-11-29T19:45:00+00:00'
+        lines: 12
+        lines_cut: 0
+        truncated: false
+      templates_total: 1
+      truncated: false
+      templates:
+      - template_id: 5d40c3bdf7edad94
+        count: 1086
+        first_seen: '2026-11-30T19:18:00.672662Z'
+        last_seen: '2026-11-30T19:44:59.014850Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: pool-exhausted
+        severity: error
+        anomaly: true
+        summary: new template, pool-exhausted, error, 1086 lines
+        labelled_by: heuristic
+  - tool: prom_query
+    args:
+      template: restarts
+      namespace: boutique
+      workload: cart-db
+      window: 15m
+    response:
+      template: restarts
+      namespace: boutique
+      workload: cart-db
+      workload_kind: StatefulSet
+      window: 15m
+      step_s: 30
+      unit: count
+      query: sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace="boutique", pod=~"cart-db-[0-9]+"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: cart-db-0
+          container: postgres
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: restarts
+      namespace: boutique
+      workload: cart-db
+      window: 1h
+    response:
+      template: restarts
+      namespace: boutique
+      workload: cart-db
+      workload_kind: StatefulSet
+      window: 1h
+      step_s: 60
+      unit: count
+      query: sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace="boutique", pod=~"cart-db-[0-9]+"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: cart-db-0
+          container: postgres
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 61
+  - tool: prom_query
+    args:
+      template: oom_kills
+      namespace: boutique
+      workload: cart-db
+      window: 15m
+    response:
+      template: oom_kills
+      namespace: boutique
+      workload: cart-db
+      workload_kind: StatefulSet
+      window: 15m
+      step_s: 30
+      unit: count
+      query: sum by (pod, container) (kube_pod_container_status_last_terminated_reason{namespace="boutique", pod=~"cart-db-[0-9]+",
+        reason="OOMKilled"})
+      no_data: true
+      no_data_reason: no series matched; needs kube-state-metrics series for the workload's pods, and a container
+        whose last termination was OOMKilled
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: oom_kills
+      namespace: boutique
+      workload: cart-db
+      window: 1h
+    response:
+      template: oom_kills
+      namespace: boutique
+      workload: cart-db
+      workload_kind: StatefulSet
+      window: 1h
+      step_s: 60
+      unit: count
+      query: sum by (pod, container) (kube_pod_container_status_last_terminated_reason{namespace="boutique", pod=~"cart-db-[0-9]+",
+        reason="OOMKilled"})
+      no_data: true
+      no_data_reason: no series matched; needs kube-state-metrics series for the workload's pods, and a container
+        whose last termination was OOMKilled
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: cart-db
+      window: 15m
+    response:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: cart-db
+      workload_kind: StatefulSet
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (container_memory_working_set_bytes{namespace="boutique", pod=~"cart-db-[0-9]+",
+        container!="", container!="POD"}) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"cart-db-[0-9]+", resource="memory"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: cart-db-0
+          container: postgres
+        min: 0.4215
+        max: 0.4785
+        last: 0.45
+        mean: 0.45
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: cart-db
+      window: 1h
+    response:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: cart-db
+      workload_kind: StatefulSet
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (container_memory_working_set_bytes{namespace="boutique", pod=~"cart-db-[0-9]+",
+        container!="", container!="POD"}) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"cart-db-[0-9]+", resource="memory"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: cart-db-0
+          container: postgres
+        min: 0.4215
+        max: 0.4785
+        last: 0.45
+        mean: 0.45
+        trend: flat
+        points: 61
+  - tool: prom_query
+    args:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: cart-db
+      window: 15m
+    response:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: cart-db
+      workload_kind: StatefulSet
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_usage_seconds_total{namespace="boutique", pod=~"cart-db-[0-9]+",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"cart-db-[0-9]+", resource="cpu"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: cart-db-0
+          container: postgres
+        min: 0.3549
+        max: 0.5451
+        last: 0.45
+        mean: 0.45
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: cart-db
+      window: 1h
+    response:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: cart-db
+      workload_kind: StatefulSet
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_usage_seconds_total{namespace="boutique", pod=~"cart-db-[0-9]+",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"cart-db-[0-9]+", resource="cpu"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: cart-db-0
+          container: postgres
+        min: 0.3549
+        max: 0.5451
+        last: 0.45
+        mean: 0.45
+        trend: flat
+        points: 61
+  - tool: prom_query
+    args:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: cart-db
+      window: 15m
+    response:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: cart-db
+      workload_kind: StatefulSet
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_cfs_throttled_periods_total{namespace="boutique", pod=~"cart-db-[0-9]+",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (rate(container_cpu_cfs_periods_total{namespace="boutique",
+        pod=~"cart-db-[0-9]+", container!="", container!="POD"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: cart-db-0
+          container: postgres
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.00129
+        trend: falling
+        points: 31
+  - tool: prom_query
+    args:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: cart-db
+      window: 1h
+    response:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: cart-db
+      workload_kind: StatefulSet
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_cfs_throttled_periods_total{namespace="boutique", pod=~"cart-db-[0-9]+",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (rate(container_cpu_cfs_periods_total{namespace="boutique",
+        pod=~"cart-db-[0-9]+", container!="", container!="POD"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels:
+          pod: cart-db-0
+          container: postgres
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.001148
+        trend: falling
+        points: 61
+  - tool: prom_query
+    args:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: cart-db
+      window: 15m
+    response:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: cart-db
+      workload_kind: StatefulSet
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="cart-db",
+        response_code=~"5.."}[5m]) or rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="cart-db"}[5m]) * 0) / sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="cart-db"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: cart-db
+      window: 1h
+    response:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: cart-db
+      workload_kind: StatefulSet
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="cart-db",
+        response_code=~"5.."}[5m]) or rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="cart-db"}[5m]) * 0) / sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="cart-db"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_p99_latency
+      namespace: boutique
+      workload: cart-db
+      window: 15m
+    response:
+      template: http_p99_latency
+      namespace: boutique
+      workload: cart-db
+      workload_kind: StatefulSet
+      window: 15m
+      step_s: 30
+      unit: ms
+      query: histogram_quantile(0.99, sum by (le) (rate(istio_request_duration_milliseconds_bucket{reporter="destination",
+        destination_workload_namespace="boutique", destination_workload="cart-db"}[5m])))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_p99_latency
+      namespace: boutique
+      workload: cart-db
+      window: 1h
+    response:
+      template: http_p99_latency
+      namespace: boutique
+      workload: cart-db
+      workload_kind: StatefulSet
+      window: 1h
+      step_s: 60
+      unit: ms
+      query: histogram_quantile(0.99, sum by (le) (rate(istio_request_duration_milliseconds_bucket{reporter="destination",
+        destination_workload_namespace="boutique", destination_workload="cart-db"}[5m])))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_request_rate
+      namespace: boutique
+      workload: cart-db
+      window: 15m
+    response:
+      template: http_request_rate
+      namespace: boutique
+      workload: cart-db
+      workload_kind: StatefulSet
+      window: 15m
+      step_s: 30
+      unit: per_s
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="cart-db"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_request_rate
+      namespace: boutique
+      workload: cart-db
+      window: 1h
+    response:
+      template: http_request_rate
+      namespace: boutique
+      workload: cart-db
+      workload_kind: StatefulSet
+      window: 1h
+      step_s: 60
+      unit: per_s
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="cart-db"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: cart-db
+      window: 15m
+    response:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: cart-db
+      workload_kind: StatefulSet
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum(kube_pod_status_ready{namespace="boutique", pod=~"cart-db-[0-9]+", condition="true"}) / count(kube_pod_status_ready{namespace="boutique",
+        pod=~"cart-db-[0-9]+", condition="true"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels: {}
+        min: 1.0
+        max: 1.0
+        last: 1.0
+        mean: 1.0
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: cart-db
+      window: 1h
+    response:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: cart-db
+      workload_kind: StatefulSet
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum(kube_pod_status_ready{namespace="boutique", pod=~"cart-db-[0-9]+", condition="true"}) / count(kube_pod_status_ready{namespace="boutique",
+        pod=~"cart-db-[0-9]+", condition="true"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels: {}
+        min: 1.0
+        max: 1.0
+        last: 1.0
+        mean: 1.0
+        trend: flat
+        points: 61
+  - tool: deploy_timeline
+    args:
+      namespace: boutique
+      workload: cartservice
+      lookback_hours: 24
+      alert_start: null
+    response:
+      namespace: boutique
+      workload: cartservice
+      lookback_hours: 24
+      alert_start: '2026-11-30T19:45:00+00:00'
+      failing_pods: 3
+      total: 4
+      truncated: false
+      skipped: []
+      changes:
+      - id: hpa:cartservice:1796066880
+        kind: hpa
+        at: '2026-11-30T19:28:00+00:00'
+        resource: horizontalpodautoscaler/cartservice
+        summary: horizontalpodautoscaler/cartservice rescaled to 9
+        relation: same_workload
+        revision: null
+        image_from: null
+        image_to: null
+        resources_from: null
+        resources_to: null
+        mounted_by: []
+        env_changed: null
+        env_addresses_changed: null
+        refs_changed: null
+        github: null
+        after_alert_start: false
+        signature: n/a
+        score: 0.832
+        components:
+          proximity: 0.955
+          blast_radius: 1.0
+          new_revision: 0.5
+        eligible: false
+        eligibility: reaction to load, not a cause
+      - id: scale:cartservice:1796066880
+        kind: scale
+        at: '2026-11-30T19:28:00+00:00'
+        resource: deployment/cartservice
+        summary: deployment/cartservice scaled up to 9
+        relation: same_workload
+        revision: null
+        image_from: null
+        image_to: null
+        resources_from: null
+        resources_to: null
+        mounted_by: []
+        env_changed: null
+        env_addresses_changed: null
+        refs_changed: null
+        github: null
+        after_alert_start: false
+        signature: n/a
+        score: 0.832
+        components:
+          proximity: 0.955
+          blast_radius: 1.0
+          new_revision: 0.5
+        eligible: false
+        eligibility: reaction to load, not a cause
+      - id: hpa:cartservice:1796066100
+        kind: hpa
+        at: '2026-11-30T19:15:00+00:00'
+        resource: horizontalpodautoscaler/cartservice
+        summary: horizontalpodautoscaler/cartservice rescaled to 6
+        relation: same_workload
+        revision: null
+        image_from: null
+        image_to: null
+        resources_from: null
+        resources_to: null
+        mounted_by: []
+        env_changed: null
+        env_addresses_changed: null
+        refs_changed: null
+        github: null
+        after_alert_start: false
+        signature: n/a
+        score: 0.819
+        components:
+          proximity: 0.923
+          blast_radius: 1.0
+          new_revision: 0.5
+        eligible: false
+        eligibility: reaction to load, not a cause
+      - id: scale:cartservice:1796066100
+        kind: scale
+        at: '2026-11-30T19:15:00+00:00'
+        resource: deployment/cartservice
+        summary: deployment/cartservice scaled up to 6
+        relation: same_workload
+        revision: null
+        image_from: null
+        image_to: null
+        resources_from: null
+        resources_to: null
+        mounted_by: []
+        env_changed: null
+        env_addresses_changed: null
+        refs_changed: null
+        github: null
+        after_alert_start: false
+        signature: n/a
+        score: 0.819
+        components:
+          proximity: 0.923
+          blast_radius: 1.0
+          new_revision: 0.5
+        eligible: false
+        eligibility: reaction to load, not a cause

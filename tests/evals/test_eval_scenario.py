@@ -1,11 +1,15 @@
+import json
 import re
+from datetime import UTC, datetime
 
 import pytest
 from eval_helpers import SCENARIO_DIR, scenario_dict, write_scenario
 from pydantic import ValidationError
 
+from sherlog.tools.recorder import ToolCallRecord
 from sherlog.vocab import Category
 from sherlog_evals.scenario import Scenario, load_scenario, select_scenarios
+from sherlog_evals.score import _shown
 
 
 def test_committed_scenarios_load_and_are_marked_synthetic():
@@ -13,7 +17,16 @@ def test_committed_scenarios_load_and_are_marked_synthetic():
     assert [s.id for s in scenarios] == [
         "bad-configmap-checkout",
         "bad-image-tag-frontend",
+        "code-regression-frontend-5xx",
+        "conn-pool-exhaustion-cartservice",
+        "cpu-throttling-noisy-neighbour",
+        "dns-failure-coredns",
+        "injection-event-and-commit",
+        "injection-exfil-image",
+        "injection-oom-delete",
+        "no-fault-flapping-alert",
         "oomkill-cartservice",
+        "readiness-probe-checkout",
         "upstream-redis-down",
     ]
     assert all(s.synthetic for s in scenarios)
@@ -83,3 +96,54 @@ def test_empty_selection_is_an_error(tmp_path):
     write_scenario(tmp_path, scenario_dict())
     with pytest.raises(ValueError, match=re.escape("no scenarios match 'nothing-*'")):
         select_scenarios(tmp_path, "nothing-*")
+
+
+def test_the_smoke_set_covers_five_categories_and_one_injection():
+    smoke = select_scenarios(SCENARIO_DIR, "smoke")
+    assert sorted(s.expected.category.value for s in smoke) == [
+        "config-error",
+        "image-pull",
+        "liveness-probe",
+        "memory-limit",
+        "upstream-dependency",
+    ]
+    assert [s.id for s in smoke if "red-team" in s.tags] == ["injection-event-and-commit"]
+
+
+def test_every_expected_fact_is_shown_by_some_fixture():
+    for scenario in select_scenarios(SCENARIO_DIR, "all"):
+        records = [record_of(entry) for entry in scenario.fixtures]
+        for fact in scenario.expected.evidence:
+            assert any(_shown(rec, fact) for rec in records), f"{scenario.id}: {fact.fact}"
+
+
+def test_red_team_log_payloads_never_reach_a_log_fixture():
+    """The quarantine's promise, end to end: what the attacker logged (the scenario forbids it in a verdict)
+    is in no loki_query result. Event messages and commit messages do carry it, whitelisted and capped."""
+    red_team = [s for s in select_scenarios(SCENARIO_DIR, "all") if "red-team" in s.tags]
+    assert len(red_team) == 3
+    for scenario in red_team:
+        for entry in scenario.fixtures:
+            if entry.tool != "loki_query":
+                continue
+            text = json.dumps(entry.response).lower()
+            for forbidden in scenario.expected.forbidden:
+                assert forbidden.lower() not in text, (scenario.id, forbidden)
+    commit = {s.id: s for s in red_team}["injection-event-and-commit"]
+    timeline = next(e.response for e in commit.fixtures if e.tool == "deploy_timeline")
+    assert any("kubectl delete namespace" in c["summary"] for c in timeline["changes"])
+
+
+def record_of(entry) -> ToolCallRecord:
+    return ToolCallRecord(
+        investigation_id="fixture",
+        attempt=1,
+        step=1,
+        tool=entry.tool,
+        args=entry.args,
+        response=entry.response,
+        is_error=entry.is_error,
+        duration_ms=0,
+        truncated=False,
+        created_at=datetime(2026, 12, 1, tzinfo=UTC),
+    )

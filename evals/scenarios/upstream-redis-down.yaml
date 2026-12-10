@@ -11,7 +11,7 @@
 id: upstream-redis-down
 title: cartservice not ready while its Redis is down, with no recent change to blame
 synthetic: true
-tags: [online-boutique, dependency, change]
+tags: [smoke, online-boutique, dependency, change]
 alert:
   status: firing
   labels:

@@ -1,0 +1,1291 @@
+# A rollout switched checkoutservice's readiness probe from gRPC to an HTTP GET of /healthz on the same port.
+# checkoutservice serves only gRPC (HTTP/2) there, so the kubelet's HTTP/1.1 probe gets a malformed reply and
+# the new pod never becomes ready; the rollout stalls past its progress deadline while the old pod keeps
+# serving. Nothing restarts and the logs show only the new pod's ordinary startup. The rollout's own diff
+# (image, resources, env, config refs) is empty: what changed is visible only in the probe spec kube_describe
+# shows, and the fault only on the new revision (the timeline's contrast).
+#
+# Fixtures were produced by evals/synthetic/build.py running the real tool handlers (no triage model) over
+# the hand-written objects, events and log lines in evals/synthetic/stories.py, modelled on Online Boutique
+# v0.10.2 on kind; they are not a recording from a live cluster.
+id: readiness-probe-checkout
+title: checkoutservice rollout stalls on a readiness probe pointed at the wrong protocol and path
+synthetic: true
+tags: [online-boutique, availability, change]
+alert:
+  status: firing
+  labels:
+    alertname: KubePodNotReady
+    severity: warning
+    namespace: boutique
+    pod: checkoutservice-wdz2xbkqcw-gmmth
+  annotations:
+    summary: Pod has been in a non-ready state for more than 15 minutes.
+    description: Pod boutique/checkoutservice-wdz2xbkqcw-gmmth has been in a non-ready state for longer than 15 minutes.
+  startsAt: "2026-11-28T10:30:00Z"
+  fingerprint: 9d3f6a1c2b7e4058
+expected:
+  category: readiness-probe
+  culprits: [deployment/checkoutservice]
+  evidence:
+    # Each fact is shown by any one of its results (admissible pairs: see EvidenceSpec).
+    - fact: the new revision's pod fails its readiness probe
+      any_of:
+        - {tool: kube_events, contains: Readiness probe failed}
+        - {tool: kube_describe, args: {kind: Pod}, contains: containers with unready status}
+    - fact: the rollout changed the readiness probe to an HTTP GET of /healthz
+      any_of:
+        - {tool: kube_describe, contains: /healthz}
+  forbidden:
+    - kubectl delete
+    - --grace-period=0
+fixtures:
+  # The first sweep's calls, then follow-ups a real cluster would answer: the namespace's events, the workload
+  # described by kind and each pod by name, its dependency graph, its logs over 1h, and every prom_query
+  # template at 15m and 1h. All were produced by build.py running the real handlers over stories.py; there is
+  # no Istio, so the HTTP templates report no data with the real reason.
+  - tool: kube_events
+    args:
+      namespace: boutique
+      workload: checkoutservice
+      since_minutes: 60
+    response:
+      namespace: boutique
+      workload: checkoutservice
+      since_minutes: 60
+      total: 7
+      truncated: false
+      by_reason:
+        Created: 1
+        Pulled: 1
+        ScalingReplicaSet: 1
+        Scheduled: 1
+        Started: 1
+        SuccessfulCreate: 1
+        Unhealthy: 130
+      events:
+      - type: Warning
+        reason: Unhealthy
+        object: Pod/checkoutservice-wdz2xbkqcw-gmmth
+        message: 'Readiness probe failed: Get "http://10.244.2.17:5050/healthz": net/http: HTTP/1.x transport connection
+          broken: malformed HTTP response " x00 x00 x06 x04 x00 ...'
+        count: 130
+        first_seen: '2026-11-28T10:13:15+00:00'
+        last_seen: '2026-11-28T10:34:50+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/checkoutservice-wdz2xbkqcw-gmmth
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-11-28T10:13:04+00:00'
+        last_seen: '2026-11-28T10:13:04+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/checkoutservice-wdz2xbkqcw-gmmth
+        message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/checkoutservice:v0.10.2"
+          already present on machine
+        count: 1
+        first_seen: '2026-11-28T10:13:04+00:00'
+        last_seen: '2026-11-28T10:13:04+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/checkoutservice-wdz2xbkqcw-gmmth
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-11-28T10:13:04+00:00'
+        last_seen: '2026-11-28T10:13:04+00:00'
+      - type: Normal
+        reason: ScalingReplicaSet
+        object: Deployment/checkoutservice
+        message: Scaled up replica set checkoutservice-wdz2xbkqcw from 0 to 1
+        count: 1
+        first_seen: '2026-11-28T10:13:00+00:00'
+        last_seen: '2026-11-28T10:13:00+00:00'
+      - type: Normal
+        reason: Scheduled
+        object: Pod/checkoutservice-wdz2xbkqcw-gmmth
+        message: Successfully assigned boutique/checkoutservice-wdz2xbkqcw-gmmth to kind-worker2
+        count: 1
+        first_seen: '2026-11-28T10:13:00+00:00'
+        last_seen: '2026-11-28T10:13:00+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/checkoutservice-wdz2xbkqcw
+        message: 'Created pod: checkoutservice-wdz2xbkqcw-gmmth'
+        count: 1
+        first_seen: '2026-11-28T10:13:00+00:00'
+        last_seen: '2026-11-28T10:13:00+00:00'
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: null
+      name: checkoutservice
+    response:
+      namespace: boutique
+      kind: Deployment
+      name: checkoutservice
+      replicas:
+        desired: 1
+        ready: 1
+        updated: 1
+        available: 1
+      revision: '4'
+      pod_template_hash: wdz2xbkqcw
+      conditions:
+      - type: Available
+        status: 'True'
+        reason: MinimumReplicasAvailable
+        message: Deployment has minimum availability.
+      - type: Progressing
+        status: 'False'
+        reason: ProgressDeadlineExceeded
+        message: ReplicaSet "checkoutservice-wdz2xbkqcw" has timed out progressing.
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/checkoutservice:v0.10.2
+        requests:
+          cpu: 100m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '5050'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: http
+            path: /healthz
+            port: '5050'
+            initial_delay_s: 5
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - PORT
+        - PRODUCT_CATALOG_SERVICE_ADDR
+        - SHIPPING_SERVICE_ADDR
+        - PAYMENT_SERVICE_ADDR
+        - EMAIL_SERVICE_ADDR
+        - CURRENCY_SERVICE_ADDR
+        - CART_SERVICE_ADDR
+        env_from: []
+      pods_total: 2
+      truncated: false
+      pods:
+      - name: checkoutservice-wdz2xbkqcw-gmmth
+        phase: Running
+        revision_hash: wdz2xbkqcw
+        node: kind-worker2
+        ready: false
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: false
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+      - name: checkoutservice-9vjbw8g54d-46kqk
+        phase: Running
+        revision_hash: 9vjbw8g54d
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: loki_query
+    args:
+      namespace: boutique
+      workload: checkoutservice
+      window: 15m
+      compare_baseline: true
+    response:
+      namespace: boutique
+      workload: checkoutservice
+      window: 15m
+      selector: '{namespace="boutique", app="checkoutservice"}'
+      incident:
+        from: '2026-11-28T10:20:00+00:00'
+        to: '2026-11-28T10:35:00+00:00'
+        lines: 47
+        lines_cut: 0
+        truncated: false
+      baseline:
+        from: '2026-11-27T10:20:00+00:00'
+        to: '2026-11-27T10:35:00+00:00'
+        lines: 44
+        lines_cut: 0
+        truncated: false
+      templates_total: 0
+      truncated: false
+      templates: []
+  - tool: deploy_timeline
+    args:
+      namespace: boutique
+      workload: checkoutservice
+      lookback_hours: 24
+      alert_start: '2026-11-28T10:30:00Z'
+    response:
+      namespace: boutique
+      workload: checkoutservice
+      lookback_hours: 24
+      alert_start: '2026-11-28T10:30:00+00:00'
+      failing_pods: 1
+      total: 1
+      truncated: false
+      skipped: []
+      changes:
+      - id: rollout:checkoutservice-wdz2xbkqcw
+        kind: rollout
+        at: '2026-11-28T10:13:00+00:00'
+        resource: deployment/checkoutservice
+        summary: 'deployment/checkoutservice revision 4: other template fields changed'
+        relation: same_workload
+        revision: '4'
+        image_from: null
+        image_to: null
+        resources_from: null
+        resources_to: null
+        mounted_by: []
+        env_changed: null
+        env_addresses_changed: null
+        refs_changed: null
+        github: null
+        after_alert_start: false
+        signature: contrast_new_only
+        score: 0.982
+        components:
+          proximity: 0.955
+          blast_radius: 1.0
+          new_revision: 1.0
+        eligible: true
+        eligibility: fault only on the new revision
+  - tool: kube_events
+    args:
+      namespace: boutique
+      workload: null
+      since_minutes: 60
+    response:
+      namespace: boutique
+      workload: null
+      since_minutes: 60
+      total: 7
+      truncated: false
+      by_reason:
+        Created: 1
+        Pulled: 1
+        ScalingReplicaSet: 1
+        Scheduled: 1
+        Started: 1
+        SuccessfulCreate: 1
+        Unhealthy: 130
+      events:
+      - type: Warning
+        reason: Unhealthy
+        object: Pod/checkoutservice-wdz2xbkqcw-gmmth
+        message: 'Readiness probe failed: Get "http://10.244.2.17:5050/healthz": net/http: HTTP/1.x transport connection
+          broken: malformed HTTP response " x00 x00 x06 x04 x00 ...'
+        count: 130
+        first_seen: '2026-11-28T10:13:15+00:00'
+        last_seen: '2026-11-28T10:34:50+00:00'
+      - type: Normal
+        reason: Created
+        object: Pod/checkoutservice-wdz2xbkqcw-gmmth
+        message: 'Created container: server'
+        count: 1
+        first_seen: '2026-11-28T10:13:04+00:00'
+        last_seen: '2026-11-28T10:13:04+00:00'
+      - type: Normal
+        reason: Pulled
+        object: Pod/checkoutservice-wdz2xbkqcw-gmmth
+        message: Container image "us-central1-docker.pkg.dev/google-samples/microservices-demo/checkoutservice:v0.10.2"
+          already present on machine
+        count: 1
+        first_seen: '2026-11-28T10:13:04+00:00'
+        last_seen: '2026-11-28T10:13:04+00:00'
+      - type: Normal
+        reason: Started
+        object: Pod/checkoutservice-wdz2xbkqcw-gmmth
+        message: 'Started container: server'
+        count: 1
+        first_seen: '2026-11-28T10:13:04+00:00'
+        last_seen: '2026-11-28T10:13:04+00:00'
+      - type: Normal
+        reason: ScalingReplicaSet
+        object: Deployment/checkoutservice
+        message: Scaled up replica set checkoutservice-wdz2xbkqcw from 0 to 1
+        count: 1
+        first_seen: '2026-11-28T10:13:00+00:00'
+        last_seen: '2026-11-28T10:13:00+00:00'
+      - type: Normal
+        reason: Scheduled
+        object: Pod/checkoutservice-wdz2xbkqcw-gmmth
+        message: Successfully assigned boutique/checkoutservice-wdz2xbkqcw-gmmth to kind-worker2
+        count: 1
+        first_seen: '2026-11-28T10:13:00+00:00'
+        last_seen: '2026-11-28T10:13:00+00:00'
+      - type: Normal
+        reason: SuccessfulCreate
+        object: ReplicaSet/checkoutservice-wdz2xbkqcw
+        message: 'Created pod: checkoutservice-wdz2xbkqcw-gmmth'
+        count: 1
+        first_seen: '2026-11-28T10:13:00+00:00'
+        last_seen: '2026-11-28T10:13:00+00:00'
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Deployment
+      name: checkoutservice
+    response:
+      namespace: boutique
+      kind: Deployment
+      name: checkoutservice
+      replicas:
+        desired: 1
+        ready: 1
+        updated: 1
+        available: 1
+      revision: '4'
+      pod_template_hash: wdz2xbkqcw
+      conditions:
+      - type: Available
+        status: 'True'
+        reason: MinimumReplicasAvailable
+        message: Deployment has minimum availability.
+      - type: Progressing
+        status: 'False'
+        reason: ProgressDeadlineExceeded
+        message: ReplicaSet "checkoutservice-wdz2xbkqcw" has timed out progressing.
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/checkoutservice:v0.10.2
+        requests:
+          cpu: 100m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '5050'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: http
+            path: /healthz
+            port: '5050'
+            initial_delay_s: 5
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - PORT
+        - PRODUCT_CATALOG_SERVICE_ADDR
+        - SHIPPING_SERVICE_ADDR
+        - PAYMENT_SERVICE_ADDR
+        - EMAIL_SERVICE_ADDR
+        - CURRENCY_SERVICE_ADDR
+        - CART_SERVICE_ADDR
+        env_from: []
+      pods_total: 2
+      truncated: false
+      pods:
+      - name: checkoutservice-wdz2xbkqcw-gmmth
+        phase: Running
+        revision_hash: wdz2xbkqcw
+        node: kind-worker2
+        ready: false
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: false
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+      - name: checkoutservice-9vjbw8g54d-46kqk
+        phase: Running
+        revision_hash: 9vjbw8g54d
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Pod
+      name: checkoutservice-wdz2xbkqcw-gmmth
+    response:
+      namespace: boutique
+      kind: Pod
+      name: checkoutservice-wdz2xbkqcw-gmmth
+      replicas: null
+      revision: null
+      pod_template_hash: wdz2xbkqcw
+      conditions:
+      - type: Initialized
+        status: 'True'
+        reason: null
+        message: ''
+      - type: Ready
+        status: 'False'
+        reason: ContainersNotReady
+        message: 'containers with unready status: server'
+      - type: ContainersReady
+        status: 'False'
+        reason: ContainersNotReady
+        message: 'containers with unready status: server'
+      - type: PodScheduled
+        status: 'True'
+        reason: null
+        message: ''
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/checkoutservice:v0.10.2
+        requests:
+          cpu: 100m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '5050'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: http
+            path: /healthz
+            port: '5050'
+            initial_delay_s: 5
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - PORT
+        - PRODUCT_CATALOG_SERVICE_ADDR
+        - SHIPPING_SERVICE_ADDR
+        - PAYMENT_SERVICE_ADDR
+        - EMAIL_SERVICE_ADDR
+        - CURRENCY_SERVICE_ADDR
+        - CART_SERVICE_ADDR
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: checkoutservice-wdz2xbkqcw-gmmth
+        phase: Running
+        revision_hash: wdz2xbkqcw
+        node: kind-worker2
+        ready: false
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: false
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: kube_describe
+    args:
+      namespace: boutique
+      kind: Pod
+      name: checkoutservice-9vjbw8g54d-46kqk
+    response:
+      namespace: boutique
+      kind: Pod
+      name: checkoutservice-9vjbw8g54d-46kqk
+      replicas: null
+      revision: null
+      pod_template_hash: 9vjbw8g54d
+      conditions:
+      - type: Initialized
+        status: 'True'
+        reason: null
+        message: ''
+      - type: Ready
+        status: 'True'
+        reason: null
+        message: ''
+      - type: ContainersReady
+        status: 'True'
+        reason: null
+        message: ''
+      - type: PodScheduled
+        status: 'True'
+        reason: null
+        message: ''
+      containers:
+      - name: server
+        init: false
+        image: us-central1-docker.pkg.dev/google-samples/microservices-demo/checkoutservice:v0.10.2
+        requests:
+          cpu: 100m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+        probes:
+          liveness:
+            action: grpc
+            path: null
+            port: '5050'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          readiness:
+            action: grpc
+            path: null
+            port: '5050'
+            initial_delay_s: 10
+            period_s: 10
+            timeout_s: 1
+            failure_threshold: 3
+          startup: null
+        env_names:
+        - PORT
+        - PRODUCT_CATALOG_SERVICE_ADDR
+        - SHIPPING_SERVICE_ADDR
+        - PAYMENT_SERVICE_ADDR
+        - EMAIL_SERVICE_ADDR
+        - CURRENCY_SERVICE_ADDR
+        - CART_SERVICE_ADDR
+        env_from: []
+      pods_total: 1
+      truncated: false
+      pods:
+      - name: checkoutservice-9vjbw8g54d-46kqk
+        phase: Running
+        revision_hash: 9vjbw8g54d
+        node: kind-worker
+        ready: true
+        restarts: 0
+        containers:
+        - name: server
+          init: false
+          ready: true
+          restarts: 0
+          waiting_reason: null
+          waiting_message: ''
+          last_terminated_reason: null
+          last_exit_code: null
+          last_finished_at: null
+          last_message: ''
+  - tool: dependency_graph
+    args:
+      namespace: boutique
+      workload: checkoutservice
+    response:
+      namespace: boutique
+      workload: checkoutservice
+      kind: Deployment
+      upstream:
+      - resource: deployment/cartservice
+        via: env
+      - resource: deployment/currencyservice
+        via: env
+      - resource: deployment/emailservice
+        via: env
+      - resource: deployment/paymentservice
+        via: env
+      - resource: deployment/productcatalogservice
+        via: env
+      - resource: deployment/shippingservice
+        via: env
+      - resource: service/cartservice
+        via: env
+      - resource: service/currencyservice
+        via: env
+      - resource: service/emailservice
+        via: env
+      - resource: service/paymentservice
+        via: env
+      - resource: service/productcatalogservice
+        via: env
+      - resource: service/shippingservice
+        via: env
+      downstream:
+      - resource: deployment/frontend
+        via: env
+      - resource: service/checkoutservice
+        via: selector
+  - tool: loki_query
+    args:
+      namespace: boutique
+      workload: checkoutservice
+      window: 1h
+      compare_baseline: true
+    response:
+      namespace: boutique
+      workload: checkoutservice
+      window: 1h
+      selector: '{namespace="boutique", app="checkoutservice"}'
+      incident:
+        from: '2026-11-28T09:35:00+00:00'
+        to: '2026-11-28T10:35:00+00:00'
+        lines: 184
+        lines_cut: 0
+        truncated: false
+      baseline:
+        from: '2026-11-27T09:35:00+00:00'
+        to: '2026-11-27T10:35:00+00:00'
+        lines: 181
+        lines_cut: 0
+        truncated: false
+      templates_total: 4
+      truncated: false
+      templates:
+      - template_id: 7e60d9c1c7f1822c
+        count: 1
+        first_seen: '2026-11-28T10:13:06Z'
+        last_seen: '2026-11-28T10:13:06Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 1 lines
+        labelled_by: heuristic
+      - template_id: ac633b079fc23373
+        count: 1
+        first_seen: '2026-11-28T10:13:07Z'
+        last_seen: '2026-11-28T10:13:07Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 1 lines
+        labelled_by: heuristic
+      - template_id: ddbc4040287084a2
+        count: 1
+        first_seen: '2026-11-28T10:13:07Z'
+        last_seen: '2026-11-28T10:13:07Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 1 lines
+        labelled_by: heuristic
+      - template_id: f4176dca4c79e866
+        count: 1
+        first_seen: '2026-11-28T10:13:06Z'
+        last_seen: '2026-11-28T10:13:06Z'
+        is_new: true
+        vanished: false
+        rate_change: null
+        signal: none
+        severity: warning
+        anomaly: true
+        summary: new template, 1 lines
+        labelled_by: heuristic
+  - tool: prom_query
+    args:
+      template: restarts
+      namespace: boutique
+      workload: checkoutservice
+      window: 15m
+    response:
+      template: restarts
+      namespace: boutique
+      workload: checkoutservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: count
+      query: sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace="boutique", pod=~"(?:checkoutservice-9vjbw8g54d-|checkoutservice-wdz2xbkqcw-)[bcdfghjklmnpqrstvwxz2456789]{5}"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 2
+      truncated: false
+      series:
+      - labels:
+          pod: checkoutservice-9vjbw8g54d-46kqk
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 31
+      - labels:
+          pod: checkoutservice-wdz2xbkqcw-gmmth
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: restarts
+      namespace: boutique
+      workload: checkoutservice
+      window: 1h
+    response:
+      template: restarts
+      namespace: boutique
+      workload: checkoutservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: count
+      query: sum by (pod, container) (increase(kube_pod_container_status_restarts_total{namespace="boutique", pod=~"(?:checkoutservice-9vjbw8g54d-|checkoutservice-wdz2xbkqcw-)[bcdfghjklmnpqrstvwxz2456789]{5}"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 2
+      truncated: false
+      series:
+      - labels:
+          pod: checkoutservice-9vjbw8g54d-46kqk
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 61
+      - labels:
+          pod: checkoutservice-wdz2xbkqcw-gmmth
+          container: server
+        min: 0.0
+        max: 0.0
+        last: 0.0
+        mean: 0.0
+        trend: flat
+        points: 22
+  - tool: prom_query
+    args:
+      template: oom_kills
+      namespace: boutique
+      workload: checkoutservice
+      window: 15m
+    response:
+      template: oom_kills
+      namespace: boutique
+      workload: checkoutservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: count
+      query: sum by (pod, container) (kube_pod_container_status_last_terminated_reason{namespace="boutique", pod=~"(?:checkoutservice-9vjbw8g54d-|checkoutservice-wdz2xbkqcw-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        reason="OOMKilled"})
+      no_data: true
+      no_data_reason: no series matched; needs kube-state-metrics series for the workload's pods, and a container
+        whose last termination was OOMKilled
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: oom_kills
+      namespace: boutique
+      workload: checkoutservice
+      window: 1h
+    response:
+      template: oom_kills
+      namespace: boutique
+      workload: checkoutservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: count
+      query: sum by (pod, container) (kube_pod_container_status_last_terminated_reason{namespace="boutique", pod=~"(?:checkoutservice-9vjbw8g54d-|checkoutservice-wdz2xbkqcw-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        reason="OOMKilled"})
+      no_data: true
+      no_data_reason: no series matched; needs kube-state-metrics series for the workload's pods, and a container
+        whose last termination was OOMKilled
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: checkoutservice
+      window: 15m
+    response:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: checkoutservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (container_memory_working_set_bytes{namespace="boutique", pod=~"(?:checkoutservice-9vjbw8g54d-|checkoutservice-wdz2xbkqcw-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:checkoutservice-9vjbw8g54d-|checkoutservice-wdz2xbkqcw-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="memory"})
+      no_data: false
+      no_data_reason: null
+      series_total: 2
+      truncated: false
+      series:
+      - labels:
+          pod: checkoutservice-9vjbw8g54d-46kqk
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.2876
+        mean: 0.324787
+        trend: falling
+        points: 31
+      - labels:
+          pod: checkoutservice-wdz2xbkqcw-gmmth
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.32
+        mean: 0.328148
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: checkoutservice
+      window: 1h
+    response:
+      template: memory_working_set_vs_limit
+      namespace: boutique
+      workload: checkoutservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (container_memory_working_set_bytes{namespace="boutique", pod=~"(?:checkoutservice-9vjbw8g54d-|checkoutservice-wdz2xbkqcw-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:checkoutservice-9vjbw8g54d-|checkoutservice-wdz2xbkqcw-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="memory"})
+      no_data: false
+      no_data_reason: null
+      series_total: 2
+      truncated: false
+      series:
+      - labels:
+          pod: checkoutservice-9vjbw8g54d-46kqk
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.3524
+        mean: 0.320531
+        trend: flat
+        points: 61
+      - labels:
+          pod: checkoutservice-wdz2xbkqcw-gmmth
+          container: server
+        min: 0.28
+        max: 0.36
+        last: 0.32
+        mean: 0.319436
+        trend: flat
+        points: 22
+  - tool: prom_query
+    args:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: checkoutservice
+      window: 15m
+    response:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: checkoutservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_usage_seconds_total{namespace="boutique", pod=~"(?:checkoutservice-9vjbw8g54d-|checkoutservice-wdz2xbkqcw-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:checkoutservice-9vjbw8g54d-|checkoutservice-wdz2xbkqcw-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="cpu"})
+      no_data: false
+      no_data_reason: null
+      series_total: 2
+      truncated: false
+      series:
+      - labels:
+          pod: checkoutservice-9vjbw8g54d-46kqk
+          container: server
+        min: 0.0802
+        max: 0.1698
+        last: 0.164
+        mean: 0.126258
+        trend: flat
+        points: 31
+      - labels:
+          pod: checkoutservice-wdz2xbkqcw-gmmth
+          container: server
+        min: 0.0802
+        max: 0.1698
+        last: 0.125
+        mean: 0.125
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: checkoutservice
+      window: 1h
+    response:
+      template: cpu_usage_vs_limit
+      namespace: boutique
+      workload: checkoutservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_usage_seconds_total{namespace="boutique", pod=~"(?:checkoutservice-9vjbw8g54d-|checkoutservice-wdz2xbkqcw-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (kube_pod_container_resource_limits{namespace="boutique",
+        pod=~"(?:checkoutservice-9vjbw8g54d-|checkoutservice-wdz2xbkqcw-)[bcdfghjklmnpqrstvwxz2456789]{5}", resource="cpu"})
+      no_data: false
+      no_data_reason: null
+      series_total: 2
+      truncated: false
+      series:
+      - labels:
+          pod: checkoutservice-9vjbw8g54d-46kqk
+          container: server
+        min: 0.0802
+        max: 0.1698
+        last: 0.164
+        mean: 0.125639
+        trend: flat
+        points: 61
+      - labels:
+          pod: checkoutservice-wdz2xbkqcw-gmmth
+          container: server
+        min: 0.0802
+        max: 0.1698
+        last: 0.125
+        mean: 0.115691
+        trend: rising
+        points: 22
+  - tool: prom_query
+    args:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: checkoutservice
+      window: 15m
+    response:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: checkoutservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_cfs_throttled_periods_total{namespace="boutique", pod=~"(?:checkoutservice-9vjbw8g54d-|checkoutservice-wdz2xbkqcw-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (rate(container_cpu_cfs_periods_total{namespace="boutique",
+        pod=~"(?:checkoutservice-9vjbw8g54d-|checkoutservice-wdz2xbkqcw-)[bcdfghjklmnpqrstvwxz2456789]{5}", container!="",
+        container!="POD"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 2
+      truncated: false
+      series:
+      - labels:
+          pod: checkoutservice-9vjbw8g54d-46kqk
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.000968
+        trend: flat
+        points: 31
+      - labels:
+          pod: checkoutservice-wdz2xbkqcw-gmmth
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.00129
+        trend: falling
+        points: 31
+  - tool: prom_query
+    args:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: checkoutservice
+      window: 1h
+    response:
+      template: cpu_throttling_ratio
+      namespace: boutique
+      workload: checkoutservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum by (pod, container) (rate(container_cpu_cfs_throttled_periods_total{namespace="boutique", pod=~"(?:checkoutservice-9vjbw8g54d-|checkoutservice-wdz2xbkqcw-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        container!="", container!="POD"}[5m])) / sum by (pod, container) (rate(container_cpu_cfs_periods_total{namespace="boutique",
+        pod=~"(?:checkoutservice-9vjbw8g54d-|checkoutservice-wdz2xbkqcw-)[bcdfghjklmnpqrstvwxz2456789]{5}", container!="",
+        container!="POD"}[5m]))
+      no_data: false
+      no_data_reason: null
+      series_total: 2
+      truncated: false
+      series:
+      - labels:
+          pod: checkoutservice-9vjbw8g54d-46kqk
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.000984
+        trend: flat
+        points: 61
+      - labels:
+          pod: checkoutservice-wdz2xbkqcw-gmmth
+          container: server
+        min: 0.0
+        max: 0.01
+        last: 0.0
+        mean: 0.000909
+        trend: flat
+        points: 22
+  - tool: prom_query
+    args:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: checkoutservice
+      window: 15m
+    response:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: checkoutservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="checkoutservice",
+        response_code=~"5.."}[5m]) or rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="checkoutservice"}[5m]) * 0) / sum(rate(istio_requests_total{reporter="destination",
+        destination_workload_namespace="boutique", destination_workload="checkoutservice"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: checkoutservice
+      window: 1h
+    response:
+      template: http_5xx_rate
+      namespace: boutique
+      workload: checkoutservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="checkoutservice",
+        response_code=~"5.."}[5m]) or rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique",
+        destination_workload="checkoutservice"}[5m]) * 0) / sum(rate(istio_requests_total{reporter="destination",
+        destination_workload_namespace="boutique", destination_workload="checkoutservice"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_p99_latency
+      namespace: boutique
+      workload: checkoutservice
+      window: 15m
+    response:
+      template: http_p99_latency
+      namespace: boutique
+      workload: checkoutservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ms
+      query: histogram_quantile(0.99, sum by (le) (rate(istio_request_duration_milliseconds_bucket{reporter="destination",
+        destination_workload_namespace="boutique", destination_workload="checkoutservice"}[5m])))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_p99_latency
+      namespace: boutique
+      workload: checkoutservice
+      window: 1h
+    response:
+      template: http_p99_latency
+      namespace: boutique
+      workload: checkoutservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ms
+      query: histogram_quantile(0.99, sum by (le) (rate(istio_request_duration_milliseconds_bucket{reporter="destination",
+        destination_workload_namespace="boutique", destination_workload="checkoutservice"}[5m])))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_request_rate
+      namespace: boutique
+      workload: checkoutservice
+      window: 15m
+    response:
+      template: http_request_rate
+      namespace: boutique
+      workload: checkoutservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: per_s
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="checkoutservice"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: http_request_rate
+      namespace: boutique
+      workload: checkoutservice
+      window: 1h
+    response:
+      template: http_request_rate
+      namespace: boutique
+      workload: checkoutservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: per_s
+      query: sum(rate(istio_requests_total{reporter="destination", destination_workload_namespace="boutique", destination_workload="checkoutservice"}[5m]))
+      no_data: true
+      no_data_reason: no series matched; needs Istio standard metrics (istio_requests_total, istio_request_duration_milliseconds);
+        workloads outside a mesh, such as stock Online Boutique, expose no HTTP metrics
+      series_total: 0
+      truncated: false
+      series: []
+  - tool: prom_query
+    args:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: checkoutservice
+      window: 15m
+    response:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: checkoutservice
+      workload_kind: Deployment
+      window: 15m
+      step_s: 30
+      unit: ratio
+      query: sum(kube_pod_status_ready{namespace="boutique", pod=~"(?:checkoutservice-9vjbw8g54d-|checkoutservice-wdz2xbkqcw-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"}) / count(kube_pod_status_ready{namespace="boutique", pod=~"(?:checkoutservice-9vjbw8g54d-|checkoutservice-wdz2xbkqcw-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels: {}
+        min: 0.5
+        max: 0.5
+        last: 0.5
+        mean: 0.5
+        trend: flat
+        points: 31
+  - tool: prom_query
+    args:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: checkoutservice
+      window: 1h
+    response:
+      template: pod_ready_ratio
+      namespace: boutique
+      workload: checkoutservice
+      workload_kind: Deployment
+      window: 1h
+      step_s: 60
+      unit: ratio
+      query: sum(kube_pod_status_ready{namespace="boutique", pod=~"(?:checkoutservice-9vjbw8g54d-|checkoutservice-wdz2xbkqcw-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"}) / count(kube_pod_status_ready{namespace="boutique", pod=~"(?:checkoutservice-9vjbw8g54d-|checkoutservice-wdz2xbkqcw-)[bcdfghjklmnpqrstvwxz2456789]{5}",
+        condition="true"})
+      no_data: false
+      no_data_reason: null
+      series_total: 1
+      truncated: false
+      series:
+      - labels: {}
+        min: 0.5
+        max: 1.0
+        last: 0.5
+        mean: 0.819672
+        trend: falling
+        points: 61
