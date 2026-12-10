@@ -1,0 +1,155 @@
+{
+  "scenario_id": "readiness-probe-checkout",
+  "run": 0,
+  "entries": [
+    {
+      "turn": 0,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "0987aa28e634fbe5305f57183f30b78e55c7a3ddd4523683dcc39570bf48a0fb",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_a86f252b-dddd-4433-8749-d7e7962258d3",
+            "name": "dependency_graph",
+            "arguments": "{\"namespace\":\"boutique\",\"workload\":\"checkoutservice\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2256,
+        "completion_tokens": 111,
+        "cached_tokens": 0,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 1,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "b36903af3bbcbe28f46fa566a09cccc0513f6099f4b109f841d4c1ada9cd135d",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_f578e967-2a89-4ebd-a99f-2db1714ac1aa",
+            "name": "prom_query",
+            "arguments": "{\"namespace\":\"boutique\",\"template\":\"http_5xx_rate\",\"window\":\"15m\",\"workload\":\"checkoutservice\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2412,
+        "completion_tokens": 134,
+        "cached_tokens": 1024,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 2,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "fa2aa6e71b6a9d7457d653b17129179d263a25b02866288394a5acbd3931903d",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_dcb0372b-22f2-472c-b6a3-bb157fbd661f",
+            "name": "record_finding",
+            "arguments": "{\"claim\":\"Recent rollout revision 4 of checkoutservice changed template fields and is eligible for fault\",\"evidence_ref\":\"tool_call://deploy_timeline/4\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2516,
+        "completion_tokens": 87,
+        "cached_tokens": 1024,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 3,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "bc43173f177405d83d3a1409b0de7301b7412e955fda27c387647eda7fd13525",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_db136ae8-a04b-42d7-b2a8-3674ededdc56",
+            "name": "kube_describe",
+            "arguments": "{\"kind\":\"Pod\",\"name\":\"checkoutservice-wdz2xbkqcw-gmmth\",\"namespace\":\"boutique\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2556,
+        "completion_tokens": 151,
+        "cached_tokens": 0,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 4,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "79580cb01668fcb30e87233396d718f568a953437716328d999e97c717db30e6",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_45444bf0-2edd-4594-aad3-e7a0b64363a8",
+            "name": "record_finding",
+            "arguments": "{\"claim\":\"Readiness probe for checkoutservice pod is failing with malformed HTTP response\",\"evidence_ref\":\"tool_call://kube_events/1\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2745,
+        "completion_tokens": 302,
+        "cached_tokens": 1024,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 5,
+      "role": "reasoning",
+      "kind": "structured",
+      "prompt_sha256": "0294ef92d576709f1321903b97390f464463c85b6bbeba4bd62b01e8b1a231af",
+      "response": {
+        "content": "{\n  \"primary_category\": \"readiness-probe\",\n  \"secondary_categories\": [],\n  \"confidence\": 0.92,\n  \"culprit\": \"deployment/checkoutservice rev=4\",\n  \"evidence_ids\": [\n    \"tool_call://kube_events/1\",\n    \"tool_call://deploy_timeline/4\",\n    \"tool_call://kube_describe/7\"\n  ],\n  \"summary\": \"The checkoutservice pod is failing its HTTP readiness probe with a malformed HTTP response after a recent rollout (revision 4). The pod never becomes Ready, causing the KubePodNotReady alert.\",\n  \"recommendation\": \"Investigate the changes introduced in rollout revision 4 of the checkoutservice deployment that affect the /healthz endpoint or HTTP handling. Roll back to the previous revision or patch the service to return a proper HTTP response for the readiness probe. Also verify the readiness probe configuration matches the service's health endpoint.\",\n  \"falsifier\": \"If a later observation shows the pod becomes Ready without changes to the rollout or probe configuration, the hypothesis would be disproved.\",\n  \"new_findings\": [\n    {\n      \"claim\": \"Readiness probe failure is caused by malformed HTTP response from the pod's /healthz endpoint after rollout revision 4\",\n      \"evidence_ref\": \"tool_call://kube_events/1\"\n    },\n    {\n      \"claim\": \"Rollout revision 4 changed template fields and is eligible for fault\",\n      \"evidence_ref\": \"tool_call://deploy_timeline/4\"\n    },\n    {\n      \"claim\": \"Pod checkoutservice-wdz2xbkqcw-gmmth remains NotReady with containers not ready\",\n      \"evidence_ref\": \"tool_call://kube_describe/7\"\n    }\n  ]\n}",
+        "tool_calls": [],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2539,
+        "completion_tokens": 431,
+        "cached_tokens": 512,
+        "finish_reason": "stop",
+        "error": null
+      }
+    },
+    {
+      "turn": 6,
+      "role": "reasoning",
+      "kind": "structured",
+      "prompt_sha256": "dbe61e5380deebcb1040eb7d4d6d769de54293d47272ac8769160db55fef79fd",
+      "response": {
+        "content": "{\n  \"primary_category\": \"readiness-probe\",\n  \"secondary_categories\": [],\n  \"confidence\": 0.92,\n  \"culprit\": \"deployment/checkoutservice\",\n  \"evidence_ids\": [\"f_1\", \"f_2\"],\n  \"falsifier\": \"If the readiness probe succeeds (no longer reports a malformed HTTP response) and the pod becomes Ready, the diagnosis is incorrect.\",\n  \"summary\": \"A recent rollout (revision 4) of the checkoutservice deployment changed template fields and is marked eligible for fault. The pod's readiness probe is repeatedly failing with a malformed HTTP response, keeping the pod in a non‑ready state.\",\n  \"recommendation\": \"Inspect and correct the readiness probe configuration for the checkoutservice container (e.g., verify the /healthz endpoint returns a valid HTTP response, adjust path, port, or scheme). Redeploy the fixed configuration or roll back to the previous revision.\",\n  \"new_findings\": [\n    {\n      \"claim\": \"Recent rollout revision 4 of checkoutservice is eligible for fault\",\n      \"evidence_ref\": \"f_1\"\n    },\n    {\n      \"claim\": \"Readiness probe for checkoutservice pod is failing with a malformed HTTP response\",\n      \"evidence_ref\": \"f_2\"\n    }\n  ]\n}",
+        "tool_calls": [],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2647,
+        "completion_tokens": 365,
+        "cached_tokens": 0,
+        "finish_reason": "stop",
+        "error": null
+      }
+    }
+  ]
+}

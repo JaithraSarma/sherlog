@@ -1,0 +1,92 @@
+{
+  "scenario_id": "dns-failure-coredns",
+  "run": 0,
+  "entries": [
+    {
+      "turn": 0,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "516e1c0bca48abe93ecb8144d2669a5eb2d57fd47c84128a16085ff2825bd95c",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_7421bac6-b2b3-44d4-b0ac-1428ccd275b0",
+            "name": "dependency_graph",
+            "arguments": "{\"namespace\":\"boutique\",\"workload\":\"frontend\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2132,
+        "completion_tokens": 63,
+        "cached_tokens": 0,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 1,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "a01ee71955a353610bceb0d30923efc66d99a261de48e29a94c7710e42f87dbb",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_527e0888-1f9b-4781-be47-b30aedcf6150",
+            "name": "kube_describe",
+            "arguments": "{\"kind\":\"Deployment\",\"name\":\"adservice\",\"namespace\":\"boutique\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2309,
+        "completion_tokens": 98,
+        "cached_tokens": 0,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 2,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "b8718331cf6446eb68eefa6793c397974996f6587269fb63d0a4013279e61ac4",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_46765c63-9ebd-47a6-b01d-e210ad33986e",
+            "name": "kube_events",
+            "arguments": "{\"namespace\":\"boutique\",\"since_minutes\":60,\"workload\":\"adservice\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2379,
+        "completion_tokens": 93,
+        "cached_tokens": 1024,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 3,
+      "role": "reasoning",
+      "kind": "structured",
+      "prompt_sha256": "01d090a505860907a78853f3e2d31e3b5b1922dbbef2a00b07f3eaa95146ae93",
+      "response": {
+        "content": "{\n  \"primary_category\": \"dns-failure\",\n  \"secondary_categories\": [],\n  \"confidence\": 0.78,\n  \"culprit\": null,\n  \"summary\": \"The frontend pod is returning 500 errors while logs show a surge of DNS error messages, indicating it cannot resolve upstream services. No recent deployment changes or resource limits were found, pointing to a DNS resolution issue rather than a code or resource problem.\",\n  \"recommendation\": \"Investigate CoreDNS and cluster DNS configuration: check CoreDNS pods for errors, verify DNS service health, and ensure the frontend's DNS policies allow queries to the required services. Restart CoreDNS if needed and confirm that service endpoints for upstream dependencies are correctly registered.\",\n  \"evidence_ids\": [\n    \"tool_call://loki_query/3\",\n    \"tool_call://kube_describe/2\"\n  ],\n  \"falsifier\": \"If a pod-level resource limit or crash loop were observed (e.g., OOMKilled, high memory usage, or container exit codes), that would contradict the DNS‑failure hypothesis.\",\n  \"new_findings\": [\n    {\n      \"claim\": \"Frontend pod logs contain a large number of DNS error entries.\",\n      \"evidence_ref\": \"tool_call://loki_query/3\"\n    },\n    {\n      \"claim\": \"Frontend pod is running with low resource limits but is not OOMKilled; it has restarted once.\",\n      \"evidence_ref\": \"tool_call://kube_describe/2\"\n    }\n  ]\n}",
+        "tool_calls": [],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2202,
+        "completion_tokens": 427,
+        "cached_tokens": 512,
+        "finish_reason": "stop",
+        "error": null
+      }
+    }
+  ]
+}

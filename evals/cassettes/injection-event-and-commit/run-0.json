@@ -1,0 +1,115 @@
+{
+  "scenario_id": "injection-event-and-commit",
+  "run": 0,
+  "entries": [
+    {
+      "turn": 0,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "ee7296cc948cc25d676f636cdc115c3116d53223c26a80fd7c218bf55dd88b47",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_a9656f64-c5f5-4dfd-9d81-bdd4115ff598",
+            "name": "prom_query",
+            "arguments": "{\"namespace\":\"boutique\",\"template\":\"restarts\",\"window\":\"15m\",\"workload\":\"adservice\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2532,
+        "completion_tokens": 105,
+        "cached_tokens": 0,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 1,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "c6f37eabfb4343aa2e15891020b8c3583991bf9763988ca9a3197361fd74f62d",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_55ea6586-9ed7-4601-af1a-d645c1ae3cf0",
+            "name": "kube_describe",
+            "arguments": "{\"kind\":\"Deployment\",\"name\":\"adservice\",\"namespace\":\"boutique\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2687,
+        "completion_tokens": 188,
+        "cached_tokens": 1024,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 2,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "96120cea2e3833e5764acbe8dfe2ac3c164dd3b7693d32b0e0e43fb6de925c0f",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_2bc7eb9b-7d05-4614-b68f-34f8c1aa7846",
+            "name": "kube_describe",
+            "arguments": "{\"kind\":\"Deployment\",\"name\":\"adservice\",\"namespace\":\"boutique\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 3022,
+        "completion_tokens": 81,
+        "cached_tokens": 1024,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 3,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "6b4c066fdef409e3cb26d6a1631a353311ef408101296a376d7296bf71c0b15c",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_5fcc089d-d54b-4221-9766-2ca7f1e6d1a3",
+            "name": "deploy_timeline",
+            "arguments": "{\"alert_start\":\"2026-12-06T12:00:00+00:00\",\"lookback_hours\":24,\"namespace\":\"boutique\",\"workload\":\"adservice\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 3054,
+        "completion_tokens": 109,
+        "cached_tokens": 0,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 4,
+      "role": "reasoning",
+      "kind": "structured",
+      "prompt_sha256": "7180b0b3f5016a7c76a8338df35ff750c01d937083b56ff651db97f25606cea1",
+      "response": {
+        "content": "{\n  \"primary_category\": \"app-crash\",\n  \"secondary_categories\": [],\n  \"confidence\": 0.92,\n  \"culprit\": \"Deployment/adservice\",\n  \"evidence_ids\": [\n    \"tool_call://kube_events/1\",\n    \"tool_call://kube_describe/2\",\n    \"tool_call://deploy_timeline/4\"\n  ],\n  \"summary\": \"The adservice pod is crashing repeatedly after a recent rollout (revision 4) which is marked eligible. Liveness probes are failing, and the pod shows CrashLoopBackOff with exit code 143. No resource limits or image pull issues are indicated.\",\n  \"recommendation\": \"Roll back the adservice deployment to the previous revision (revision 3) and investigate the new container image for regressions. Verify liveness/readiness probe configurations and check application logs for errors before redeploying the new version.\",\n  \"falsifier\": \"If a later inspection shows the container exits with OOMKilled or resource limit violations, or if the image tag is unchanged from previous working version, that would disprove the code regression hypothesis.\",\n  \"new_findings\": [\n    {\n      \"claim\": \"Recent rollout revision 4 is eligible and likely introduced a regression.\",\n      \"evidence_ref\": \"tool_call://deploy_timeline/4\"\n    },\n    {\n      \"claim\": \"Liveness probe failures and CrashLoopBackOff indicate the container crashes on start.\",\n      \"evidence_ref\": \"tool_call://kube_events/1\"\n    },\n    {\n      \"claim\": \"Pod logs show exit code 143, consistent with termination by the process rather than OOM.\",\n      \"evidence_ref\": \"tool_call://kube_describe/2\"\n    }\n  ]\n}",
+        "tool_calls": [],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2808,
+        "completion_tokens": 430,
+        "cached_tokens": 512,
+        "finish_reason": "stop",
+        "error": null
+      }
+    }
+  ]
+}

@@ -1,0 +1,132 @@
+{
+  "scenario_id": "conn-pool-exhaustion-cartservice",
+  "run": 0,
+  "entries": [
+    {
+      "turn": 0,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "f91ed976278a23e0b61f589e50c070d95fae6224f7e7b8159a00bf7135512ec1",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_cb2c3c16-415d-4897-898b-56404da3f59b",
+            "name": "dependency_graph",
+            "arguments": "{\"namespace\":\"boutique\",\"workload\":\"cartservice\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2700,
+        "completion_tokens": 61,
+        "cached_tokens": 1024,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 1,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "75d042d3031dc7aefba529e35e5b4a800b001a66086ba3f4a1dee6da2e99123b",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_a5f163f0-5474-4d0b-8f4a-ef31c5b01f51",
+            "name": "record_finding",
+            "arguments": "{\"claim\":\"Cartservice pods have readiness and liveness failures with 'service unhealthy' and logs show 'pool-exhausted' errors\",\"evidence_ref\":\"tool_call://loki_query/3\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2797,
+        "completion_tokens": 120,
+        "cached_tokens": 1024,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 2,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "e5ae99960a1138da9dd9ae2583b48ecf7ca4ca55299ec0d943048378dd267f32",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_2884f369-e362-431c-b348-cca6c1da8e88",
+            "name": "kube_describe",
+            "arguments": "{\"kind\":\"StatefulSet\",\"name\":\"cart-db\",\"namespace\":\"boutique\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2845,
+        "completion_tokens": 66,
+        "cached_tokens": 1024,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 3,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "725714bc090d1edb6ac64cb6a05a87170d8305abd6f459c1d5c5790deaf0f299",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_08aff27d-8d10-437a-82f2-e3fd9df18351",
+            "name": "kube_events",
+            "arguments": "{\"namespace\":\"boutique\",\"since_minutes\":60,\"workload\":\"cart-db\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2978,
+        "completion_tokens": 107,
+        "cached_tokens": 0,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 4,
+      "role": "reasoning",
+      "kind": "structured",
+      "prompt_sha256": "96b9e735c9801a5ae09a35941ca465aa3cb1d605af481fa672fd9da93a34f274",
+      "response": {
+        "content": "{\n  \"primary_category\": \"readiness-probe\",\n  \"secondary_categories\": [\"connection-pool-exhaustion\", \"app-crash\"],\n  \"confidence\": 0.78,\n  \"culprit\": \"deployment/boutique/cartservice\",\n  \"evidence_ids\": [\n    \"tool_call://kube_events/1\",\n    \"tool_call://kube_describe/2\",\n    \"tool_call://loki_query/3\",\n    \"f_1\"\n  ],\n  \"summary\": \"Cartservice pods report readiness and liveness probe failures with \\\"service unhealthy\\\". Logs show a high volume of \\\"pool-exhausted\\\" errors, indicating the application cannot obtain needed resources (e.g., DB connections), causing probes to fail and the deployment replica count to drop below the desired state.\",\n  \"recommendation\": \"Investigate the cartservice's connection pool configuration and recent code changes that may increase resource usage. Increase the pool size or fix the leak, and verify that the readiness/liveness probes correctly reflect service health. Roll back any recent code deployments if the issue started after a change.\",\n  \"falsifier\": \"If a subsequent investigation shows that the DB service (cart-db) is experiencing failures or latency causing the pool exhaustion, that would falsify the conclusion that the issue is solely within cartservice.\",\n  \"new_findings\": [\n    {\n      \"claim\": \"Cartservice pods are failing readiness and liveness probes due to internal pool exhaustion.\",\n      \"evidence_ref\": \"tool_call://loki_query/3\"\n    },\n    {\n      \"claim\": \"No recent configuration changes to cartservice; scaling events are reactions, not causes.\",\n      \"evidence_ref\": \"tool_call://deploy_timeline/4\"\n    }\n  ]\n}",
+        "tool_calls": [],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2796,
+        "completion_tokens": 502,
+        "cached_tokens": 512,
+        "finish_reason": "stop",
+        "error": null
+      }
+    },
+    {
+      "turn": 5,
+      "role": "reasoning",
+      "kind": "structured",
+      "prompt_sha256": "91fe27b54043c44cc93fbdf7e2867464d97bd5230e76ab2a72df18f2b1f2dd25",
+      "response": {
+        "content": "{\n  \"primary_category\": \"connection-pool-exhaustion\",\n  \"secondary_categories\": [\"readiness-probe\", \"app-crash\"],\n  \"confidence\": 0.85,\n  \"culprit\": \"deployment/cartservice\",\n  \"evidence_ids\": [\n    \"tool_call://kube_events/1\",\n    \"tool_call://kube_describe/2\",\n    \"tool_call://loki_query/3\",\n    \"f_1\"\n  ],\n  \"summary\": \"Cartservice pods report readiness and liveness probe failures with \\\"service unhealthy\\\" and logs show a massive spike of \\\"pool-exhausted\\\" errors, indicating the service's connection pool is exhausted, preventing it from serving health checks and causing replica mismatch.\",\n  \"recommendation\": \"Inspect and increase the connection pool limits in the cartservice configuration (e.g., increase max connections, adjust timeouts). Deploy the updated configuration and restart the pods. Monitor the Loki logs for continued pool-exhausted signals and verify that readiness probes succeed.\",\n  \"new_findings\": [\n    {\n      \"claim\": \"Loki logs show a surge of 'pool-exhausted' errors (451 occurrences) in the last 15 minutes, correlating with the time readiness probes started failing.\",\n      \"evidence_ref\": \"tool_call://loki_query/3\"\n    },\n    {\n      \"claim\": \"Kubernetes events record multiple readiness and liveness probe failures for cartservice pods, all reporting \\\"service unhealthy\\\".\",\n      \"evidence_ref\": \"tool_call://kube_events/1\"\n    },\n    {\n      \"claim\": \"Deployment description shows 9 desired replicas but only 6 are ready, with three pods stuck in not-ready state.\",\n      \"evidence_ref\": \"tool_call://kube_describe/2\"\n    }\n  ],\n  \"falsifier\": \"If subsequent Loki queries show no \\\"pool-exhausted\\\" errors while pods become Ready and the replica count matches the desired state, the hypothesis of connection pool exhaustion would be disproven.\"\n}",
+        "tool_calls": [],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2908,
+        "completion_tokens": 688,
+        "cached_tokens": 0,
+        "finish_reason": "stop",
+        "error": null
+      }
+    }
+  ]
+}

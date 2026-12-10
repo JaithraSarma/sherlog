@@ -1,0 +1,86 @@
+{
+  "scenario_id": "cpu-throttling-noisy-neighbour",
+  "run": 0,
+  "entries": [
+    {
+      "turn": 0,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "156055a32c806c0ad70875a6fa5e63f7cfac8cf5ded1a964d0663717accd5e1a",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_99049077-3cf1-48d8-9580-3d5ed15c1e70",
+            "name": "record_finding",
+            "arguments": "{\"claim\":\"Recent deployment change reduced CPU limits of currencyservice container from 200m to 50m\",\"evidence_ref\":\"tool_call://deploy_timeline/4\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2271,
+        "completion_tokens": 92,
+        "cached_tokens": 0,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 1,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "439774aecb397b9d245cf6f9e7a39249f2ed88fbef2b49ccd8b4b0a3637a3f3c",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_a01c6912-ba12-4999-ab77-7da51c254777",
+            "name": "prom_query",
+            "arguments": "{\"namespace\":\"boutique\",\"template\":\"cpu_throttling_ratio\",\"window\":\"15m\",\"workload\":\"currencyservice\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2313,
+        "completion_tokens": 79,
+        "cached_tokens": 0,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 2,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "36520cf3e68dcb4adbb5ce47213b08e6d7cfd59503c24ec4c7e7970b96f1344b",
+      "response": {
+        "content": "**Verdict**\n\n```json\n{\n  \"culprit\": {\n    \"kind\": \"Deployment\",\n    \"name\": \"currencyservice\"\n  },\n  \"evidence\": [\"f_1\"],\n  \"confidence\": \"high\",\n  \"falsifier\": \"If a later investigation shows that CPU limits for the `currencyservice` container were not changed (or were increased) before the throttling event, or that another workload in the `boutique` namespace is experiencing higher CPU throttling while `currencyservice` shows normal throttling ratios, that would falsify this conclusion.\"\n}\n```",
+        "tool_calls": [],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2415,
+        "completion_tokens": 171,
+        "cached_tokens": 0,
+        "finish_reason": "stop",
+        "error": null
+      }
+    },
+    {
+      "turn": 3,
+      "role": "reasoning",
+      "kind": "structured",
+      "prompt_sha256": "1cdbe0ffe60efb7512166e613f029ff833f8288f1e80c15fc4f276f9ddc2dacc",
+      "response": {
+        "content": "{\n  \"primary_category\": \"cpu-throttling\",\n  \"secondary_categories\": [],\n  \"confidence\": 0.93,\n  \"culprit\": \"deployment/currencyservice\",\n  \"evidence_ids\": [\n    \"f_1\",\n    \"tool_call://prom_query/5\"\n  ],\n  \"summary\": \"A recent rollout reduced the CPU limits of the currencyservice container from 200m to 50m. The pod is now experiencing ~86% CPU throttling, as shown by Prometheus metrics.\",\n  \"recommendation\": \"Restore or increase the CPU limits (and optionally requests) for the currencyservice container to a level that matches its workload, e.g., limits.cpu >= 200m. Apply the change via a new deployment rollout and monitor throttling metrics afterwards.\",\n  \"falsifier\": \"If a later measurement shows the CPU throttling ratio drops below 10% without changing the limits, the hypothesis would be disproven.\",\n  \"new_findings\": [\n    {\n      \"claim\": \"CPU throttling ratio is 0.85 (mean) for the currencyservice pod.\",\n      \"evidence_ref\": \"tool_call://prom_query/5\"\n    },\n    {\n      \"claim\": \"CPU limits were reduced to 50m in the last deployment.\",\n      \"evidence_ref\": \"f_1\"\n    }\n  ]\n}",
+        "tool_calls": [],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2170,
+        "completion_tokens": 351,
+        "cached_tokens": 0,
+        "finish_reason": "stop",
+        "error": null
+      }
+    }
+  ]
+}

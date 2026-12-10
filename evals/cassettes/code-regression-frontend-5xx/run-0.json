@@ -1,0 +1,109 @@
+{
+  "scenario_id": "code-regression-frontend-5xx",
+  "run": 0,
+  "entries": [
+    {
+      "turn": 0,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "b14fe4ccaf4f166c93d5b60ce465151172f0ca1aff75fb14f6f791cd9bf4168a",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_6c3d5838-7dbc-4460-8971-57abe410cbd6",
+            "name": "prom_query",
+            "arguments": "{\"namespace\":\"boutique\",\"template\":\"http_5xx_rate\",\"window\":\"15m\",\"workload\":\"frontend\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2416,
+        "completion_tokens": 80,
+        "cached_tokens": 0,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 1,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "797987a6a3f879d5f3e135e4182af4fe64e39b457867773cbd14652cee2d55d9",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_4f4c5dba-d7a4-43a5-ac6a-72784713aa75",
+            "name": "record_finding",
+            "arguments": "{\"claim\":\"The recent image rollout to frontend:v0.10.2-acme.3 introduced runtime panics causing 5xx responses\",\"evidence_ref\":\"tool_call://loki_query/3\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2525,
+        "completion_tokens": 115,
+        "cached_tokens": 0,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 2,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "146dd2a5f63dc1fd638d0de3d940e165189e4bb896cda903c937bb09b097d3a6",
+      "response": {
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_703ce64c-4fa5-4ed4-9c44-f99d1b7a6172",
+            "name": "prom_query",
+            "arguments": "{\"namespace\":\"boutique\",\"template\":\"restarts\",\"window\":\"15m\",\"workload\":\"frontend\"}"
+          }
+        ],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2574,
+        "completion_tokens": 83,
+        "cached_tokens": 0,
+        "finish_reason": "tool_calls",
+        "error": null
+      }
+    },
+    {
+      "turn": 3,
+      "role": "reasoning",
+      "kind": "tools",
+      "prompt_sha256": "88a47a43366eaf0724380fdc9a53ff07d8474f993daa232eadfe902d8868b182",
+      "response": {
+        "content": "**Verdict**\n\n```json\n{\n  \"culprit\": {\n    \"kind\": \"Deployment\",\n    \"name\": \"frontend\"\n  },\n  \"evidence\": [\n    \"f_1\"\n  ],\n  \"confidence\": \"high\",\n  \"falsifier\": \"If a later investigation shows that the panic log entries (tool_call://loki_query/3) were caused by an external factor unrelated to the new image – for example, a sudden upstream service failure reflected in logs from another workload – then this conclusion would be disproved.\"\n}\n```",
+        "tool_calls": [],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2662,
+        "completion_tokens": 191,
+        "cached_tokens": 1024,
+        "finish_reason": "stop",
+        "error": null
+      }
+    },
+    {
+      "turn": 4,
+      "role": "reasoning",
+      "kind": "structured",
+      "prompt_sha256": "b96b5b7bcfcd97fcaae98c463a697180a713729b6accacb4d474cf4cbd4d71e8",
+      "response": {
+        "content": "{\n  \"primary_category\": \"app-crash\",\n  \"secondary_categories\": [\"code-regression\"],\n  \"confidence\": 0.92,\n  \"culprit\": \"deployment/frontend\",\n  \"evidence_ids\": [\"f_1\", \"tool_call://loki_query/3\"],\n  \"falsifier\": \"If logs show no panic or runtime errors after the rollout, and metrics indicate healthy containers, the hypothesis is disproven.\",\n  \"summary\": \"The recent rollout to image frontend:v0.10.2-acme.3 introduced runtime panics, causing the server container to crash and return HTTP 5xx responses.\",\n  \"recommendation\": \"Roll back the frontend deployment to the previous stable image (frontend:v0.10.2-acme.2), monitor for resolution, and investigate the code changes that caused the panics before redeploying.\",\n  \"new_findings\": [\n    {\n      \"claim\": \"Panics observed in logs after the rollout\",\n      \"evidence_ref\": \"tool_call://loki_query/3\"\n    },\n    {\n      \"claim\": \"No pod restarts observed, indicating crashes are not causing container restarts but request failures\",\n      \"evidence_ref\": \"tool_call://prom_query/6\"\n    }\n  ]\n}",
+        "tool_calls": [],
+        "model": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "prompt_tokens": 2417,
+        "completion_tokens": 331,
+        "cached_tokens": 0,
+        "finish_reason": "stop",
+        "error": null
+      }
+    }
+  ]
+}
