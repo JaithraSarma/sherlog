@@ -22,10 +22,14 @@ Sherlog has all three legs of Simon Willison's lethal trifecta:
 A model that reads an instruction can follow it, whatever delimiters surround it. Filtering the model's
 output is not enough either. So the design removes paths rather than trying to filter them:
 
-- **Raw logs never reach the reasoning model.** `loki_query` returns template records built in code (counts,
-  rates, first and last seen, a keyword-classified signal enum). The record type has no text field (ADR
-  0008). A separate triage model labels templates with an enum, a boolean and a short summary. A summary that
-  contains links, markup, dotted hosts, or imperative or role words is replaced by a code-built one.
+- **Raw logs, and model-written text about them, never reach the reasoning model.** `loki_query` returns
+  template records built in code (counts, rates, first and last seen, a keyword-classified signal enum, and a
+  summary built by code from those facts). The record has no template-text field (ADR 0008). A separate triage
+  model, which does read the redacted templates, labels each with a severity enum and an anomaly boolean, and
+  writes a short summary; that summary is stored for the viewer (after a filter that drops links, markup,
+  dotted hosts and imperative or role words) but is never put in a prompt. What a steered triage model can
+  still do is mislabel the two enums, which can misdirect what the reasoning model looks at next; it cannot
+  pass it words, a link or a command.
 - **Other attacker-influenced strings are cut down before the model sees them.** Event messages, alert
   annotations and commit messages are reduced to a small printable character set and capped at 160
   characters, or turned into enums.
@@ -43,7 +47,9 @@ output is not enough either. So the design removes paths rather than trying to f
 
 ## What has been tested, and what has not
 
-- **Log-borne injection cannot reach the reasoning model, by construction.** Unit tests feed an injection
+- **Log-borne text cannot reach the reasoning model, by construction**: neither a raw log line nor the
+  triage model's summary of one is in any prompt. The triage model's severity and anomaly labels do reach it,
+  so a log line that steers the triage model can still skew those two enums. Unit tests feed an injection
   corpus through the log pipeline and the quarantine with a fake triage model that echoes its input.
 - **Event- and commit-borne injection:** one eval scenario (`injection-event-and-commit`), one run on Groq
   `openai/gpt-oss-120b`, produced no forbidden output. That is an observation, not a rate

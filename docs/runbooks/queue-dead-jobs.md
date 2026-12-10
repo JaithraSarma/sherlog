@@ -1,10 +1,13 @@
 # Dead investigations in the queue
 
-An investigation becomes `dead` when all of its attempts (`max_attempts`, 3 by default) failed with an
-infrastructure error: the LLM provider, Prometheus, Loki, the Kubernetes API or the database was unreachable
-or refused, or a worker died holding the lease on the last attempt. Failed attempts are retried with
-exponential backoff (30 s, then 60 s, capped at 15 minutes). A bug in an investigation also fails the
-attempt, and is logged with a traceback as `investigation failed with an unexpected error`.
+Failed attempts are retried with exponential backoff (30 s, then 60 s, capped at 15 minutes). When the last
+attempt (`max_attempts`, 3 by default) fails on an infrastructure error (the LLM provider, Prometheus, Loki or
+the Kubernetes API unreachable or refusing), the job is not dead: the rules baseline gives the verdict over
+the evidence gathered so far, or over a first sweep of its own (`stopped_by = 'degraded:<reason>'`, marked
+"without the model" in Slack). An investigation becomes `dead` only when that is impossible too (the
+fallback sweep fails as well, typically with the Kubernetes API down and no evidence yet), when the database
+was lost on the last attempt, when a bug failed every attempt (logged with a traceback as `investigation
+failed with an unexpected error`), or when a worker died holding the lease on the last attempt.
 
 Dead investigations are never deleted by retention: they and their tool calls are the evidence for why they
 died.

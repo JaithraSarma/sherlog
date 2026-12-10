@@ -10,7 +10,9 @@ slot-filling) on Groq. Because quotas are per model, routing triage to 20b rough
 and per-model `{rpm, tpm, tpd}` limits live only in config (`SHERLOG_LLM_PROVIDERS`, `SHERLOG_MODEL_LIMITS`),
 defaulting to 30 / 8,000 / 200,000. Requests are capped at a 4,500-token prompt, 1,200 completion tokens and
 `reasoning_effort="low"`. The fallback chain is Groq → OpenRouter (`:free` gpt-oss variants) → local Ollama, but a
-provider is chosen once at investigation start and pinned for the whole run; a 429 means waiting, never switching.
+provider is chosen once at investigation start and pinned for the whole run, across retried attempts too: the
+checkpoint records the provider and its models, a resumed attempt pins that provider again or fails, and a
+changed model is refused. A 429 means waiting, never switching.
 Eval runs disable fallback and record provider and model with every result.
 
 **Consequences.** Any model change is treated like a breaking code change: the eval suite is re-run before it

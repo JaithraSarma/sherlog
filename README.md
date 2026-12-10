@@ -52,10 +52,15 @@ Read it this way:
 3. The agent asks for more evidence through the same read-only tools, records findings that each cite a tool
    call, and ends with a structured verdict: a category from a fixed vocabulary, a culprit, a recommendation,
    and what would prove it wrong. If it cannot produce a valid verdict, the rules decide.
-4. Logs reach the model only as code-built template records. Attacker-controlled text cannot travel through
-   them as free text.
+4. Logs reach the model only as code-built template records: counts, enums and a summary written by code.
+   No log text, and no text a model wrote about the logs, is in the reasoning model's prompt; a separate
+   triage model's severity and anomaly labels are (ADR 0008).
 5. The verdict goes to one configured Slack channel with Correct/Wrong buttons. A read-only web viewer shows
-   every tool call behind it.
+   every tool call behind it. The viewer has no login of its own: put it behind your own access control
+   (ADR 0009).
+6. If the model cannot serve an investigation (provider down, quota spent, the daily breaker holding it past
+   an hour), the rules baseline still produces a verdict, and the Slack message says it came without the
+   model.
 
 More in [docs/architecture.md](docs/architecture.md).
 

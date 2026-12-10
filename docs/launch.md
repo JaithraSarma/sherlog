@@ -33,6 +33,9 @@ Also missing before a launch:
 - [ ] The release image passing its own trivy gate (base-image libc6 and libssl3 CVEs).
 - [ ] The Helm chart, NetworkPolicies and Pod Security settings run on a real cluster, and the workflows run on
   GitHub at least once.
+- [ ] Tag v0.1.0 only after one green `ci.yml` run on GitHub (pgvector service with the `pg` tests, the coverage
+  gates, eval replay and compare, Helm render tests, web lint and tests). Until then the documented gates have
+  only run on the development machine.
 - [ ] A real Slack screenshot for the README, from a live run.
 - [ ] A disclosure address in SECURITY.md.
 - [ ] Incident memory either measured (both arms, the model actually querying it) or left out of the launch

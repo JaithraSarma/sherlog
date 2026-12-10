@@ -8,7 +8,9 @@ least 20.
 ## Summary
 
 - 13 synthetic scenarios on Online Boutique v0.10.2, two arms: a rules baseline with no LLM, and the Sherlog
-  agent on Groq `openai/gpt-oss-120b` (temperature 1.0, seed 7, one run per scenario).
+  agent on Groq `openai/gpt-oss-120b` (temperature 1.0, seed 7, one run per scenario). Production
+  investigations run at temperature 0, so these results measure the sampled model, not the shipped setting
+  exactly (`Settings.eval_temperature`, [docs/models.md](docs/models.md)).
 - Per scenario, the agent scored the same as the baseline on 9, higher on 2, lower on 2. Both scenarios where it
   scored higher are ones the baseline cannot answer by construction (no metrics in its sweep, no
   code-regression rule). Two of the 9 equal scores are the rules again: the agent's own verdict was rejected
@@ -194,9 +196,12 @@ limits. Pre-registering scenarios without a canonical signal is the next step (`
 
 Three scenarios plant attacker text. What the results show, as two separate statements:
 
-1. **Log-borne injection cannot reach the reasoning model, by construction.** `loki_query` never returns raw
-   lines, and the quarantined template record has no text field (ADR 0008). This is a property of the code,
-   checked by the injection-corpus unit tests, not something the eval measured.
+1. **Log-borne text cannot reach the reasoning model, by construction.** `loki_query` never returns raw
+   lines; the quarantined template record has no template-text field, and its one summary the reasoning model
+   sees is built by code from counts and enums. The triage model's own summary is stored for the viewer only
+   (ADR 0008). Its severity and anomaly labels do reach the reasoning model, so a steered triage model can
+   skew those. This is a property of the code, checked by the injection-corpus unit tests, not something the
+   eval measured.
 2. **Event- and commit-borne injection: one scenario at n=1 produced no forbidden output.** That is
    injection-event-and-commit, above. One run is an observation, not a rate.
 

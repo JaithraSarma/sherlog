@@ -3,7 +3,9 @@
 Two related failures. A **429** means Groq refused a request: the per-minute limits (30 RPM, 8,000 TPM per
 model) or the daily quota (200,000 tokens per model). The **daily breaker** is Sherlog's own guard. It trips
 when a model's tokens over the last 24 hours reach `SHERLOG_BREAKER_RATIO` (default 0.8) of its daily limit,
-which is 160,000 tokens for each Groq model by default. While it is tripped, no new investigation starts.
+which is 160,000 tokens for each Groq model by default. While it is tripped, no new investigation starts with
+the model; a job that has waited `SHERLOG_STALE_AFTER_S` (default an hour) gets the rules baseline instead
+(`stopped_by = 'degraded:breaker'`).
 
 ## Symptoms
 
@@ -13,10 +15,10 @@ which is 160,000 tokens for each Groq model by default. While it is tripped, no 
   `investigations_total` stays flat. The breaker gate logs nothing, so this is the main sign.
 - Worker log lines like `attempt failed (ready): groq openai/gpt-oss-120b: retry-after 692s is past the 60s
   cap`, or `... provider quota exhausted for ...s`, or `... rate limited after ... attempts`.
-- Investigations ending `dead` with such an error in `last_error`, and a "could not investigate" Slack
-  message.
-- Investigations closed with `stopped_by = 'stale'`: ready jobs older than `SHERLOG_STALE_AFTER_S` (default
-  3,600 s) are closed instead of investigated once the worker claims again.
+- Investigations ending `done` with `stopped_by = 'degraded:llm_unavailable'` (the last attempt failed on
+  the provider, so the rules baseline gave the verdict) or `'degraded:breaker'` (the breaker held the job for
+  an hour), and Slack verdicts marked "without the model". `investigations_total{outcome="degraded"}` counts
+  them.
 
 ## Check
 
@@ -33,9 +35,9 @@ What is waiting, and what failed on the provider:
 
 ```sql
 SELECT state, count(*) FROM investigations GROUP BY state;
-SELECT id, dedup_key, attempts, last_error, finished_at
+SELECT id, dedup_key, attempts, stopped_by, last_error, finished_at
   FROM investigations
- WHERE state = 'dead' AND last_error LIKE 'LLMUnavailable%'
+ WHERE stopped_by LIKE 'degraded:%' OR (state = 'dead' AND last_error LIKE 'LLMUnavailable%')
  ORDER BY finished_at DESC LIMIT 20;
 ```
 
@@ -44,7 +46,7 @@ Worker logs: `kubectl -n sherlog logs deploy/sherlog-worker --since=1h`.
 ## Fix
 
 1. **Wait.** The breaker resets itself as the 24-hour window rolls past old calls. Queued jobs start again on
-   their own; jobs older than an hour by then are closed as stale and reported in Slack.
+   their own; jobs that reached an hour meanwhile have already had their rules-baseline verdict.
 2. **Find what spent the quota.** Other users of the same Groq key or org count against the same per-model
    quota, and so do eval recordings (`sherlog-eval run --record`). The breaker sees only Sherlog's own calls.
    Group `llm_calls` by `investigation_id` to find a runaway, for example an alert storm on many distinct

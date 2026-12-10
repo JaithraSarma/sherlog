@@ -3,13 +3,16 @@
 On the single small VM, Loki runs as one binary with a 2 GiB memory limit (`deploy/k3s-bootstrap/values/loki.yaml`).
 Large or high-cardinality queries, or a label that explodes the number of streams, can get it OOM-killed.
 While Loki is down, every `loki_query` fails with a `FrameworkError`. Every investigation therefore fails its
-attempt, because the first sweep reads the alerted workload's logs, and after three attempts it is dead.
+attempt, because the first sweep reads the alerted workload's logs. After three attempts the rules baseline
+gives a verdict over the calls that did succeed (events, describe), with `stopped_by` =
+`degraded:framework_error`; without logs it is a weaker verdict, and the Slack message says it came without
+the model.
 
 ## Symptoms
 
 - Investigations failing with `last_error` like `FrameworkError: loki request failed: ConnectError` or
   `FrameworkError: loki returned HTTP 502`; see [queue-dead-jobs.md](queue-dead-jobs.md).
-- `investigations_total{outcome="retry"}` and then `{outcome="dead"}` increasing.
+- `investigations_total{outcome="retry"}` and then `{outcome="degraded"}` increasing.
 - The Loki pod restarting with `OOMKilled` as its last state.
 
 ## Check

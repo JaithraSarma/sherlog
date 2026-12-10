@@ -9,9 +9,10 @@ never exercise.
 
 **Decision.** Tenancy is the deployment: one Sherlog deployment serves one team, and its database holds only
 that team's data. The schema (`store/migrations/001_init.sql`) has no tenant column and no RLS. Isolation comes
-from least privilege instead: the app connects as a role that owns nothing and holds only `SELECT, INSERT,
-UPDATE, DELETE` on Sherlog's tables (migrations run separately, as the owning role, via `sherlog migrate`), and
-the database is reachable only from Sherlog's namespace.
+from the deployment boundary: the database is reachable only from Sherlog's namespace. v0.1 uses one database
+role (one `database_url`) for the api, the worker, `migrate` and `maintain`, so the app role owns its tables.
+Splitting it (a DML-only app role, migrations as the owner) is recommended and not yet supported by the chart
+(`docs/ideas.md`).
 
 **Consequences.** Simpler queries and no policy surface to get wrong. Running Sherlog for several teams means
 several deployments (and databases or at least schemas), which is the intended shape for a BYO, zero-spend tool.
