@@ -394,7 +394,12 @@ def _workload_kind(
 async def remember_confirmed(pool: Pool, store: PgMemoryStore) -> int:
     """Remember every finished investigation whose verdict more people marked Correct than Wrong in Slack and
     that is not remembered yet; returns how many were stored. Votes are the only way in: an unconfirmed
-    verdict, however confident, never becomes memory."""
+    verdict, however confident, never becomes memory.
+
+    Each investigation is its own unit: one whose stored data cannot be read as a memory (an old verdict
+    shape, a malformed alert) is logged and skipped so the rest are still remembered, and the run then
+    raises naming the skipped ids, so the failure is audited and the Job fails rather than going unnoticed.
+    An embedder or database failure is not per row and propagates at once."""
     async with connection(pool) as conn:
         cur = await conn.execute(
             """
@@ -410,6 +415,7 @@ async def remember_confirmed(pool: Pool, store: PgMemoryStore) -> int:
         )
         confirmed = await cur.fetchall()
     stored = 0
+    skipped: list[str] = []
     for row in confirmed:
         async with connection(pool) as conn:
             cur = await conn.execute(
@@ -419,17 +425,28 @@ async def remember_confirmed(pool: Pool, store: PgMemoryStore) -> int:
             )
             calls = await cur.fetchall()
         verdict = row["verdict"]
-        memory = memory_of(
-            str(row["id"]),
-            alerts=row["alerts"],
-            category=Category(verdict["primary_category"]),
-            culprit=verdict.get("culprit"),
-            loki_responses=[c["response"] for c in calls if c["tool"] == "loki_query"],
-            describe_responses=[c["response"] for c in calls if c["tool"] == "kube_describe"],
-            created_at=row["finished_at"],
-        )
+        try:
+            memory = memory_of(
+                str(row["id"]),
+                alerts=row["alerts"],
+                category=Category(verdict["primary_category"]),
+                culprit=verdict.get("culprit"),
+                loki_responses=[c["response"] for c in calls if c["tool"] == "loki_query"],
+                describe_responses=[c["response"] for c in calls if c["tool"] == "kube_describe"],
+                created_at=row["finished_at"],
+            )
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            # ValueError covers pydantic's ValidationError and an out-of-vocabulary category.
+            log.error("cannot remember investigation %s: %s", row["id"], type(e).__name__)
+            skipped.append(str(row["id"]))
+            continue
         if memory is not None and await store.remember(memory):
             stored += 1
+    if skipped:
+        raise ValueError(
+            f"remembered {stored}; {len(skipped)} confirmed investigation(s) unreadable as memory: "
+            + ", ".join(skipped)
+        )
     return stored
 
 

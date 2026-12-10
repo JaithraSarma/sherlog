@@ -266,3 +266,14 @@ async def test_memories_whose_votes_turned_are_forgotten(pg_pool):
     assert await forget_disconfirmed(pg_pool) == 1
     rows = await execute(pg_pool, "SELECT investigation_id FROM incident_memory ORDER BY created_at, id")
     assert {str(r["investigation_id"]) for r in rows} == {str(kept), orphan.investigation_id}
+
+
+async def test_one_unreadable_investigation_does_not_block_the_rest(pg_pool):
+    # Ledger R1: a verdict that cannot be read as a memory used to stop every confirmed one after it.
+    oom = {"primary_category": "memory-limit", "culprit": "deployment/cart"}
+    bad = await investigation(pg_pool, {"primary_category": "not-a-category"}, votes=[True])
+    good = await investigation(pg_pool, oom, votes=[True])
+    with pytest.raises(ValueError, match=rf"remembered 1; 1 confirmed investigation\(s\) .*: {bad}$"):
+        await remember_confirmed(pg_pool, PgMemoryStore(pg_pool, SignatureEmbedder()))
+    rows = await execute(pg_pool, "SELECT investigation_id FROM incident_memory")
+    assert [r["investigation_id"] for r in rows] == [good]
