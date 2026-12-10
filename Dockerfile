@@ -27,7 +27,9 @@ RUN uv sync --frozen --no-dev --no-editable --python 3.12
 # psycopg[binary] bundles libpq but, as manylinux allows, expects the system libz, which distroless cc lacks.
 # Staged under an arch-independent path; /usr/lib is on the loader's default search path. Its dpkg record goes
 # where distroless keeps one per package, so trivy and syft still see (and scan) zlib1g.
-RUN mkdir -p /out/usr/lib /out/var/lib/dpkg/status.d \
+# Upgraded first: the pinned slim digest can trail Debian's security fixes for zlib.
+RUN apt-get update && apt-get install -y --no-install-recommends --only-upgrade zlib1g \
+    && mkdir -p /out/usr/lib /out/var/lib/dpkg/status.d \
     && cp -L "/lib/$(uname -m)-linux-gnu/libz.so.1" /out/usr/lib/libz.so.1 \
     && dpkg -s zlib1g > /out/var/lib/dpkg/status.d/zlib1g
 
