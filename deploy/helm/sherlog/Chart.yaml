@@ -1,0 +1,6 @@
+apiVersion: v2
+name: sherlog
+description: Read-only AI SRE agent for small Kubernetes teams (api, worker, migrate hook, daily maintenance).
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

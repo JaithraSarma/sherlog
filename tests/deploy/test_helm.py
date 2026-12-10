@@ -1,0 +1,156 @@
+"""The Helm chart over `helm template` output: read-only RBAC, hardened pods, default-deny network."""
+
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+CHART = Path(__file__).resolve().parents[2] / "deploy" / "helm" / "sherlog"
+HELM = shutil.which("helm")
+
+pytestmark = pytest.mark.skipif(HELM is None, reason="helm is not installed; CI renders the chart with helm")
+
+READ_VERBS = {"get", "list", "watch"}
+# The plan's list, exactly: what the tools read and nothing else.
+GRANTED = {
+    "": {"pods", "events", "configmaps", "services", "endpoints", "nodes", "namespaces"},
+    "apps": {"deployments", "replicasets", "statefulsets", "daemonsets"},
+    "autoscaling": {"horizontalpodautoscalers"},
+    "networking.k8s.io": {"ingresses"},
+}
+
+
+def _helm(*args: str) -> subprocess.CompletedProcess[str]:
+    assert HELM is not None
+    return subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [HELM, "template", "sherlog", str(CHART), "--namespace", "sherlog", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.fixture(scope="module")
+def docs() -> list[dict[str, Any]]:
+    # Every optional template on, so every resource is asserted.
+    rendered = _helm("--set", "namespace.create=true", "--set", "ingress.enabled=true")
+    assert rendered.returncode == 0, rendered.stderr
+    return [doc for doc in yaml.safe_load_all(rendered.stdout) if doc]
+
+
+def _of_kind(docs: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
+    return [doc for doc in docs if doc["kind"] == kind]
+
+
+def _pod_specs(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    specs = {}
+    for doc in docs:
+        if doc["kind"] in ("Deployment", "Job"):
+            specs[doc["metadata"]["name"]] = doc["spec"]["template"]["spec"]
+        elif doc["kind"] == "CronJob":
+            specs[doc["metadata"]["name"]] = doc["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    return specs
+
+
+def test_rbac_is_read_only_and_exactly_the_planned_resources(docs: list[dict[str, Any]]) -> None:
+    roles = _of_kind(docs, "ClusterRole") + _of_kind(docs, "Role")
+    assert len(roles) == 1
+    granted: dict[str, set[str]] = {}
+    for rule in roles[0]["rules"]:
+        assert set(rule["verbs"]) <= READ_VERBS, rule
+        assert "resourceNames" not in rule and "nonResourceURLs" not in rule
+        for group in rule["apiGroups"]:
+            granted.setdefault(group, set()).update(rule["resources"])
+    assert granted == GRANTED
+    every = set().union(*granted.values())
+    # Spelled out although implied by the equality above: these are the grants that would break read-only.
+    assert not every & {"secrets", "pods/exec", "pods/log", "pods/attach", "pods/portforward", "*"}
+
+
+def test_only_the_worker_gets_a_short_lived_projected_token(docs: list[dict[str, Any]]) -> None:
+    (account,) = _of_kind(docs, "ServiceAccount")
+    assert account["automountServiceAccountToken"] is False
+    specs = _pod_specs(docs)
+    assert set(specs) == {"sherlog-api", "sherlog-worker", "sherlog-migrate", "sherlog-maintain"}
+    for name, spec in specs.items():
+        assert spec["automountServiceAccountToken"] is False, name
+        projected = [v for v in spec["volumes"] if "projected" in v]
+        if name != "sherlog-worker":
+            assert not projected, name
+            continue
+        (volume,) = projected
+        (token,) = [
+            s["serviceAccountToken"] for s in volume["projected"]["sources"] if "serviceAccountToken" in s
+        ]
+        assert token["expirationSeconds"] == 3600
+        (container,) = spec["containers"]
+        mounts = {m["name"]: m["mountPath"] for m in container["volumeMounts"]}
+        assert mounts[volume["name"]] == "/var/run/secrets/kubernetes.io/serviceaccount"
+
+
+def test_every_pod_is_hardened_for_pss_restricted(docs: list[dict[str, Any]]) -> None:
+    for name, spec in _pod_specs(docs).items():
+        pod = spec["securityContext"]
+        assert pod["runAsNonRoot"] is True, name
+        assert pod["seccompProfile"] == {"type": "RuntimeDefault"}, name
+        for container in spec["containers"]:
+            ctx = container["securityContext"]
+            assert ctx["readOnlyRootFilesystem"] is True, name
+            assert ctx["allowPrivilegeEscalation"] is False, name
+            assert ctx["capabilities"]["drop"] == ["ALL"], name
+            assert "memory" in container["resources"]["limits"], name
+            mounts = {m["mountPath"] for m in container["volumeMounts"]}
+            assert {"/tmp", "/var/run/secrets/sherlog"} <= mounts, name  # noqa: S108 - an emptyDir mount path
+
+
+def test_secrets_reach_pods_only_as_files(docs: list[dict[str, Any]]) -> None:
+    for name, spec in _pod_specs(docs).items():
+        for container in spec["containers"]:
+            assert "envFrom" not in container, name
+            for env in container["env"]:
+                assert "valueFrom" not in env, (name, env["name"])
+                if any(word in env["name"] for word in ("TOKEN", "SECRET", "SALT", "DATABASE_URL")):
+                    assert env["name"].endswith("_FILE"), (name, env["name"])
+                    assert env["value"].startswith("/var/run/secrets/sherlog/"), (name, env["name"])
+        (secret,) = [v["secret"] for v in spec["volumes"] if "secret" in v]
+        assert "database_url" in {item["key"] for item in secret["items"]}, name
+    assert not _of_kind(docs, "Secret")
+
+
+def test_a_secret_in_plain_config_fails_the_render() -> None:
+    rendered = _helm("--set", "config.SHERLOG_GITHUB_TOKEN=ghp_x")
+    assert rendered.returncode != 0
+    assert "looks like a secret" in rendered.stderr
+
+
+def test_network_is_default_deny_with_explicit_allows(docs: list[dict[str, Any]]) -> None:
+    policies = {doc["metadata"]["name"]: doc["spec"] for doc in _of_kind(docs, "NetworkPolicy")}
+    deny = policies.pop("sherlog-default-deny")
+    assert deny == {"podSelector": {}, "policyTypes": ["Ingress", "Egress"]}
+    for name, spec in policies.items():
+        assert spec["podSelector"]["matchLabels"]["app.kubernetes.io/name"] == "sherlog", name
+    # Only the worker may reach the kube-apiserver and the monitoring namespace.
+    worker_ports = {p["port"] for rule in policies["sherlog-worker"]["egress"] for p in rule["ports"]}
+    assert {6443, 9090, 3100} <= worker_ports
+    common = policies["sherlog-egress-common"]["egress"]
+    external = [rule for rule in common if "ipBlock" in rule["to"][0]]
+    (rule,) = external
+    assert set(rule["to"][0]["ipBlock"]["except"]) == {"10.42.0.0/16", "10.43.0.0/16"}
+    assert 6443 not in {p["port"] for p in rule["ports"]}
+
+
+def test_namespace_enforces_pss_restricted(docs: list[dict[str, Any]]) -> None:
+    (namespace,) = _of_kind(docs, "Namespace")
+    labels = namespace["metadata"]["labels"]
+    for mode in ("enforce", "audit", "warn"):
+        assert labels[f"pod-security.kubernetes.io/{mode}"] == "restricted"
+
+
+def test_migrate_is_a_pre_install_and_pre_upgrade_hook(docs: list[dict[str, Any]]) -> None:
+    (job,) = _of_kind(docs, "Job")
+    assert job["metadata"]["annotations"]["helm.sh/hook"] == "pre-install,pre-upgrade"
+    (deployment,) = [d for d in _of_kind(docs, "Deployment") if d["metadata"]["name"] == "sherlog-worker"]
+    assert deployment["spec"]["replicas"] == 1
