@@ -2,8 +2,9 @@
 
 ## Reporting a vulnerability
 
-Email **security@REPLACE-BEFORE-LAUNCH** (placeholder: no disclosure address exists yet). Please do not open
-a public issue for a vulnerability. Include what an attacker controls, what they reach, and a reproduction if
+Report it privately through GitHub: **Security → Report a vulnerability** on this repository
+([private vulnerability reporting](https://github.com/JaithraSarma/sherlog/security/advisories/new)). Please
+do not open a public issue for a vulnerability. Include what an attacker controls, what they reach, and a reproduction if
 you have one. Expect an acknowledgement within a week. Sherlog is maintained by one person, so fixes are
 best effort, and there is no bounty.
 
