@@ -2,7 +2,7 @@
 # `--entrypoint /app/.venv/bin/sherlog-eval`. Why distroless cc + uv's standalone Python: docs/adr/0012.
 # Base images are pinned by tag and digest; dependabot (docker ecosystem) proposes digest bumps.
 
-FROM ghcr.io/astral-sh/uv:0.11.26@sha256:3d868e555f8f1dbc324afa005066cd11e1053fc4743b9808ca8025283e65efa5 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 # bookworm = Debian 12, the same glibc the distroless cc-debian12 runtime ships, so the interpreter and the
 # manylinux wheels built against it load unchanged in the final stage.
