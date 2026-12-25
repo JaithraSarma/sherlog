@@ -7,22 +7,11 @@ behind every claim. It never changes anything in your cluster.
 [![CI](https://github.com/JaithraSarma/sherlog/actions/workflows/ci.yml/badge.svg)](https://github.com/JaithraSarma/sherlog/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-```
-Sherlog verdict: memory-limit (confidence 86%)
-KubePodCrashLooping on shop/cartservice
+<img src="docs/images/investigation.png" alt="A Sherlog investigation: the verdict, its falsifier, and findings each linked to the tool call that supports it" width="720">
 
-cartservice was OOMKilled 4 times in 10 minutes; memory sat at its 256Mi limit
-from the deploy at 14:02 onward.
-
-Likely culprit:  deployment/cartservice
-Recommendation:  Raise the memory limit or revert the 14:02 change.
-Wrong if:        Memory stays below the limit while restarts continue.
-
-Open in Sherlog                                            [ Correct ]  [ Wrong ]
-```
-
-<sub>Illustrative example of the Slack message layout. "Open in Sherlog" leads to the timeline viewer,
-where every finding links to the exact tool call that supports it.</sub>
+<sub>The agent's verdict on the `oomkill-cartservice` scenario, in the timeline viewer. Each finding links
+to the tool call behind it; hovering one highlights the step it cites. This is the recorded run replayed
+into Postgres and served by the real API, so the timings are replay timings.</sub>
 
 ## Why Sherlog
 
@@ -61,6 +50,8 @@ flowchart LR
    falsifier.
 4. **Report.** The verdict goes to one Slack channel with Correct/Wrong buttons. A read-only web viewer
    shows every tool call behind it.
+
+<img src="docs/images/investigations.png" alt="The investigations list in the timeline viewer" width="720">
 
 Design details in [docs/architecture.md](docs/architecture.md) and the [decision records](docs/adr/).
 
