@@ -6,7 +6,7 @@ FROM ghcr.io/astral-sh/uv:0.11.26@sha256:3d868e555f8f1dbc324afa005066cd11e1053fc
 
 # bookworm = Debian 12, the same glibc the distroless cc-debian12 runtime ships, so the interpreter and the
 # manylinux wheels built against it load unchanged in the final stage.
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS build
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS build
 COPY --from=uv /uv /usr/local/bin/uv
 # The interpreter lives at the same path in both stages: the venv's `python` is a symlink into it.
 ENV UV_PYTHON_INSTALL_DIR=/python \
