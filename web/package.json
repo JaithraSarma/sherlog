@@ -15,21 +15,21 @@
     "check:bundle": "node scripts/check-bundle.mjs"
   },
   "dependencies": {
-    "geist": "1.9.2",
-    "next": "15.5.29",
+    "geist": "1.10.0",
+    "next": "16.5.3",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "server-only": "0.0.1"
   },
   "devDependencies": {
     "@eslint/eslintrc": "3.3.7",
-    "@types/node": "22.20.8",
-    "@types/react": "19.3.3",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
-    "eslint": "9.39.5",
-    "eslint-config-next": "15.5.29",
-    "typescript": "5.9.3",
-    "vitest": "4.1.12"
+    "eslint": "10.17.0",
+    "eslint-config-next": "16.5.3",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
   },
   "//overrides": "postcss is pinned past next 15.5.29's bundled 8.4.31 (GHSA-qx2v-qp2m-jg93 and others). Dependabot does not bump overrides: re-check it when next is updated, and drop it once next ships postcss >= 8.5.23.",
   "overrides": {
