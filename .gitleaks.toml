@@ -4,8 +4,9 @@ title = "sherlog"
 useDefault = true
 
 [allowlist]
-description = "Test fixtures that deliberately contain fake secrets (e.g. redaction corpora)"
+description = "Tests and fixtures that deliberately contain fake secrets (redaction corpora and assertions)"
 paths = [
   '''^tests/fixtures/''',
+  '''^tests/.*\.py$''',
   '''^evals/fixtures/''',
 ]

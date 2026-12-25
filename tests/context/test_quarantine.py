@@ -296,7 +296,7 @@ async def test_a_truncated_reply_is_unusable(caplog):
 @pytest.mark.parametrize(
     ("content", "reason"),
     [
-        ("[" * 5000 + "]" * 5000, "parse"),
+        ("[" * 100_000 + "]" * 100_000, "parse"),  # past the parser's depth limit on Linux and Windows
         ("not json", "parse"),
         (None, "parse"),
         (json.dumps({"labels": "nope"}), "schema"),

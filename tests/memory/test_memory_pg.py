@@ -81,9 +81,13 @@ async def test_filter_runs_before_the_vector_ordering(pg_pool, pg_url):
     [row] = await execute(pg_pool, "SELECT current_schema() AS schema")
     # Sequential scans priced out and the category btree gone (this test's schema only), so the planner takes
     # the HNSW index wherever it can: on 61 rows it would otherwise sort exactly, and a naive post-filtering
-    # query would pass this test too.
+    # query would pass this test too. Iterative index scans (on by default from pgvector 1.0) would also
+    # rescue the naive query, so they are off.
     await execute(pg_pool, "DROP INDEX incident_memory_filter")
-    indexed = await open_pool(pg_url, options=f"-c search_path={row['schema']},public -c enable_seqscan=off")
+    indexed = await open_pool(
+        pg_url,
+        options=f"-c search_path={row['schema']},public -c enable_seqscan=off -c hnsw.iterative_scan=off",
+    )
     try:
         query = _vector_literal(unit(0))
         plan = await execute(indexed, "EXPLAIN " + NAIVE, ("cpu-throttling", query))
